@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import AppNavigation from "./app-navigation";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -11,7 +12,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="fr">
-      <body>{children}</body>
+      <body><a className="skip-link" href="#main-content">Passer au contenu principal</a><AppNavigation />{children}</body>
     </html>
   );
 }

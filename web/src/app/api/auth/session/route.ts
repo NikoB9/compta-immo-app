@@ -24,10 +24,12 @@ export async function GET(request: Request) {
 
       const projects = await client.query<{
         project_id: string;
+        workspace_id: string;
+        building_id: string;
         project_name: string;
         status: "active" | "closed" | "archived";
       }>(
-        `SELECT p.id AS project_id, p.name AS project_name, p.status
+        `SELECT p.id AS project_id, p.workspace_id, p.building_id, p.name AS project_name, p.status
          FROM app.construction_project p
          WHERE app_private.owns_workspace(p.workspace_id)
             OR app_private.is_project_member(p.id)
@@ -39,15 +41,18 @@ export async function GET(request: Request) {
         building_id: string;
         building_label: string;
         address_line1: string;
+        address_line2: string | null;
         postal_code: string;
         locality: string;
+        building_active: boolean;
         unit_id: string | null;
         unit_ref: string | null;
         unit_description: string | null;
+        unit_active: boolean | null;
       }>(
         `SELECT b.workspace_id, b.id AS building_id, b.label AS building_label,
-                b.address_line1, b.postal_code, b.locality,
-                u.id AS unit_id, u.unit_ref, u.description AS unit_description
+                b.address_line1, b.address_line2, b.postal_code, b.locality, b.active AS building_active,
+                u.id AS unit_id, u.unit_ref, u.description AS unit_description, u.active AS unit_active
          FROM app.building_address b
          LEFT JOIN app.unit u ON u.workspace_id = b.workspace_id AND u.building_id = b.id
          WHERE app_private.owns_workspace(b.workspace_id)
@@ -59,9 +64,11 @@ export async function GET(request: Request) {
         building_id: string;
         building_label: string;
         address_line1: string;
+        address_line2: string | null;
         postal_code: string;
         locality: string;
-        units: Array<{ id: string; reference: string; description: string | null }>;
+        active: boolean;
+        units: Array<{ id: string; reference: string; description: string | null; active: boolean }>;
       }>();
       for (const row of buildingRows.rows) {
         let building = buildingsById.get(row.building_id);
@@ -71,8 +78,10 @@ export async function GET(request: Request) {
             building_id: row.building_id,
             building_label: row.building_label,
             address_line1: row.address_line1,
+            address_line2: row.address_line2,
             postal_code: row.postal_code,
             locality: row.locality,
+            active: row.building_active,
             units: [],
           };
           buildingsById.set(row.building_id, building);
@@ -82,6 +91,7 @@ export async function GET(request: Request) {
             id: row.unit_id,
             reference: row.unit_ref,
             description: row.unit_description,
+            active: row.unit_active ?? false,
           });
         }
       }

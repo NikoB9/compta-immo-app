@@ -1,7 +1,7 @@
 # Plan d’évolution — mandats, factures et recherche documentaire
 
-**Statut :** proposition, prête à découper en lots après validation de la règle comptable des factures.
-**Base examinée :** `main` au commit `3abec11`.
+**Statut :** les tranches 1 et 2, le classement annuel, le premier flux facture/paiement, la première version de recherche globale, la navigation commune, l’édition/archivage logique des biens et l’OCR comptable local sont implémentés sur `main`. Restent partiels : remboursements/avoirs, contrôles d’accessibilité et recettes fonctionnelles sur base migrée. Les créations de factures et les paiements ont des clés de reprise persistées par écran et protégées par empreinte/contrainte unique (`0020`, `0021`). La comptabilité peut lancer le même OCR local et conserver ses propositions à vérifier. Lint de `src` et build Next validés avec Node 24.15. Les migrations `0015` à `0021` ne sont pas appliquées au CT et sont requises avant déploiement.
+**Base examinée :** `main` au commit `67cf8af`.
 
 ## Objectif
 
@@ -20,7 +20,7 @@ Faire des biens, factures et chantiers une chaîne cohérente : les informations
 1. Le formulaire de mandat ne contient pas de SIRET ni d’indication structurée sur le statut professionnel. L’adresse du chantier, les noms, e-mails et adresses des parties sont saisis à nouveau sans préremplissage depuis le chantier, le compte ou un profil.
 2. Le formulaire imprimé dans le navigateur et le PDF serveur sont rudimentaires : présentation linéaire, typographie et pagination limitées, coupures de paragraphes et blocs de signature peu soignés.
 3. Une facture ajoutée au chantier est stockée dans `supplier_invoice`; une écriture du registre annuel est stockée séparément dans `financial_entry`. Le champ facultatif `supplier_invoice.entry_id` n’est pas renseigné par la création de facture. Le téléversement en comptabilité attache un document à une écriture déjà créée; il ne crée pas une facture comptable ni son OCR.
-4. Le texte intégral `recognized_text` est enregistré pour les factures OCRisées, mais la recherche actuelle ne l’interroge pas. Ses index couvrent les fournisseurs/références et descriptions des lignes. La recherche est limitée au chantier sélectionné.
+4. La première recherche globale interroge maintenant `recognized_text`, les lignes OCR, les champs de facture, le nom du fichier, le bien/lot/chantier et les écritures. Une recette sur données OCR réelles reste nécessaire.
 5. Les biens peuvent être ajoutés, mais pas encore modifiés ni archivés depuis l’interface. La création d’espaces de travail supplémentaires manque aussi, si plusieurs espaces par propriétaire sont nécessaires.
 6. Le plan d’architecture contient encore des états antérieurs au déploiement et à la gestion des biens; il faut le synchroniser avec les capacités réellement livrées.
 7. Le schéma a déjà `app.category`, `app.tax_profile` et des états de revue pour les écritures, mais l’interface ne propose ni classement par catégorie, ni profil fiscal par bien/lot/année, ni transition de revue. Le formulaire comptable ne montre pas le statut de revue et les écritures sont enregistrées en `needs_review`.
@@ -58,6 +58,8 @@ Faire des biens, factures et chantiers une chaîne cohérente : les informations
 - Remplacer le PDF texte minimal par un rendu A4 structuré : parties et identifiants, chantier, plafond, achats autorisés, conditions, période, signatures, pagination et pied de page avec version/empreinte.
 - Utiliser un moteur de génération et une police qui gèrent correctement les accents, retours de ligne, listes et paragraphes longs. Garder le PDF serveur comme document de référence; faire pointer l’impression navigateur vers le même rendu.
 - Incrémenter la version du modèle. Ne pas modifier le PDF ou les données des mandats déjà signés; vérifier le nouveau contenu avec le modèle de référence disponible.
+
+**Avancement :** le générateur produit maintenant un PDF A4 structuré en `mandat-debours-v1.1` pour le schéma de mandat version 2. Les mandats version 1 restent servis par leur rendu `mandat-debours-v1.0`; le bouton d’impression ouvre le même PDF serveur versionné. La recette visuelle complète reste à faire.
 
 ### Critères d’acceptation
 
@@ -99,6 +101,20 @@ Pour la location nue relevant du régime réel des revenus fonciers, le BOFiP ra
 - Définir avec le propriétaire/conseil la liste des catégories et leur correspondance éventuelle aux lignes des formulaires fiscaux; versionner le mapping par année. Ne pas générer d’export fiscal qualifié avant validation de ce mapping.
 - Les imports CSV, factures OCR et paiements automatiques arrivent en brouillon/à vérifier. Une facture payée n’est pas automatiquement une charge déductible.
 
+**Avancement :** l’interface permet maintenant de créer des catégories de classement personnalisées, de les affecter aux écritures et d’enregistrer les états « à vérifier », « confirmée » ou « exclue » avec un événement d’audit. Une confirmation exige une catégorie active du bon type. Le profil fiscal annuel par bien/lot est également modifiable et confirmable avec audit. Le mapping des catégories vers les formulaires fiscaux reste à valider et n’est pas livré.
+
+### Avancement du flux facture/paiement (partiel)
+
+- La comptabilité permet d’ajouter une facture avec son justificatif, son bien/lot et un chantier facultatif. Le même document est ajouté aux documents du chantier et la facture apparaît dans les deux vues.
+- Une facture seule reste un engagement en attente : aucun montant n’entre dans les dépenses annuelles avant un paiement réel.
+- Chaque paiement enregistré, depuis la comptabilité ou depuis le chantier, crée une `invoice_payment` canonique et une seule écriture de dépense datée du paiement, à vérifier et liée au justificatif. Le mouvement du chantier pointe vers le même paiement pour éviter le double comptage; les mouvements historiques non liés restent pris en compte.
+- La comptabilité affiche le total, le payé, le restant dû, les informations de bien/chantier et permet les paiements partiels, le choix du payeur et une catégorie facultative. La qualification fiscale reste manuelle.
+- Le formulaire chantier exige maintenant une facture pour un nouveau paiement fournisseur et ne propose le lien facture que pour ce type de mouvement; cela empêche qu’un remboursement, une avance ou une restitution soit comptabilisé par erreur comme paiement de facture.
+- L’API et les formulaires de paiement comptable et chantier portent maintenant une clé de reprise persistée dans l’onglet, et l’empreinte SHA-256 du contenu empêche de réutiliser cette clé pour des données différentes. La contrainte unique en base protège aussi les appels concurrents. Une reprise renvoie le paiement et l’écriture existants sans recréer le mouvement de chantier.
+- La création d’une facture depuis la comptabilité ou un chantier applique le même principe : l’onglet garde la clé et le contenu réessayé doit correspondre à la facture existante. La migration `0021` ajoute la clé, l’empreinte de la demande et l’acteur créateur à la facture; les documents déjà créés sont renvoyés lors d’une reprise comptable.
+- Depuis la comptabilité, la sélection du PDF lance la même extraction locale PDF.js/Tesseract que le chantier. Les champs sont préremplis comme suggestions éditables, les lignes sont inspectables avant et après l’ajout et peuvent être corrigées/confirmées avec audit. Le texte OCR et les propositions restent en revue et alimentent la recherche même sans chantier.
+- Restent à faire avant de déclarer la tranche achevée : cohérence des remboursements/avoirs, revue des données historiques non rattachées et recette sur base migrée.
+
 ### Critères d’acceptation
 
 - Le registre affiche la catégorie et le statut de revue; les écritures sont filtrables par état et catégorie.
@@ -108,6 +124,8 @@ Pour la location nue relevant du régime réel des revenus fonciers, le BOFiP ra
 - Aucun mapping vers formulaire n’est livré sans validation de sa version annuelle et des catégories correspondantes.
 
 ## Tranche 5 — recherche globale dans les factures et leur OCR
+
+**Avancement partiel :** une page `/recherche` et l’API privée `/api/search` recherchent dans l’espace du propriétaire ou dans un chantier accessible à un invité. La recherche couvre les fournisseurs, références, textes OCR, lignes reconnues, pièces jointes, biens/lots/chantiers et descriptions d’écritures; filtres de date et de montant, extrait de texte et ouverture du document sont fournis. La migration `0018` ajoute les index plein texte français sur l’OCR et les descriptions d’écritures. Les factures comptables peuvent maintenant lancer leur extraction OCR locale sans chantier; la recette sur migration et factures OCR réelles reste à faire.
 
 ### Capacités
 
@@ -125,12 +143,16 @@ Pour la location nue relevant du régime réel des revenus fonciers, le BOFiP ra
 
 ## Tranche 6 — accueil, navigation et profil réutilisable
 
+**Avancement partiel :** la navigation commune relie l’accueil, la comptabilité, les biens, les chantiers, la recherche et le profil. L’accueil est devenu un tableau de bord avec accès rapides et une tuile de recherche. Le profil réutilisable est livré dans la tranche 1. Les indicateurs métier (factures en attente, OCR à vérifier, mandats à signer et soldes) et la sélection d’espace partagée restent à construire; le périmètre conserve un espace principal par compte.
+
 - Remplacer l’accueil marketing/générique par un tableau de bord privé après authentification : accès rapides à Comptabilité, Biens et Chantiers, factures en attente, OCR à vérifier, mandats à signer et soldes de chantiers. N’afficher que les actions utiles, et ne pas calculer de conclusion fiscale.
 - Créer une navigation commune cohérente avec la page active, retour au tableau de bord et accès au profil. Conserver la même sélection d’espace entre les modules et éviter de présenter des données provenant de deux espaces différents sans indication claire.
 - Ajouter une page Profil pour maintenir une seule identité de compte (nom affiché et e-mail vérifié) et les renseignements d’entreprise réutilisables des mandats (adresse, statut professionnel, SIRET selon le cas). Le nom de plateforme reste fixe; un espace principal porte un seul nom dans ce périmètre.
 - Afficher des messages d’erreur compréhensibles avec une référence de diagnostic non sensible; fournir une marche à suivre sans exposer les détails techniques ni données privées.
 
 ## Tranche 7 — gestion des biens, protection des données et accessibilité
+
+**Avancement partiel :** les adresses et lots peuvent être modifiés, archivés et restaurés sans suppression physique; l’archivage d’une adresse active est refusé lorsqu’un chantier ouvert y est lié, et les nouvelles affectations excluent les biens/lots archivés. Un lien d’évitement vers le contenu, un focus clavier visible pour les contrôles, des cibles de navigation adaptées et des libellés plus contrastés sont ajoutés. La confirmation de suppression des écritures, le parcours d’annulation audité et la revue WCAG/mobile complète (dont contraste, zoom et essais clavier) restent à traiter.
 
 - Ajouter modification et archivage d’une adresse ou d’un lot; préserver l’historique et refuser la suppression définitive lorsqu’il existe des écritures, pièces ou chantiers liés.
 - Remplacer la suppression immédiate des écritures par une confirmation avec le bien, la date et le montant visibles, et privilégier l’annulation/archivage audité quand une écriture a déjà des pièces ou paiements liés.
@@ -170,7 +192,7 @@ Pour la location nue relevant du régime réel des revenus fonciers, le BOFiP ra
 - `web/src/app/comptabilite/annual-ledger.tsx`
 - `web/src/app/api/projects/[projectId]/invoices/route.ts`
 - `web/src/app/api/projects/[projectId]/debours/route.ts`
-- `infra/postgres/migrations/0001_initial.sql`, `0005_invoice_line_extraction.sql`, `0007_invoice_search_indexes.sql`
+- `infra/postgres/migrations/0001_initial.sql`, `0005_invoice_line_extraction.sql`, `0007_invoice_search_indexes.sql`, `0017_invoice_payment_accounting.sql`, `0018_global_ocr_search.sql`, `0019_property_archive.sql`, `0020_payment_idempotency.sql`, `0021_invoice_creation_idempotency.sql`
 - [BOFiP — régime réel des revenus fonciers, conditions et année de paiement](https://bofip.impots.gouv.fr/bofip/3974-PGP.html/identifiant=BOI-RFPI-DECLA-20-20191113)
 - [BOFiP — travaux, acompte et paiement](https://bofip.impots.gouv.fr/bofip/4052-PGP.html/identifiant=BOI-RFPI-BASE-20-30-30-20151228)
 - [Impots.gouv.fr — quels travaux peuvent être déduits](https://www.impots.gouv.fr/particulier/questions/quels-travaux-puis-je-deduire-de-mes-revenus-fonciers)

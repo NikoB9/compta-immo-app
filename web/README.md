@@ -12,6 +12,21 @@ Les migrations sont dans `../infra/postgres/migrations/`; les rôles et droits d
 
 La cible prévue est Node.js 24 LTS. Depuis `web/`, installez les dépendances avec `npm ci`, puis lancez `npm run dev`. Les routes métier nécessitent PostgreSQL, les migrations et les variables serveur décrites dans `.env.example`. Le mode local peut contourner le proxy Cloudflare, mais il ne crée pas d’identité utilisateur vérifiée pour les API ; utilisez des données fictives et ne connectez pas une base réelle.
 
+### Windows avec NVM for Windows
+
+Dans une fenêtre PowerShell ou CMD, placez-vous dans `web/` et sélectionnez Node. Si `node` n’est pas reconnu dans la fenêtre où vous avez exécuté `nvm use`, ouvrez une nouvelle fenêtre PowerShell/CMD; continuez seulement après avoir vérifié la version active :
+
+```powershell
+nvm use 24.15.0
+node --version
+npm --version
+npm ci
+npm run lint -- src
+npm run build
+```
+
+`nvm exec` appartient au NVM Unix et ne doit pas être utilisé avec NVM for Windows.
+
 ## Fonctionnalités disponibles
 
 - Authentification via Cloudflare Access et résolution d’un compte applicatif à partir de l’identité vérifiée.

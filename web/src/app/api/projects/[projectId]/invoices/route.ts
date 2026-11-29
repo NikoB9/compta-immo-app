@@ -1,4 +1,5 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
+import { createHash } from "node:crypto";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
@@ -20,18 +21,37 @@ export async function POST(request: Request, { params }: RouteContext) {
       throw new LedgerRequestError("Le montant de la facture doit être positif et en centimes entiers.", 422);
     }
     if (!isUuid(body.documentId)) throw new LedgerRequestError("Ajoutez d'abord le fichier de la facture.", 422);
+    if (!isUuid(body.idempotencyKey)) throw new LedgerRequestError("Clé de reprise invalide.", 422);
     const invoiceNumber = optionalText(body.invoiceNumber, 120, "Numéro de facture");
     const invoiceDate = body.invoiceDate == null || body.invoiceDate === "" ? null : body.invoiceDate;
     if (invoiceDate !== null && (typeof invoiceDate !== "string" || !validDate(invoiceDate))) {
       throw new LedgerRequestError("Date de facture invalide.", 422);
     }
+    const requestHash = createHash("sha256").update(JSON.stringify({
+      projectId, supplierName: supplierName.trim(), invoiceNumber, invoiceDate,
+      totalCents: body.totalCents, documentId: body.documentId,
+    })).digest("hex");
+    const idempotencyKey = body.idempotencyKey;
 
     const invoice = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
-      const project = await client.query<{ workspace_id: string }>(
-        `SELECT workspace_id FROM app.construction_project WHERE id = $1`, [projectId],
+      const project = await client.query<{ workspace_id: string; building_id: string }>(
+        `SELECT workspace_id, building_id FROM app.construction_project WHERE id = $1`, [projectId],
       );
       if (!project.rows[0]) throw new LedgerRequestError("Chantier introuvable.", 404);
       const workspaceId = await requireOwnedWorkspace(client, project.rows[0].workspace_id);
+      const previousInvoice = await client.query<{
+        id: string; created_by: string | null; idempotency_request_hash: string;
+      }>(
+        `SELECT id, created_by, idempotency_request_hash FROM app.supplier_invoice
+         WHERE workspace_id = $1 AND idempotency_key = $2`, [workspaceId, idempotencyKey],
+      );
+      if (previousInvoice.rows[0]) {
+        const previous = previousInvoice.rows[0];
+        if (previous.created_by !== actorId || previous.idempotency_request_hash?.trim() !== requestHash) {
+          throw new LedgerRequestError("Cette clé de reprise a déjà servi à une autre opération.", 409);
+        }
+        return { id: previous.id, replayed: true };
+      }
       const document = await client.query(
         `SELECT 1 FROM app.project_document
          WHERE workspace_id = $1 AND project_id = $2 AND document_id = $3`,
@@ -45,15 +65,17 @@ export async function POST(request: Request, { params }: RouteContext) {
       if (duplicate.rows.length) throw new LedgerRequestError("Ce fichier est déjà enregistré comme facture.", 409);
       const created = await client.query<{ id: string }>(
         `INSERT INTO app.supplier_invoice (
-          workspace_id, supplier_name, invoice_number, invoice_date,
-          invoice_total_cents, invoice_document_id, extraction_status
-        ) VALUES ($1, $2, $3, $4, $5, $6, 'needs_review') RETURNING id`,
-        [workspaceId, supplierName.trim(), invoiceNumber, invoiceDate, body.totalCents, body.documentId],
+          workspace_id, building_id, supplier_name, invoice_number, invoice_date,
+          invoice_total_cents, invoice_document_id, extraction_status, created_by,
+          idempotency_key, idempotency_request_hash
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'needs_review', $8, $9, $10) RETURNING id`,
+        [workspaceId, project.rows[0].building_id, supplierName.trim(), invoiceNumber, invoiceDate,
+          body.totalCents, body.documentId, actorId, idempotencyKey, requestHash],
       );
       await appendAuditEvent(client, workspaceId, actorId, "project_invoice_created", created.rows[0].id, {
         amountCents: body.totalCents as number,
       }, "supplier_invoice");
-      return { id: created.rows[0].id };
+      return { id: created.rows[0].id, replayed: false };
     });
     return json(invoice, 201);
   } catch (error) {
@@ -95,6 +117,7 @@ function errorResponse(error: unknown) {
   if (error instanceof LedgerRequestError) return json({ error: error.message }, error.status);
   if (error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
+  if ((error as { code?: string } | null)?.code === "23505") return json({ error: "Cette facture a déjà été enregistrée." }, 409);
   if ((error as { code?: string } | null)?.code === "23503") return json({ error: "Les références de facture sont invalides." }, 422);
   console.error("Project invoice request failed.");
   return json({ error: "La facture n'a pas pu être enregistrée." }, 503);

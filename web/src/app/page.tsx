@@ -28,11 +28,19 @@ const modules = [
     href: "/biens",
     linkText: "Gérer mes biens →",
   },
+  {
+    number: "04",
+    title: "Recherche",
+    description: "Retrouvez une facture, son texte OCR, une ligne reconnue ou une écriture comptable.",
+    status: "Factures et justificatifs",
+    href: "/recherche",
+    linkText: "Rechercher un document →",
+  },
 ];
 
 export default function Home() {
   return (
-    <main className="page-shell">
+    <main id="main-content" tabIndex={-1} className="page-shell">
       <header className="topbar">
         <a className="brand" href="#accueil" aria-label="Compta Immo, accueil">
           <span className="brand-mark" aria-hidden="true">CI</span>
@@ -43,11 +51,10 @@ export default function Home() {
 
       <section className="hero" id="accueil" aria-labelledby="page-title">
         <div className="hero-copy">
-          <p className="eyebrow"><span className="eyebrow-dot" /> VOTRE ESPACE, EN CONSTRUCTION</p>
-          <h1 id="page-title">La gestion immobilière,<br /><em>plus lisible.</em></h1>
+          <p className="eyebrow"><span className="eyebrow-dot" /> ESPACE PERSONNEL</p>
+          <h1 id="page-title">Votre gestion,<br /><em>au même endroit.</em></h1>
           <p className="hero-description">
-            Documents, comptabilité et suivi de chantier réunis dans un espace clair,
-            conçu pour vous aider à garder chaque pièce au bon endroit.
+            Accédez à vos biens, votre registre, vos chantiers et vos factures depuis un seul tableau de bord.
           </p>
           <InitialSetupLink />
         </div>
@@ -63,7 +70,7 @@ export default function Home() {
         <div className="section-heading">
           <div>
             <p className="eyebrow">LES ESPACES</p>
-            <h2 id="modules-title">Tout au même endroit.</h2>
+            <h2 id="modules-title">Accès rapides</h2>
           </div>
           <p className="section-aside">Une base simple, pensée pour évoluer avec vos besoins.</p>
         </div>

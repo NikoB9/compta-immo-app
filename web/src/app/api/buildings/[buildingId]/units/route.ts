@@ -16,12 +16,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ bui
     const description = optionalText(body.description, 300, "Description");
 
     const unit = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
-      const building = await client.query<{ id: string; workspace_id: string }>(
-        "SELECT id, workspace_id FROM app.building_address WHERE id = $1",
+      const building = await client.query<{ id: string; workspace_id: string; active: boolean }>(
+        "SELECT id, workspace_id, active FROM app.building_address WHERE id = $1",
         [buildingId],
       );
       if (!building.rows[0]) throw new LedgerRequestError("Bien introuvable.", 404);
       const workspaceId = await requireOwnedWorkspace(client, building.rows[0].workspace_id);
+      if (!building.rows[0].active) throw new LedgerRequestError("Réactivez ce bien avant d’ajouter un lot.", 409);
       const inserted = await client.query<{ id: string }>(
         `INSERT INTO app.unit (workspace_id, building_id, unit_ref, description)
          VALUES ($1, $2, $3, $4) RETURNING id`,

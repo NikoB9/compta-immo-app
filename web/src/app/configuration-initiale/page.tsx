@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: "Configuration initiale | Compta Immo
 
 export default function InitialSetupPage() {
   return (
-    <main className="page-shell ledger initial-setup">
+    <main id="main-content" tabIndex={-1} className="page-shell ledger initial-setup">
       <header className="topbar"><Link href="/">← Compta Immo</Link></header>
       <p className="eyebrow initial-setup-eyebrow">PREMIÈRE UTILISATION</p>
       <h1>Préparons votre espace.</h1>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
@@ -10,7 +10,12 @@ import { extractInvoiceLocally, type InvoiceOcrResult } from "./invoice-ocr";
 type Session = {
   workspaces: Array<{ workspace_id: string; workspace_name: string; role: "owner" | "administrator" }>;
   projects: Array<{ project_id: string; project_name: string; status: string }>;
-  buildings: Array<{ workspace_id: string; building_id: string; building_label: string; address_line1: string; postal_code: string; locality: string }>;
+  buildings: Array<{ workspace_id: string; building_id: string; building_label: string; active: boolean; address_line1: string; address_line2: string | null; postal_code: string; locality: string }>;
+};
+type ReusableProfile = {
+  displayName: string; email: string; addressLine1: string | null; addressLine2: string | null;
+  postalCode: string | null; locality: string | null; countryCode: string;
+  partyStatus: "individual" | "professional"; companyName: string | null; siret: string | null;
 };
 type Project = { id: string; workspace_id: string; building_id: string; name: string; status: string; can_edit: boolean };
 type InvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: string | null; source: "native_pdf_text" | "local_ocr" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
@@ -23,7 +28,10 @@ type Movement = {
 type ProjectInvitation = { id: string; email: string; expiresAt: string; acceptedAt: string | null; createdAt: string; userId: string | null };
 type Mandate = {
   id: string; title: string; mandateData: {
-    parties: Record<"mandant" | "mandataire", { name: string; email: string; address: string }>;
+    parties: Record<"mandant" | "mandataire", {
+      name: string; email: string; address: string; partyStatus?: "individual" | "professional";
+      companyName?: string | null; siret?: string | null;
+    }>;
     project: { purpose: string; address: string }; amountLimitCents: number; authorizedMaterials: string[];
     terms: string; effectiveOn: string; expiresOn: string;
   }; contentSha256: string; yourPartyRole: "mandant" | "mandataire" | null;
@@ -64,6 +72,11 @@ function localToday() {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
+function buildingAddress(building: Session["buildings"][number] | undefined) {
+  if (!building) return "";
+  return [building.address_line1, building.address_line2, `${building.postal_code} ${building.locality}`].filter(Boolean).join(", ");
+}
+
 function centsInput(value: number | null) {
   return value === null ? "" : `${Math.floor(value / 100)},${String(value % 100).padStart(2, "0")}`;
 }
@@ -84,6 +97,10 @@ function movementLabel(type: string) {
 
 export default function ProjectWorkspace() {
   const [session, setSession] = useState<Session | null>(null);
+  const [profile, setProfile] = useState<ReusableProfile | null>(null);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [mandantPartyStatus, setMandantPartyStatus] = useState<"individual" | "professional">("individual");
+  const [mandatairePartyStatus, setMandatairePartyStatus] = useState<"individual" | "professional">("individual");
   const [workspaceId, setWorkspaceId] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState("");
@@ -99,15 +116,19 @@ export default function ProjectWorkspace() {
   const [ocrProgress, setOcrProgress] = useState("");
   const [ocrBusy, setOcrBusy] = useState(false);
   const [invoiceFields, setInvoiceFields] = useState({ supplier: "", invoiceNumber: "", invoiceDate: "", total: "" });
+  const [movementType, setMovementType] = useState("advance");
+  const [movementInvoiceId, setMovementInvoiceId] = useState("");
   const [projectInvitations, setProjectInvitations] = useState<ProjectInvitation[]>([]);
   const [inviteEmail, setInviteEmail] = useState("");
   const [createdInvitationUrl, setCreatedInvitationUrl] = useState("");
   const [createdInvitationEmail, setCreatedInvitationEmail] = useState("");
   const [mandates, setMandates] = useState<Mandate[]>([]);
-  const [printingMandateId, setPrintingMandateId] = useState("");
-  const workspaceBuildings = session?.buildings.filter((building) => building.workspace_id === workspaceId) ?? [];
+  const projectMovementAttempt = useRef<{ fingerprint: string; key: string; evidenceDocumentId: string | null } | null>(null);
+  const projectInvoiceAttempt = useRef<{ fingerprint: string; key: string; documentId: string | null } | null>(null);
+  const workspaceBuildings = session?.buildings.filter((building) => building.workspace_id === workspaceId && building.active) ?? [];
   const selectedProject = projects.find((project) => project.id === projectId);
   const visibleInvoices = detail?.invoices ?? [];
+  const selectedBuilding = session?.buildings.find((building) => building.building_id === selectedProject?.building_id);
 
   useEffect(() => {
     let active = true;
@@ -118,6 +139,19 @@ export default function ProjectWorkspace() {
     }).catch((cause: unknown) => {
       if (active) setError(cause instanceof Error ? cause.message : "Session indisponible.");
     }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    jsonRequest("/api/profile").then((result: ReusableProfile) => {
+      if (active) {
+        setProfile(result);
+        setMandantPartyStatus(result.partyStatus);
+      }
+    }).catch((cause: unknown) => {
+      if (active) setError(cause instanceof Error ? cause.message : "Profil indisponible.");
+    }).finally(() => { if (active) setProfileLoaded(true); });
     return () => { active = false; };
   }, []);
 
@@ -170,12 +204,6 @@ export default function ProjectWorkspace() {
     return () => { active = false; };
   }, [projectId]);
 
-  useEffect(() => {
-    const clearPrintSelection = () => setPrintingMandateId("");
-    window.addEventListener("afterprint", clearPrintSelection);
-    return () => window.removeEventListener("afterprint", clearPrintSelection);
-  }, []);
-
   async function createProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -223,15 +251,42 @@ export default function ProjectWorkspace() {
     let totalCents: number;
     try { totalCents = parseEuroToCents(String(data.get("total"))); if (totalCents <= 0) throw new RangeError(); }
     catch { setError("Saisissez le montant positif de la facture, avec deux décimales au maximum."); return; }
+    const invoiceInput = {
+      projectId: selectedProject.id,
+      supplierName: invoiceFields.supplier.trim(),
+      invoiceNumber: invoiceFields.invoiceNumber.trim(),
+      invoiceDate: invoiceFields.invoiceDate,
+      totalCents,
+      file: { name: file.name, size: file.size, lastModified: file.lastModified, type: file.type },
+    };
+    const fingerprint = JSON.stringify(invoiceInput);
+    const storageKey = `compta:project-invoice:${selectedProject.id}`;
+    if (!projectInvoiceAttempt.current) {
+      try {
+        const saved = sessionStorage.getItem(storageKey);
+        if (saved) projectInvoiceAttempt.current = JSON.parse(saved) as { fingerprint: string; key: string; documentId: string | null };
+      } catch { /* Storage can be disabled; the in-memory key still protects immediate retries. */ }
+    }
+    if (!projectInvoiceAttempt.current || projectInvoiceAttempt.current.fingerprint !== fingerprint) {
+      projectInvoiceAttempt.current = { fingerprint, key: crypto.randomUUID(), documentId: null };
+    }
+    const attempt = projectInvoiceAttempt.current;
+    try { sessionStorage.setItem(storageKey, JSON.stringify(attempt)); } catch { /* The request still uses its in-memory key. */ }
     setSaving(true); setError(""); setMessage("");
     try {
-      const documentId = await uploadToProject(file);
+      let documentId = attempt.documentId;
+      if (!documentId) {
+        documentId = await uploadToProject(file);
+        attempt.documentId = documentId;
+        try { sessionStorage.setItem(storageKey, JSON.stringify(attempt)); } catch { /* Keep the uploaded document attached to this attempt in memory. */ }
+      }
       const invoice = await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/invoices`, "POST", {
-        supplierName: invoiceFields.supplier,
-        invoiceNumber: invoiceFields.invoiceNumber,
-        invoiceDate: invoiceFields.invoiceDate,
+        supplierName: invoiceInput.supplierName,
+        invoiceNumber: invoiceInput.invoiceNumber,
+        invoiceDate: invoiceInput.invoiceDate,
         totalCents,
         documentId,
+        idempotencyKey: attempt.key,
       }) as { id: string };
       if (invoiceOcr) {
         await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/invoices/${encodeURIComponent(invoice.id)}/ocr`, "POST", {
@@ -253,6 +308,8 @@ export default function ProjectWorkspace() {
         });
       }
       setDetail(await jsonRequest(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
+      projectInvoiceAttempt.current = null;
+      try { sessionStorage.removeItem(storageKey); } catch { /* Ignore unavailable browser storage. */ }
       form.reset();
       setInvoiceFields({ supplier: "", invoiceNumber: "", invoiceDate: "", total: "" });
       setInvoiceOcr(null);
@@ -317,20 +374,50 @@ export default function ProjectWorkspace() {
     const file = data.get("proof");
     const paidInCash = data.get("paidInCash") === "on";
     if (paidInCash && file instanceof File && file.size) { setError("Ne joignez pas une preuve de virement à un paiement liquide."); return; }
+    const movementRequest = {
+      type: String(data.get("type")),
+      occurredOn: String(data.get("occurredOn")),
+      amountCents,
+      invoiceId: String(data.get("invoiceId")) || null,
+      paidBy: String(data.get("paidBy")),
+      paidInCash,
+      note: String(data.get("note")),
+    };
+    const proofFingerprint = file instanceof File && file.size
+      ? { name: file.name, size: file.size, lastModified: file.lastModified, type: file.type }
+      : null;
+    const fingerprint = JSON.stringify({ projectId: selectedProject.id, ...movementRequest, proof: proofFingerprint });
+    const storageKey = `compta:project-movement:${selectedProject.id}`;
+    if (!projectMovementAttempt.current) {
+      try {
+        const saved = sessionStorage.getItem(storageKey);
+        if (saved) projectMovementAttempt.current = JSON.parse(saved) as { fingerprint: string; key: string; evidenceDocumentId: string | null };
+      } catch { /* Storage can be disabled; the in-memory key still protects immediate retries. */ }
+    }
+    if (!projectMovementAttempt.current || projectMovementAttempt.current.fingerprint !== fingerprint) {
+      projectMovementAttempt.current = { fingerprint, key: crypto.randomUUID(), evidenceDocumentId: null };
+    }
+    const attempt = projectMovementAttempt.current;
+    try { sessionStorage.setItem(storageKey, JSON.stringify(attempt)); } catch { /* The request still uses its in-memory key. */ }
     setSaving(true); setError(""); setMessage("");
     try {
-      const evidenceDocumentId = file instanceof File && file.size ? await uploadToProject(file) : null;
+      let evidenceDocumentId = attempt.evidenceDocumentId;
+      if (file instanceof File && file.size && !evidenceDocumentId) {
+        evidenceDocumentId = await uploadToProject(file);
+        attempt.evidenceDocumentId = evidenceDocumentId;
+        try { sessionStorage.setItem(storageKey, JSON.stringify(attempt)); } catch { /* The uploaded document remains attached to this attempt in memory. */ }
+      }
       await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/debours`, "POST", {
-        type: String(data.get("type")),
-        occurredOn: String(data.get("occurredOn")),
-        amountCents,
-        invoiceId: String(data.get("invoiceId")) || null,
+        ...movementRequest,
         evidenceDocumentId,
-        paidInCash,
-        note: String(data.get("note")),
+        idempotencyKey: attempt.key,
       });
       setDetail(await jsonRequest(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
+      projectMovementAttempt.current = null;
+      try { sessionStorage.removeItem(storageKey); } catch { /* Ignore unavailable browser storage. */ }
       form.reset();
+      setMovementType("advance");
+      setMovementInvoiceId("");
       setMessage("Mouvement de débours enregistré.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Enregistrement impossible."); }
     finally { setSaving(false); }
@@ -394,10 +481,16 @@ export default function ProjectWorkspace() {
     try { amountLimitCents = parseEuroToCents(String(data.get("amountLimit"))); if (amountLimitCents <= 0) throw new RangeError(); }
     catch { setError("Saisissez un plafond de dépenses positif."); return; }
     const mandateData = {
-      version: 1,
+      version: 2,
       parties: {
-        mandant: { name: String(data.get("mandantName")), email: String(data.get("mandantEmail")), address: String(data.get("mandantAddress")) },
-        mandataire: { name: String(data.get("mandataireName")), email: String(data.get("mandataireEmail")), address: String(data.get("mandataireAddress")) },
+        mandant: {
+          name: String(data.get("mandantName")), email: String(data.get("mandantEmail")), address: String(data.get("mandantAddress")),
+          partyStatus: String(data.get("mandantStatus")), companyName: String(data.get("mandantCompanyName")), siret: String(data.get("mandantSiret")),
+        },
+        mandataire: {
+          name: String(data.get("mandataireName")), email: String(data.get("mandataireEmail")), address: String(data.get("mandataireAddress")),
+          partyStatus: String(data.get("mandataireStatus")), companyName: String(data.get("mandataireCompanyName")), siret: String(data.get("mandataireSiret")),
+        },
       },
       project: { purpose: String(data.get("purpose")), address: String(data.get("address")) },
       amountLimitCents,
@@ -543,15 +636,22 @@ export default function ProjectWorkspace() {
           <h2 id="project-mandates-title">Mandats de débours</h2>
           {selectedProject.can_edit && <details>
             <summary>Créer un brouillon de mandat</summary>
-            <form className="ledger-bar" onSubmit={createMandate}>
+            {!profileLoaded ? <p role="status">Chargement des informations de profil…</p> : <form key={`${selectedProject.id}-${profile?.displayName ?? ""}`} className="ledger-bar" onSubmit={createMandate}>
               <label>Titre<input name="title" defaultValue={`Mandat de débours - ${selectedProject.name}`} required maxLength={200} /></label>
-              <label>Nom du mandant<input name="mandantName" required maxLength={200} /></label>
-              <label>E-mail du mandant<input name="mandantEmail" type="email" required maxLength={320} /></label>
-              <label>Adresse du mandant<input name="mandantAddress" required maxLength={500} /></label>
+              <label>Nom du mandant<input name="mandantName" defaultValue={profile?.displayName ?? ""} required maxLength={200} /></label>
+              <label>E-mail du mandant<input name="mandantEmail" type="email" defaultValue={profile?.email ?? ""} required maxLength={320} /></label>
+              <label>Adresse du mandant<input name="mandantAddress" defaultValue={profile ? [profile.addressLine1, profile.addressLine2, profile.postalCode && profile.locality ? `${profile.postalCode} ${profile.locality}` : profile.postalCode || profile.locality].filter(Boolean).join(", ") : ""} required maxLength={500} /></label>
+              <label>Statut du mandant<select name="mandantStatus" value={mandantPartyStatus} onChange={(event) => setMandantPartyStatus(event.target.value as "individual" | "professional")}><option value="individual">Particulier</option><option value="professional">Professionnel</option></select></label>
+              <label>Raison sociale du mandant<input name="mandantCompanyName" defaultValue={profile?.companyName ?? ""} maxLength={200} required={mandantPartyStatus === "professional"} /></label>
+              <label>SIRET du mandant<input name="mandantSiret" defaultValue={profile?.siret ?? ""} inputMode="numeric" pattern="[0-9]{14}" maxLength={14} required={mandantPartyStatus === "professional"} /></label>
+              <p role="note">Les champs préremplis sont modifiables. Si une partie est professionnelle, indiquez sa raison sociale et son SIRET.</p>
               <label>Nom du mandataire<input name="mandataireName" required maxLength={200} /></label>
               <label>E-mail du mandataire<input name="mandataireEmail" type="email" required maxLength={320} /></label>
               <label>Adresse du mandataire<input name="mandataireAddress" required maxLength={500} /></label>
-              <label>Adresse du chantier<input name="address" required maxLength={500} /></label>
+              <label>Statut du mandataire<select name="mandataireStatus" value={mandatairePartyStatus} onChange={(event) => setMandatairePartyStatus(event.target.value as "individual" | "professional")}><option value="individual">Particulier</option><option value="professional">Professionnel</option></select></label>
+              <label>Raison sociale du mandataire<input name="mandataireCompanyName" maxLength={200} required={mandatairePartyStatus === "professional"} /></label>
+              <label>SIRET du mandataire<input name="mandataireSiret" inputMode="numeric" pattern="[0-9]{14}" maxLength={14} required={mandatairePartyStatus === "professional"} /></label>
+              <label>Adresse du chantier<input name="address" defaultValue={buildingAddress(selectedBuilding)} required maxLength={500} /></label>
               <label>Objet des travaux<input name="purpose" required maxLength={1000} /></label>
               <label>Plafond d’achat TTC (€)<input name="amountLimit" inputMode="decimal" required /></label>
               <label>Matériaux / achats autorisés (une ligne par poste)<textarea name="materials" rows={4} maxLength={12000} required /></label>
@@ -559,15 +659,17 @@ export default function ProjectWorkspace() {
               <label>Début de validité<input name="effectiveOn" type="date" defaultValue={localToday()} required /></label>
               <label>Fin de validité<input name="expiresOn" type="date" required /></label>
               <button disabled={saving}>{saving ? "Enregistrement…" : "Enregistrer le brouillon"}</button>
-            </form>
+            </form>}
             <p role="note">Le brouillon est verrouillé dès la première signature. Vérifiez les noms, e-mails, achats autorisés, plafond et conditions avant de le créer.</p>
           </details>}
-          {mandates.length ? mandates.map((mandate) => <details className="mandate-print" data-print-selected={printingMandateId === mandate.id} key={mandate.id}>
+          {mandates.length ? mandates.map((mandate) => <details className="mandate-print" key={mandate.id}>
             <summary>{mandate.title} · {mandate.signatures.length}/2 signatures</summary>
             <article>
               <h3>Mandat spécial de débours</h3>
               <p><strong>Mandant :</strong> {mandate.mandateData.parties.mandant.name} — {mandate.mandateData.parties.mandant.email} — {mandate.mandateData.parties.mandant.address}</p>
+              {mandate.mandateData.parties.mandant.partyStatus === "professional" && <p><strong>Raison sociale / SIRET :</strong> {mandate.mandateData.parties.mandant.companyName} — {mandate.mandateData.parties.mandant.siret}</p>}
               <p><strong>Mandataire :</strong> {mandate.mandateData.parties.mandataire.name} — {mandate.mandateData.parties.mandataire.email} — {mandate.mandateData.parties.mandataire.address}</p>
+              {mandate.mandateData.parties.mandataire.partyStatus === "professional" && <p><strong>Raison sociale / SIRET :</strong> {mandate.mandateData.parties.mandataire.companyName} — {mandate.mandateData.parties.mandataire.siret}</p>}
               <p><strong>Chantier :</strong> {mandate.mandateData.project.address}</p>
               <p><strong>Objet :</strong> {mandate.mandateData.project.purpose}</p>
               <p><strong>Plafond TTC :</strong> {formatEuroCents(mandate.mandateData.amountLimitCents)}</p>
@@ -582,7 +684,7 @@ export default function ProjectWorkspace() {
               })}
               <small>Empreinte du contenu signé (SHA-256) : {mandate.contentSha256}</small>
             </article>
-            <button type="button" onClick={() => { setPrintingMandateId(mandate.id); window.setTimeout(() => window.print(), 100); }}>Imprimer / enregistrer en PDF</button>
+            <a className="ledger-link" href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf?inline=1`} target="_blank" rel="noreferrer">Ouvrir / imprimer le PDF versionné</a>
             <a href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf`}>Télécharger le PDF versionné</a>
             {mandate.yourPartyRole && !mandate.signatures.some((signature) => signature.partyRole === mandate.yourPartyRole) && <form className="ledger-bar" onSubmit={(event) => void signMandate(event, mandate)}>
               <label>Nom affiché pour la signature<input name="signerName" defaultValue={mandate.mandateData.parties[mandate.yourPartyRole].name} required maxLength={200} /></label>
@@ -622,14 +724,19 @@ export default function ProjectWorkspace() {
         {selectedProject.can_edit && <section className="ledger-panel" aria-labelledby="add-movement-title">
           <h2 id="add-movement-title">Ajouter un mouvement</h2>
           <form className="ledger-bar" onSubmit={addMovement}>
-            <label>Type<select name="type" defaultValue="advance">
+            <label>Type<select name="type" value={movementType} onChange={(event) => { setMovementType(event.target.value); if (event.target.value !== "supplier_payment") setMovementInvoiceId(""); }}>
               <option value="advance">Avance vers le mandataire</option><option value="reimbursement">Remboursement au mandataire</option>
               <option value="supplier_payment">Paiement fournisseur</option><option value="supplier_refund">Remboursement fournisseur</option>
               <option value="return">Restitution au propriétaire</option>
             </select></label>
             <label>Date<input name="occurredOn" type="date" defaultValue={localToday()} required /></label>
             <label>Montant<input name="amount" inputMode="decimal" required /></label>
-            <label>Facture liée<select name="invoiceId" defaultValue=""><option value="">Aucune facture liée</option>{detail.invoices.map((invoice) => <option key={invoice.id} value={invoice.id}>{invoice.supplierName} — {formatEuroCents(invoice.totalCents)}</option>)}</select></label>
+            <label>Facture liée<select name="invoiceId" value={movementInvoiceId} onChange={(event) => setMovementInvoiceId(event.target.value)} disabled={movementType !== "supplier_payment"} required={movementType === "supplier_payment"}>
+              <option value="">{movementType === "supplier_payment" ? "Choisir la facture payée" : "Aucune facture liée"}</option>
+              {detail.invoices.map((invoice) => <option key={invoice.id} value={invoice.id}>{invoice.supplierName} — {formatEuroCents(invoice.totalCents)}</option>)}
+            </select></label>
+            {movementType === "supplier_payment" && <p>Le paiement sera ajouté au registre annuel à la date indiquée. Choisissez d&apos;abord la facture correspondante.</p>}
+            <label>Payé par<select name="paidBy" defaultValue="mandatary"><option value="mandatary">Mandataire</option><option value="owner">Propriétaire</option><option value="other">Autre</option></select></label>
             <label>Preuve de virement ou justificatif<input name="proof" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" /></label>
             <label className="checkbox-label"><input name="paidInCash" type="checkbox" /> Paiement en liquide</label>
             <label>Note<input name="note" maxLength={1000} /></label>

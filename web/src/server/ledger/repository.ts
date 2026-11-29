@@ -123,7 +123,7 @@ export async function resolveEntryLocation(
 ) {
   if (!isUuid(buildingRef)) throw new LedgerRequestError("Adresse du bien invalide.", 422);
   const building = await client.query(
-    "SELECT id FROM app.building_address WHERE workspace_id = $1 AND id = $2",
+    "SELECT id FROM app.building_address WHERE workspace_id = $1 AND id = $2 AND active",
     [workspaceId, buildingRef],
   );
   if (!building.rowCount) throw new LedgerRequestError("Adresse inconnue dans cet espace de travail.", 422);
@@ -132,7 +132,7 @@ export async function resolveEntryLocation(
   if (!normalizedUnitRef) return { buildingId: buildingRef, unitId: null };
 
   const unit = await client.query<{ id: string }>(
-    "SELECT id FROM app.unit WHERE workspace_id = $1 AND building_id = $2 AND unit_ref = $3",
+    "SELECT id FROM app.unit WHERE workspace_id = $1 AND building_id = $2 AND unit_ref = $3 AND active",
     [workspaceId, buildingRef, normalizedUnitRef],
   );
   if (!unit.rows[0]) throw new LedgerRequestError("Appartement inconnu pour cette adresse.", 422);
@@ -156,12 +156,14 @@ export async function writeEntry(
   if (mode === "insert") {
     const inserted = await client.query<{ id: string }>(
       `INSERT INTO app.financial_entry (
-        workspace_id, building_id, unit_id, external_reference, category_code_snapshot,
+        workspace_id, building_id, unit_id, category_id, external_reference, category_code_snapshot,
         document_reference_snapshot, tax_year, occurred_on, entry_type, description,
         amount_cents, administrative_amount_cents, internal_only_cents, currency,
         review_status, created_by
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'EUR', 'needs_review', $14
+        $1, $2, $3,
+        (SELECT id FROM app.category WHERE workspace_id = $1 AND code = $5 AND entry_type = $9 AND active),
+        $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'EUR', 'needs_review', $14
       ) RETURNING id`,
       [workspaceId, buildingId, unitId, entry.id, entry.categoryCode, entry.documentRef,
         entry.taxYear, entry.occurredOn, entry.entryType, entry.description,
@@ -173,7 +175,9 @@ export async function writeEntry(
 
   const updated = await client.query<{ id: string }>(
     `UPDATE app.financial_entry SET
-       building_id = $3, unit_id = $4, category_code_snapshot = $5,
+       building_id = $3, unit_id = $4,
+       category_id = (SELECT id FROM app.category WHERE workspace_id = $1 AND code = $5 AND entry_type = $9 AND active),
+       category_code_snapshot = $5,
        document_reference_snapshot = $6, tax_year = $7, occurred_on = $8,
        entry_type = $9, description = $10, amount_cents = $11,
        administrative_amount_cents = $12, internal_only_cents = $13,

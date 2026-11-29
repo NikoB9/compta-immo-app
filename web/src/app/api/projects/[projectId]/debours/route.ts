@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { PoolClient } from "pg";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { reconcileDebours } from "../../../../../../../packages/domain/src/reconcile-debours.js";
@@ -212,6 +214,9 @@ export async function POST(request: Request, { params }: RouteContext) {
     if (!isUuid(projectId)) throw new LedgerRequestError("Chantier introuvable.", 404);
     const body = await readJson(request);
     const movement = parseMovement(body);
+    if (!isUuid(body.idempotencyKey)) throw new LedgerRequestError("Clé de reprise invalide.", 422);
+    const idempotencyKey = body.idempotencyKey;
+    const requestHash = hashRequest({ projectId, ...movement });
     const result = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
       const project = await client.query<{ workspace_id: string }>(
         `SELECT workspace_id FROM app.construction_project WHERE id = $1`, [projectId],
@@ -219,9 +224,12 @@ export async function POST(request: Request, { params }: RouteContext) {
       if (!project.rows[0]) throw new LedgerRequestError("Chantier introuvable.", 404);
       const workspaceId = await requireOwnedWorkspace(client, project.rows[0].workspace_id);
 
+      const existingMovement = await findIdempotentMovement(client, workspaceId, idempotencyKey);
+      if (existingMovement) return replayMovement(existingMovement, actorId, requestHash);
+
       if (movement.invoiceId) {
-        const invoice = await client.query<{ id: string; invoice_total_cents: string }>(
-          `SELECT i.id, i.invoice_total_cents::text
+        const invoice = await client.query<{ id: string; invoice_total_cents: string; building_id: string; unit_id: string | null; supplier_name: string; invoice_number: string | null }>(
+          `SELECT i.id, i.invoice_total_cents::text, i.building_id, i.unit_id, i.supplier_name, i.invoice_number
            FROM app.supplier_invoice i
            JOIN app.project_document d
              ON d.workspace_id = i.workspace_id AND d.document_id = i.invoice_document_id
@@ -230,6 +238,8 @@ export async function POST(request: Request, { params }: RouteContext) {
           [workspaceId, movement.invoiceId, projectId],
         );
         if (!invoice.rows[0]) throw new LedgerRequestError("Facture introuvable dans cet espace.", 404);
+        const afterLock = await findIdempotentMovement(client, workspaceId, idempotencyKey);
+        if (afterLock) return replayMovement(afterLock, actorId, requestHash);
         const attachedElsewhere = await client.query(
           `SELECT 1 FROM app.project_movement
            WHERE workspace_id = $1 AND invoice_id = $2 AND project_id <> $3 LIMIT 1`,
@@ -239,7 +249,7 @@ export async function POST(request: Request, { params }: RouteContext) {
         const allocated = await client.query<{ total: string }>(
           `SELECT (
              COALESCE((SELECT SUM(amount_cents) FROM app.invoice_payment WHERE workspace_id = $1 AND invoice_id = $2), 0)
-             + COALESCE((SELECT SUM(amount_cents) FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2 AND movement_type = 'supplier_payment'), 0)
+             + COALESCE((SELECT SUM(amount_cents) FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2 AND movement_type = 'supplier_payment' AND invoice_payment_id IS NULL), 0)
            )::text AS total`,
           [workspaceId, movement.invoiceId],
         );
@@ -254,17 +264,64 @@ export async function POST(request: Request, { params }: RouteContext) {
         );
         if (!document.rows[0]) throw new LedgerRequestError("Justificatif introuvable dans cet espace.", 404);
       }
+      let invoicePaymentId: string | null = null;
+      if (movement.invoiceId) {
+        const invoice = await client.query<{ building_id: string | null; unit_id: string | null; supplier_name: string; invoice_number: string | null; invoice_document_id: string }>(
+          `SELECT building_id, unit_id, supplier_name, invoice_number, invoice_document_id FROM app.supplier_invoice
+           WHERE workspace_id = $1 AND id = $2`, [workspaceId, movement.invoiceId],
+        );
+        const details = invoice.rows[0];
+        if (!details?.building_id) throw new LedgerRequestError("Rattachez cette facture à un bien avant d'enregistrer le paiement.", 409);
+        const payment = await client.query<{ id: string }>(
+          `INSERT INTO app.invoice_payment (
+            workspace_id, invoice_id, paid_on, amount_cents, paid_by, proof_document_id, created_by,
+            idempotency_key, idempotency_request_hash
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+          [workspaceId, movement.invoiceId, movement.occurredOn, movement.amountCents, movement.paidBy,
+            movement.evidenceDocumentId, actorId, idempotencyKey, requestHash],
+        );
+        invoicePaymentId = payment.rows[0].id;
+        const entry = await client.query<{ id: string }>(
+          `INSERT INTO app.financial_entry (
+            workspace_id, building_id, unit_id, external_reference, document_reference_snapshot,
+            tax_year, occurred_on, entry_type, description, amount_cents,
+            administrative_amount_cents, internal_only_cents, currency, review_status, created_by
+          ) VALUES ($1, $2, $3, $4, $5, extract(year FROM $6::date)::smallint, $6, 'expense', $7,
+            $8, $8, 0, 'EUR', 'needs_review', $9) RETURNING id`,
+          [workspaceId, details.building_id, details.unit_id, `invoice-payment-${invoicePaymentId}`, movement.invoiceId,
+            movement.occurredOn, `Paiement facture ${details.supplier_name}${details.invoice_number ? ` n° ${details.invoice_number}` : ""}`,
+            movement.amountCents, actorId],
+        );
+        await client.query(
+          `INSERT INTO app.entry_document (workspace_id, entry_id, document_id) VALUES ($1, $2, $3)`,
+          [workspaceId, entry.rows[0].id, details.invoice_document_id],
+        );
+        await client.query("UPDATE app.invoice_payment SET financial_entry_id = $1 WHERE workspace_id = $2 AND id = $3", [entry.rows[0].id, workspaceId, invoicePaymentId]);
+        await appendAuditEvent(client, workspaceId, actorId, "invoice_payment_created", invoicePaymentId,
+          { invoiceId: movement.invoiceId, amountCents: movement.amountCents, paidOn: movement.occurredOn, paidBy: movement.paidBy }, "invoice_payment");
+      }
       const inserted = await client.query<{ id: string }>(
         `INSERT INTO app.project_movement (
           workspace_id, project_id, movement_type, occurred_on, amount_cents, invoice_id,
-          evidence_document_id, paid_in_cash, note, created_by
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+          invoice_payment_id, evidence_document_id, paid_in_cash, note, created_by,
+          idempotency_key, idempotency_request_hash
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        ON CONFLICT (workspace_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+        RETURNING id`,
         [workspaceId, projectId, movement.type, movement.occurredOn, movement.amountCents,
-          movement.invoiceId, movement.evidenceDocumentId, movement.paidInCash, movement.note, actorId],
+          movement.invoiceId, invoicePaymentId, movement.evidenceDocumentId, movement.paidInCash, movement.note, actorId,
+          idempotencyKey, requestHash],
       );
+      if (!inserted.rows[0]) {
+        if (invoicePaymentId) throw new LedgerRequestError("Cette opération a déjà été enregistrée; rechargez le chantier.", 409);
+        const previous = await findIdempotentMovement(client, workspaceId, idempotencyKey);
+        if (previous) return replayMovement(previous, actorId, requestHash);
+        throw new LedgerRequestError("Cette clé de reprise a déjà servi à une autre opération.", 409);
+      }
       await appendAuditEvent(client, workspaceId, actorId, "project_movement_created", inserted.rows[0].id, {
         movementType: movement.type,
         amountCents: movement.amountCents,
+        invoicePaymentId,
       }, "project_movement");
       return { id: inserted.rows[0].id };
     });
@@ -345,11 +402,16 @@ function parseMovement(body: Record<string, unknown>) {
   const invoiceId = body.invoiceId == null || body.invoiceId === "" ? null : body.invoiceId;
   if (invoiceId !== null && !isUuid(invoiceId)) throw new LedgerRequestError("Référence de facture invalide.", 422);
   if (invoiceId && type !== "supplier_payment") throw new LedgerRequestError("Seul un paiement fournisseur peut être relié à une facture.", 422);
+  if (type === "supplier_payment" && !invoiceId) throw new LedgerRequestError("Sélectionnez la facture payée pour enregistrer le paiement au registre annuel.", 422);
+  if (body.paidBy !== undefined && body.paidBy !== "owner" && body.paidBy !== "mandatary" && body.paidBy !== "other") {
+    throw new LedgerRequestError("Payeur de facture invalide.", 422);
+  }
   const evidenceDocumentId = body.evidenceDocumentId == null || body.evidenceDocumentId === "" ? null : body.evidenceDocumentId;
   if (evidenceDocumentId !== null && !isUuid(evidenceDocumentId)) throw new LedgerRequestError("Référence de justificatif invalide.", 422);
   const paidInCash = body.paidInCash === true;
   if (body.paidInCash !== undefined && typeof body.paidInCash !== "boolean") throw new LedgerRequestError("Mode de paiement invalide.", 422);
   if (paidInCash && evidenceDocumentId) throw new LedgerRequestError("Un paiement liquide n'a pas de preuve de virement.", 422);
+  const paidBy = body.paidBy === "owner" || body.paidBy === "mandatary" || body.paidBy === "other" ? body.paidBy : "mandatary";
   if (body.note != null && (typeof body.note !== "string" || body.note.length > 1000 || body.note.includes("\0"))) {
     throw new LedgerRequestError("La note est invalide.", 422);
   }
@@ -360,6 +422,7 @@ function parseMovement(body: Record<string, unknown>) {
     invoiceId: invoiceId as string | null,
     evidenceDocumentId: evidenceDocumentId as string | null,
     paidInCash,
+    paidBy,
     note: typeof body.note === "string" && body.note.trim() ? body.note.trim() : null,
   };
 }
@@ -368,6 +431,25 @@ function safeCents(value: string) {
   const amount = Number(value);
   if (!Number.isSafeInteger(amount) || amount < 0) throw new Error("Stored debours amount is outside the supported range.");
   return amount;
+}
+
+function hashRequest(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+async function findIdempotentMovement(client: PoolClient, workspaceId: string, idempotencyKey: string) {
+  const result = await client.query<{ id: string; created_by: string | null; idempotency_request_hash: string }>(
+    `SELECT id, created_by, idempotency_request_hash FROM app.project_movement
+     WHERE workspace_id = $1 AND idempotency_key = $2`, [workspaceId, idempotencyKey],
+  );
+  return result.rows[0] ?? null;
+}
+
+function replayMovement(previous: { id: string; created_by: string | null; idempotency_request_hash: string }, actorId: string, requestHash: string) {
+  if (previous.created_by !== actorId || previous.idempotency_request_hash?.trim() !== requestHash) {
+    throw new LedgerRequestError("Cette clé de reprise a déjà servi à une autre opération.", 409);
+  }
+  return { id: previous.id, replayed: true };
 }
 
 async function readJson(request: Request) {
@@ -390,6 +472,7 @@ function errorResponse(error: unknown) {
   if (error instanceof LedgerRequestError) return json({ error: error.message }, error.status);
   if (error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
+  if ((error as { code?: string } | null)?.code === "23505") return json({ error: "Cette opération a déjà été enregistrée ou sa clé de reprise a déjà été utilisée." }, 409);
   if ((error as { code?: string } | null)?.code === "23503") return json({ error: "Les références du mouvement sont invalides." }, 422);
   console.error("Project debours request failed.");
   return json({ error: "Le suivi des débours est indisponible." }, 503);

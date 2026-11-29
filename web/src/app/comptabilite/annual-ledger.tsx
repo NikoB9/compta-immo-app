@@ -4,24 +4,38 @@ import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import { parseAnnualLedgerCsv, serializeAnnualLedgerCsv } from "../../../../packages/domain/src/annual-csv.js";
 import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
+import { extractInvoiceLocally, type InvoiceOcrResult } from "../chantiers/invoice-ocr";
 
 type Preview = ReturnType<typeof parseAnnualLedgerCsv>;
-type Entry = Preview["rows"][number] & { documents?: Array<{ id: string; originalFilename: string }> };
+type Entry = Preview["rows"][number] & { documents?: Array<{ id: string; originalFilename: string }>; categoryLabel?: string | null; linkedInvoicePayment?: boolean };
+type Category = { code: string; label: string; entryType: "income" | "expense" };
+type TaxProfile = { id: string; rentalType: "unfurnished" | "furnished" | "other"; taxRegime: string; status: "draft" | "needs_review" | "confirmed"; effectiveYear: number; confirmedAt: string | null };
+type AccountingInvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: number | null; source: "native_pdf_text" | "local_ocr" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
+type AccountingInvoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number; paidCents: number; buildingId: string; unitId: string | null; unitRef: string | null; documentId: string; filename: string; reviewStatus: string; projectId: string | null; projectName: string | null; ocrText: string | null; ocrLines: AccountingInvoiceLine[] };
 type Session = {
   email: string;
   workspaces: Array<{ workspace_id: string; workspace_name: string; role: "owner" | "administrator" }>;
-  projects: Array<{ project_id: string; project_name: string; status: string }>;
+  projects: Array<{ project_id: string; workspace_id: string; building_id: string; project_name: string; status: string }>;
   buildings: Array<{
     workspace_id: string;
     building_id: string;
     building_label: string;
+    active: boolean;
     address_line1: string;
     postal_code: string;
     locality: string;
-    units: Array<{ id: string; reference: string; description: string | null }>;
+    units: Array<{ id: string; reference: string; description: string | null; active: boolean }>;
   }>;
 };
 const MAX_CSV_BYTES = 2 * 1024 * 1024;
+function localToday() {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function centsInput(value: number | null) {
+  return value === null ? "" : `${Math.floor(value / 100)},${String(value % 100).padStart(2, "0")}`;
+}
 
 async function fetchLedgerEntries(workspaceId: string, year: string, signal?: AbortSignal): Promise<Entry[]> {
   const response = await fetch(`/api/accounting/entries?workspaceId=${encodeURIComponent(workspaceId)}&year=${encodeURIComponent(year)}`, {
@@ -31,6 +45,13 @@ async function fetchLedgerEntries(workspaceId: string, year: string, signal?: Ab
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || "Impossible de charger le registre.");
   return body as Entry[];
+}
+
+async function fetchAccountingInvoices(workspaceId: string, year: string, signal?: AbortSignal): Promise<AccountingInvoice[]> {
+  const response = await fetch(`/api/accounting/invoices?workspaceId=${encodeURIComponent(workspaceId)}&year=${encodeURIComponent(year)}`, { cache: "no-store", signal });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || "Impossible de charger les factures.");
+  return body as AccountingInvoice[];
 }
 
 async function postJson(url: string, method: string, body: unknown) {
@@ -45,15 +66,27 @@ async function postJson(url: string, method: string, body: unknown) {
   return result;
 }
 
-function EntryTable({ rows, edit, remove, attach }: { rows: Entry[]; edit?: (row: Entry) => void; remove?: (id: string) => void; attach?: (row: Entry, file: File) => void }) {
+function EntryTable({ rows, edit, remove, attach, categories, assignCategory, review, busy }: {
+  rows: Entry[]; edit?: (row: Entry) => void; remove?: (id: string) => void;
+  attach?: (row: Entry, file: File) => void; categories?: Category[];
+  assignCategory?: (row: Entry, code: string | null) => void;
+  review?: (row: Entry, status: "needs_review" | "confirmed" | "excluded") => void;
+  busy?: boolean;
+}) {
   return (
     <div className="ledger-table" tabIndex={0} role="region" aria-label={remove ? "Écritures du registre" : "Écritures à importer"}>
       <table>
-        <thead><tr><th scope="col">Date</th><th scope="col">Libellé</th><th scope="col">Type</th><th scope="col">Total payé</th><th scope="col">Part administrative</th><th scope="col">Frais annexes internes</th>{remove && <><th scope="col">Fichier(s)</th><th scope="col">Action</th></>}</tr></thead>
+        <thead><tr><th scope="col">Date</th><th scope="col">Libellé</th><th scope="col">Type</th><th scope="col">Catégorie</th><th scope="col">Revue</th><th scope="col">Total payé</th><th scope="col">Part administrative</th><th scope="col">Frais annexes internes</th>{remove && <><th scope="col">Fichier(s)</th><th scope="col">Action</th></>}</tr></thead>
         <tbody>{rows.map((row) => (
           <tr key={row.id}>
             <td>{row.occurredOn}</td><td>{row.description || "Sans libellé"}</td>
-            <td>{row.entryType === "income" ? "Recette" : "Dépense"}</td><td>{formatEuroCents(row.amountCents!)}</td>
+            <td>{row.entryType === "income" ? "Recette" : "Dépense"}</td>
+            <td>{assignCategory && categories ? <select aria-label={`Catégorie de ${row.description || row.id}`} value={row.categoryCode ?? ""} disabled={busy} onChange={(event) => assignCategory(row, event.target.value || null)}>
+              <option value="">Non classée</option>
+              {!categories.some((category) => category.code === row.categoryCode && category.entryType === row.entryType) && row.categoryCode && <option value={row.categoryCode}>{row.categoryCode} (à remplacer)</option>}
+              {categories.filter((category) => category.entryType === row.entryType).map((category) => <option key={category.code} value={category.code}>{category.label}</option>)}
+            </select> : row.categoryLabel ?? categories?.find((category) => category.code === row.categoryCode && category.entryType === row.entryType)?.label ?? row.categoryCode ?? "—"}</td>
+            <td>{reviewStatusLabel(row.reviewStatus)}</td><td>{formatEuroCents(row.amountCents!)}</td>
             <td>{formatEuroCents(row.administrativeAmountCents ?? row.amountCents!)}</td>
             <td>{formatEuroCents(row.internalOnlyCents ?? 0)}</td>
             {remove && <td>
@@ -65,8 +98,15 @@ function EntryTable({ rows, edit, remove, attach }: { rows: Entry[]; edit?: (row
               }} /></label>}
             </td>}
             {remove && <td className="ledger-actions">
-              {edit && <button type="button" aria-label={`Modifier l’écriture : ${row.description || row.id}`} onClick={() => edit(row)}>Modifier</button>}
-              <button type="button" aria-label={`Supprimer l’écriture : ${row.description || row.id}`} onClick={() => remove(row.id)}>Supprimer</button>
+              {edit && !row.linkedInvoicePayment && <button type="button" disabled={busy} aria-label={`Modifier l’écriture : ${row.description || row.id}`} onClick={() => edit(row)}>Modifier</button>}
+              {review && <>
+                {row.reviewStatus !== "confirmed" && <button type="button" disabled={busy || !row.categoryCode} aria-label={`Confirmer la revue : ${row.description || row.id}`} onClick={() => review(row, "confirmed")}>Confirmer</button>}
+                {row.reviewStatus !== "excluded" && <button type="button" disabled={busy} aria-label={`Exclure : ${row.description || row.id}`} onClick={() => review(row, "excluded")}>Exclure</button>}
+                {row.reviewStatus !== "needs_review" && <button type="button" disabled={busy} aria-label={`Rouvrir la revue : ${row.description || row.id}`} onClick={() => review(row, "needs_review")}>À vérifier</button>}
+              </>}
+              {!row.linkedInvoicePayment && <button type="button" disabled={busy} aria-label={`Supprimer l’écriture : ${row.description || row.id}`} onClick={() => {
+                if (window.confirm(`Supprimer l’écriture du ${row.occurredOn} « ${row.description || "Sans libellé"} » de ${formatEuroCents(row.amountCents!)} ?`)) remove(row.id);
+              }}>Supprimer</button>}
             </td>}
           </tr>
         ))}</tbody>
@@ -75,9 +115,21 @@ function EntryTable({ rows, edit, remove, attach }: { rows: Entry[]; edit?: (row
   );
 }
 
+function reviewStatusLabel(status: string) {
+  return ({ needs_review: "À vérifier", draft: "Brouillon", confirmed: "Revue confirmée", excluded: "Exclue" } as Record<string, string>)[status] ?? status;
+}
+
 export default function AnnualLedger({ initialYear }: { initialYear: number }) {
   const [year, setYear] = useState(String(initialYear));
   const [entries, setEntries] = useState<Entry[]>([]);
+  const [invoices, setInvoices] = useState<AccountingInvoice[]>([]);
+  const [invoiceFields, setInvoiceFields] = useState({ supplierName: "", invoiceNumber: "", invoiceDate: "", total: "" });
+  const [invoiceOcr, setInvoiceOcr] = useState<InvoiceOcrResult | null>(null);
+  const [invoiceOcrProgress, setInvoiceOcrProgress] = useState("");
+  const [invoiceOcrBusy, setInvoiceOcrBusy] = useState(false);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [taxProfile, setTaxProfile] = useState<TaxProfile | null>(null);
+  const [taxProfileLoadedKey, setTaxProfileLoadedKey] = useState("");
   const [session, setSession] = useState<Session | null>(null);
   const [workspaceId, setWorkspaceId] = useState("");
   const [buildingId, setBuildingId] = useState("");
@@ -85,8 +137,11 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
   const [loadingEntries, setLoadingEntries] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [invoiceBusy, setInvoiceBusy] = useState(false);
   const [sessionReady, setSessionReady] = useState(false);
   const [editing, setEditing] = useState<Entry | null>(null);
+  const [entryType, setEntryType] = useState<"income" | "expense">("expense");
+  const [entryCategoryCode, setEntryCategoryCode] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [csvText, setCsvText] = useState("");
   const [reading, setReading] = useState(false);
@@ -97,9 +152,15 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
   const [shareManuallySet, setShareManuallySet] = useState(false);
   const readId = useRef(0);
   const formId = useRef(0);
+  const invoicePaymentAttempts = useRef(new Map<string, { fingerprint: string; key: string }>());
+  const invoiceCreateAttempts = useRef(new Map<string, { fingerprint: string; key: string }>());
   const validYear = /^\d{4}$/.test(year) && Number(year) >= 1900 && Number(year) <= 2200;
-  const workspaceBuildings = session?.buildings.filter((building) => building.workspace_id === workspaceId) ?? [];
+  const workspaceBuildings = session?.buildings.filter((building) => building.workspace_id === workspaceId && building.active) ?? [];
   const selectedBuilding = workspaceBuildings.find((building) => building.building_id === buildingId);
+  const selectedUnitId = selectedBuilding?.units.find((unit) => unit.active && unit.reference === unitRef)?.id ?? "";
+  const taxProfileKey = `${workspaceId}-${buildingId}-${selectedUnitId || "building"}-${year}`;
+  const currentTaxProfile = taxProfileLoadedKey === taxProfileKey ? taxProfile : null;
+  const loadingTaxProfile = Boolean(sessionReady && workspaceId && buildingId && validYear && taxProfileLoadedKey !== taxProfileKey);
   const rows = entries.filter((row) => row.taxYear === Number(year));
   const ids = new Set(entries.map((row) => row.id));
   const conflicts = preview?.rows.filter((row) => ids.has(row.id)) ?? [];
@@ -122,7 +183,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
         const initialWorkspace = data.workspaces[0]?.workspace_id ?? "";
         setWorkspaceId(initialWorkspace);
         setLoadingEntries(Boolean(initialWorkspace));
-        setBuildingId(data.buildings.find((building) => building.workspace_id === initialWorkspace)?.building_id ?? "");
+        setBuildingId(data.buildings.find((building) => building.workspace_id === initialWorkspace && building.active)?.building_id ?? "");
       })
       .catch((cause: unknown) => {
         if (active) setError(cause instanceof Error ? cause.message : "Impossible de charger la session.");
@@ -143,12 +204,65 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     return () => controller.abort();
   }, [sessionReady, workspaceId, year, validYear]);
 
+  useEffect(() => {
+    if (!sessionReady || !workspaceId || !validYear) return;
+    const controller = new AbortController();
+    fetchAccountingInvoices(workspaceId, year, controller.signal)
+      .then((data) => { setInvoices(data); })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Impossible de charger les factures.");
+      });
+    return () => controller.abort();
+  }, [sessionReady, workspaceId, year, validYear]);
+
+  useEffect(() => {
+    if (!sessionReady || !workspaceId) return;
+    let active = true;
+    fetch(`/api/accounting/categories?workspaceId=${encodeURIComponent(workspaceId)}`, { cache: "no-store" })
+      .then(async (response) => {
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || "Impossible de charger les catégories.");
+        return body as Category[];
+      })
+      .then((result) => { if (active) setCategories(result); })
+      .catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : "Catégories indisponibles."); });
+    return () => { active = false; };
+  }, [sessionReady, workspaceId]);
+
+  useEffect(() => {
+    if (!sessionReady || !workspaceId || !buildingId || !validYear) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ workspaceId, buildingId, year });
+    if (selectedUnitId) params.set("unitId", selectedUnitId);
+    fetch(`/api/accounting/tax-profiles?${params}`, { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || "Impossible de charger le profil fiscal.");
+        return body as TaxProfile | null;
+      })
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setTaxProfile(result);
+          setTaxProfileLoadedKey(taxProfileKey);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(cause instanceof Error ? cause.message : "Profil fiscal indisponible.");
+          setTaxProfileLoadedKey(taxProfileKey);
+        }
+      });
+    return () => controller.abort();
+  }, [sessionReady, workspaceId, buildingId, selectedUnitId, year, validYear, taxProfileKey]);
+
   function selectYear(event: ChangeEvent<HTMLInputElement>) {
     readId.current += 1;
     setYear(event.target.value);
     setLoadingEntries(/^\d{4}$/.test(event.target.value) && Number(event.target.value) >= 1900 && Number(event.target.value) <= 2200);
     setEntries([]);
     setEditing(null);
+    setEntryType("expense");
+    setEntryCategoryCode("");
     setPreview(null);
     setCsvText("");
     setReading(false);
@@ -160,13 +274,16 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
   }
 
   function selectWorkspace(nextWorkspaceId: string) {
-    const nextBuildingId = session?.buildings.find((building) => building.workspace_id === nextWorkspaceId)?.building_id ?? "";
+    const nextBuildingId = session?.buildings.find((building) => building.workspace_id === nextWorkspaceId && building.active)?.building_id ?? "";
     setWorkspaceId(nextWorkspaceId);
     setLoadingEntries(Boolean(nextWorkspaceId));
     setEntries([]);
+    setCategories([]);
     setBuildingId(nextBuildingId);
     setUnitRef("");
     setEditing(null);
+    setEntryType("expense");
+    setEntryCategoryCode("");
     setPreview(null);
     setCsvText("");
     setError("");
@@ -262,7 +379,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       id, taxYear: Number(year), occurredOn, entryType: String(data.get("type")),
       amountCents, administrativeAmountCents: safeAdministrativeShare,
       internalOnlyCents: amountCents - safeAdministrativeShare,
-      description, currency: "EUR", categoryCode: editing?.categoryCode ?? null,
+      description, currency: "EUR", categoryCode: entryCategoryCode || null,
       buildingRef: buildingId, unitRef: unitRef || null,
       documentRef: editing?.documentRef ?? null, reviewStatus: "needs_review",
       sourceReviewStatus: editing?.sourceReviewStatus ?? "needs_review",
@@ -273,6 +390,8 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       setEntries(await fetchLedgerEntries(workspaceId, year));
       setMessage(editing ? "Écriture modifiée." : "Écriture enregistrée.");
       setEditing(null);
+      setEntryCategoryCode("");
+      setEntryType("expense");
       setUnitRef("");
       form.reset();
       setAmountText("");
@@ -333,6 +452,228 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     }
   }
 
+  async function readAccountingInvoice(file: File | null) {
+    setInvoiceOcr(null);
+    if (!file) return;
+    setInvoiceOcrBusy(true); setInvoiceOcrProgress("Préparation de l’OCR local…"); setError(""); setMessage("");
+    try {
+      const result = await extractInvoiceLocally(file, setInvoiceOcrProgress);
+      setInvoiceOcr(result);
+      setInvoiceFields({
+        supplierName: result.supplierName,
+        invoiceNumber: result.invoiceNumber,
+        invoiceDate: result.invoiceDate,
+        total: result.totalCents === null ? "" : formatEuroCents(result.totalCents),
+      });
+      setMessage(`OCR exécuté sur cet appareil. ${result.lines.length} ligne(s) détectée(s), à contrôler.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "La lecture OCR locale a échoué.");
+    } finally {
+      setInvoiceOcrBusy(false); setInvoiceOcrProgress("");
+    }
+  }
+
+  async function createAccountingInvoice(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!workspaceId || !buildingId) return;
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const file = data.get("invoiceFile");
+    let totalCents: number;
+    try { totalCents = parseEuroToCents(String(data.get("invoiceTotal"))); if (totalCents <= 0) throw new RangeError(); }
+    catch { setError("Saisissez un total de facture positif."); return; }
+    if (!(file instanceof File) || !file.size) { setError("Choisissez le fichier de la facture."); return; }
+    if (invoiceOcrBusy) { setError("Attendez la fin de la lecture OCR locale."); return; }
+    setInvoiceBusy(true); setError(""); setMessage("");
+    const invoiceInput = {
+      workspaceId, buildingId,
+      unitId: String(data.get("unitId") || ""),
+      projectId: String(data.get("projectId") || ""),
+      supplierName: String(data.get("supplierName")),
+      invoiceNumber: String(data.get("invoiceNumber") || ""),
+      invoiceDate: String(data.get("invoiceDate") || ""),
+      totalCents,
+      file: { name: file.name, size: file.size, lastModified: file.lastModified, type: file.type },
+    };
+    const fingerprint = JSON.stringify(invoiceInput);
+    const storageKey = `compta:invoice-create:${workspaceId}:${buildingId}`;
+    let previousAttempt = invoiceCreateAttempts.current.get(storageKey);
+    if (!previousAttempt) {
+      try {
+        const saved = sessionStorage.getItem(storageKey);
+        if (saved) previousAttempt = JSON.parse(saved) as { fingerprint: string; key: string };
+      } catch { /* Storage can be disabled; the in-memory key still protects immediate retries. */ }
+    }
+    const idempotencyKey = previousAttempt?.fingerprint === fingerprint ? previousAttempt.key : crypto.randomUUID();
+    invoiceCreateAttempts.current.set(storageKey, { fingerprint, key: idempotencyKey });
+    try { sessionStorage.setItem(storageKey, JSON.stringify({ fingerprint, key: idempotencyKey })); } catch { /* The request still uses its in-memory key. */ }
+    const payload = new FormData();
+    payload.set("workspaceId", workspaceId);
+    payload.set("buildingId", buildingId);
+    payload.set("unitId", String(data.get("unitId") || ""));
+    payload.set("projectId", String(data.get("projectId") || ""));
+    payload.set("supplierName", String(data.get("supplierName")));
+    payload.set("invoiceNumber", String(data.get("invoiceNumber") || ""));
+    payload.set("invoiceDate", String(data.get("invoiceDate") || ""));
+    payload.set("totalCents", String(totalCents));
+    payload.set("idempotencyKey", idempotencyKey);
+    payload.set("file", file, file.name);
+    try {
+      const response = await fetch("/api/accounting/invoices", { method: "POST", body: payload, cache: "no-store" });
+      const result = await response.json() as { id: string; documentId: string; filename: string; error?: string };
+      if (!response.ok) throw new Error(result.error || "L’ajout de la facture a échoué.");
+      if (invoiceOcr) {
+        await postJson(`/api/accounting/invoices/${encodeURIComponent(result.id)}/ocr`, "POST", {
+          workspaceId,
+          recognizedText: invoiceOcr.recognizedText,
+          pageCount: invoiceOcr.pages.length,
+          lines: invoiceOcr.lines.slice(0, 200),
+          extractedFields: {
+            supplierName: invoiceOcr.supplierName,
+            invoiceNumber: invoiceOcr.invoiceNumber,
+            invoiceDate: invoiceOcr.invoiceDate,
+            totalCents: invoiceOcr.totalCents,
+          },
+          reviewedFields: {
+            supplierName: String(data.get("supplierName")),
+            invoiceNumber: String(data.get("invoiceNumber") || "") || null,
+            invoiceDate: String(data.get("invoiceDate") || "") || null,
+            totalCents,
+          },
+        });
+      }
+      setInvoices(await fetchAccountingInvoices(workspaceId, year));
+      invoiceCreateAttempts.current.delete(storageKey);
+      try { sessionStorage.removeItem(storageKey); } catch { /* Ignore unavailable browser storage. */ }
+      form.reset();
+      setInvoiceFields({ supplierName: "", invoiceNumber: "", invoiceDate: "", total: "" });
+      setInvoiceOcr(null);
+      setMessage("Facture enregistrée et document indexé. L’écriture comptable sera créée à la saisie du paiement réel.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "L’ajout de la facture a échoué."); }
+    finally { setInvoiceBusy(false); }
+  }
+
+  async function saveAccountingInvoiceLine(event: FormEvent<HTMLFormElement>, invoice: AccountingInvoice, line: AccountingInvoiceLine) {
+    event.preventDefault();
+    if (!workspaceId) return;
+    const data = new FormData(event.currentTarget);
+    const euroField = (name: string) => {
+      const value = String(data.get(name) || "").trim();
+      return value ? parseEuroToCents(value) : null;
+    };
+    setInvoiceBusy(true); setError(""); setMessage("");
+    try {
+      await postJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/lines/${encodeURIComponent(line.id)}`, "PATCH", {
+        workspaceId,
+        description: String(data.get("description")),
+        quantity: String(data.get("quantity")) || null,
+        unit: String(data.get("unit")) || null,
+        unitPriceCents: euroField("unitPrice"),
+        amountBasis: String(data.get("amountBasis")),
+        taxRateBasisPoints: String(data.get("taxRate")) === "" ? null : Math.round(Number(data.get("taxRate")) * 100),
+        taxAmountCents: euroField("taxAmount"),
+        lineTotalCents: euroField("lineTotal"),
+        reviewStatus: String(data.get("reviewStatus")),
+      });
+      setInvoices(await fetchAccountingInvoices(workspaceId, year));
+      setMessage("Ligne OCR mise à jour et revue enregistrée.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "La ligne OCR n’a pas pu être enregistrée."); }
+    finally { setInvoiceBusy(false); }
+  }
+
+  async function recordInvoicePayment(event: FormEvent<HTMLFormElement>, invoice: AccountingInvoice) {
+    event.preventDefault();
+    if (!workspaceId) return;
+    const data = new FormData(event.currentTarget);
+    let amountCents: number;
+    try { amountCents = parseEuroToCents(String(data.get("paidAmount"))); if (amountCents <= 0) throw new RangeError(); }
+    catch { setError("Saisissez un montant payé positif."); return; }
+    setInvoiceBusy(true); setError(""); setMessage("");
+    const paymentRequest = {
+      workspaceId,
+      paidOn: String(data.get("paidOn")),
+      amountCents,
+      paidBy: String(data.get("paidBy")),
+      categoryCode: String(data.get("categoryCode") || "") || null,
+    };
+    const fingerprint = JSON.stringify(paymentRequest);
+    const storageKey = `compta:invoice-payment:${invoice.id}`;
+    let previousAttempt = invoicePaymentAttempts.current.get(invoice.id);
+    if (!previousAttempt) {
+      try {
+        const saved = sessionStorage.getItem(storageKey);
+        if (saved) previousAttempt = JSON.parse(saved) as { fingerprint: string; key: string };
+      } catch { /* Storage can be disabled; the in-memory key still protects immediate retries. */ }
+    }
+    const idempotencyKey = previousAttempt?.fingerprint === fingerprint ? previousAttempt.key : crypto.randomUUID();
+    invoicePaymentAttempts.current.set(invoice.id, { fingerprint, key: idempotencyKey });
+    try { sessionStorage.setItem(storageKey, JSON.stringify({ fingerprint, key: idempotencyKey })); } catch { /* The request still uses its in-memory key. */ }
+    try {
+      await postJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/payments`, "POST", {
+        ...paymentRequest,
+        idempotencyKey,
+      });
+      setEntries(await fetchLedgerEntries(workspaceId, year));
+      setInvoices(await fetchAccountingInvoices(workspaceId, year));
+      invoicePaymentAttempts.current.delete(invoice.id);
+      try { sessionStorage.removeItem(storageKey); } catch { /* Ignore unavailable browser storage. */ }
+      setMessage("Paiement enregistré. Une dépense à vérifier a été ajoutée au registre à sa date réelle.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Le paiement n’a pas été enregistré."); }
+    finally { setInvoiceBusy(false); }
+  }
+
+  async function createCategory(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!workspaceId) return;
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    setSaving(true); setError(""); setMessage("");
+    try {
+      const category = await postJson("/api/accounting/categories", "POST", {
+        workspaceId, code: String(data.get("categoryCode")), label: String(data.get("categoryLabel")),
+        entryType: String(data.get("categoryType")),
+      }) as Category;
+      setCategories((current) => [...current, category].sort((a, b) => a.entryType.localeCompare(b.entryType) || a.label.localeCompare(b.label, "fr")));
+      form.reset();
+      setMessage("Catégorie de classement ajoutée. Elle ne détermine pas la déductibilité fiscale.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Création de la catégorie impossible."); }
+    finally { setSaving(false); }
+  }
+
+  async function saveTaxProfile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!workspaceId || !buildingId || !validYear) return;
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
+    const status = submitter?.value === "confirmed" ? "confirmed" : "needs_review";
+    setSaving(true); setError(""); setMessage("");
+    try {
+      const result = await postJson("/api/accounting/tax-profiles", "PUT", {
+        workspaceId, buildingId, unitId: selectedUnitId || null, year: Number(year),
+        rentalType: String(data.get("rentalType")), taxRegime: String(data.get("taxRegime")), status,
+      }) as TaxProfile;
+      setTaxProfile(result);
+      setMessage(status === "confirmed" ? "Profil fiscal annuel confirmé et journalisé." : "Profil fiscal enregistré à vérifier.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Enregistrement du profil fiscal impossible."); }
+    finally { setSaving(false); }
+  }
+
+  async function updateReview(entry: Entry, status: "needs_review" | "confirmed" | "excluded", categoryCode = entry.categoryCode ?? null) {
+    if (!workspaceId) return;
+    setSaving(true); setError(""); setMessage("");
+    try {
+      await postJson(`/api/accounting/entries/${encodeURIComponent(entry.id)}/review`, "PATCH", { workspaceId, status, categoryCode });
+      setEntries(await fetchLedgerEntries(workspaceId, year));
+      setMessage(status === "confirmed" ? "Revue humaine confirmée et journalisée." : status === "excluded" ? "Écriture exclue et journalisée." : "Écriture remise à vérifier.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Mise à jour de la revue impossible."); }
+    finally { setSaving(false); }
+  }
+
+  function assignCategory(entry: Entry, categoryCode: string | null) {
+    void updateReview(entry, "needs_review", categoryCode);
+  }
+
   async function deleteEntry(id: string) {
     if (!workspaceId) return;
     setSaving(true);
@@ -369,12 +710,42 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       {error && <p role="alert" className="ledger-error">{error}</p>}
       {message && <p role="status">{message}</p>}
 
+      <section className="ledger-panel" aria-labelledby="tax-profile-title">
+        <h2 id="tax-profile-title">Profil fiscal du bien pour {year}</h2>
+        {selectedBuilding ? <>
+          <p>{selectedBuilding.building_label}{unitRef ? ` · lot ${unitRef}` : " · adresse entière"}{currentTaxProfile ? ` · ${reviewStatusLabel(currentTaxProfile.status)}` : " · non renseigné"}</p>
+          <p>Ce profil décrit la situation que vous déclarez pour cette année. Il ne calcule pas la déductibilité des écritures.</p>
+          {loadingTaxProfile ? <p role="status">Chargement du profil fiscal…</p> : <form key={`${workspaceId}-${buildingId}-${selectedUnitId || "building"}-${year}-${currentTaxProfile?.id ?? "new"}`} className="ledger-bar" onSubmit={saveTaxProfile}>
+            <label>Type de location<select name="rentalType" defaultValue={currentTaxProfile?.rentalType ?? "unfurnished"}><option value="unfurnished">Location nue</option><option value="furnished">Location meublée</option><option value="other">Autre</option></select></label>
+            <label>Régime fiscal déclaré<input name="taxRegime" defaultValue={currentTaxProfile?.taxRegime ?? ""} required maxLength={120} placeholder="Ex. régime réel" /></label>
+            <button name="profileAction" value="needs_review" disabled={saving || !validYear}>{saving ? "Enregistrement…" : "Enregistrer à vérifier"}</button>
+            <button name="profileAction" value="confirmed" disabled={saving || !validYear}>{saving ? "Enregistrement…" : "Confirmer ce profil pour l’année"}</button>
+          </form>}
+        </> : <p>Sélectionnez une adresse pour renseigner son profil fiscal annuel.</p>}
+      </section>
+
+      <section className="ledger-panel" aria-labelledby="categories-title">
+        <h2 id="categories-title">Catégories comptables</h2>
+        <p>Créez vos propres catégories pour classer recettes et dépenses. Ce classement n’est pas une validation fiscale.</p>
+        {categories.length ? <ul>{categories.map((category) => <li key={`${category.entryType}-${category.code}`}>{category.entryType === "income" ? "Recette" : "Dépense"} · {category.label} <small>({category.code})</small></li>)}</ul> : <p>Aucune catégorie créée pour cet espace.</p>}
+        <details>
+          <summary>Ajouter une catégorie</summary>
+          <form className="ledger-bar" onSubmit={createCategory}>
+            <label>Code stable<input name="categoryCode" required maxLength={80} pattern="[A-Za-z0-9_-]+" /></label>
+            <label>Nom affiché<input name="categoryLabel" required maxLength={120} /></label>
+            <label>Type<select name="categoryType" defaultValue="expense"><option value="expense">Dépense</option><option value="income">Recette</option></select></label>
+            <button disabled={saving || !workspaceId}>{saving ? "Enregistrement…" : "Ajouter la catégorie"}</button>
+          </form>
+        </details>
+      </section>
+
       <section className="ledger-panel" aria-labelledby="add-entry-title">
         <h2 id="add-entry-title">{editing ? "Modifier l&apos;écriture" : "Ajouter une écriture"}</h2>
         <form key={editing?.id ?? "new"} className="ledger-bar" onSubmit={saveEntry}>
           <label>Date de paiement ou d&apos;encaissement<input type="date" name="date" defaultValue={editing?.occurredOn} required /></label>
-          <label>Type<select name="type" defaultValue={editing?.entryType ?? "expense"}><option value="expense">Dépense</option><option value="income">Recette</option></select></label>
+          <label>Type<select name="type" value={entryType} onChange={(event) => { const nextType = event.target.value as "income" | "expense"; setEntryType(nextType); if (nextType !== entryType) setEntryCategoryCode(""); }}><option value="expense">Dépense</option><option value="income">Recette</option></select></label>
           <label>Libellé<input name="description" defaultValue={editing?.description} required maxLength={2000} /></label>
+          <label>Catégorie (facultatif)<select name="categoryCode" value={entryCategoryCode} onChange={(event) => setEntryCategoryCode(event.target.value)}><option value="">À classer</option>{categories.filter((category) => category.entryType === entryType).map((category) => <option key={category.code} value={category.code}>{category.label}</option>)}</select></label>
           <label>Appartement (facultatif)<select name="unit" value={unitRef} onChange={(event) => setUnitRef(event.target.value)}><option value="">Toute l&apos;adresse</option>{selectedBuilding?.units.map((unit) => <option key={unit.id} value={unit.reference}>{unit.reference}</option>)}</select></label>
           <label>Total payé (€)<input name="amount" value={amountText} onChange={(event) => {
             setAmountText(event.target.value);
@@ -386,8 +757,67 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
           </label>
           <p>Frais annexes internes hors export administratif : {formatEuroCents(internalShareCents)}</p>
           <button disabled={!validYear || !workspaceId || !buildingId || saving}>{saving ? "Enregistrement…" : editing ? "Enregistrer la modification" : "Ajouter"}</button>
-          {editing && <button type="button" onClick={() => { setEditing(null); setUnitRef(""); setAmountText(""); setAdministrativeShareCents(0); setShareManuallySet(false); }}>Annuler la modification</button>}
+          {editing && <button type="button" onClick={() => { setEditing(null); setEntryType("expense"); setEntryCategoryCode(""); setUnitRef(""); setAmountText(""); setAdministrativeShareCents(0); setShareManuallySet(false); }}>Annuler la modification</button>}
         </form>
+      </section>
+
+      <section className="ledger-panel" aria-labelledby="accounting-invoices-title">
+        <h2 id="accounting-invoices-title">Factures et paiements de {year}</h2>
+        <p>Enregistrez la facture et son bien. Chaque paiement réel crée une seule dépense à sa date de paiement et, si la facture est liée à un chantier, alimente aussi son suivi.</p>
+        {selectedBuilding ? <form className="ledger-bar" onSubmit={(event) => void createAccountingInvoice(event)}>
+          <label>Fournisseur<input name="supplierName" value={invoiceFields.supplierName} onChange={(event) => setInvoiceFields((current) => ({ ...current, supplierName: event.target.value }))} required maxLength={300} /></label>
+          <label>Numéro de facture<input name="invoiceNumber" value={invoiceFields.invoiceNumber} onChange={(event) => setInvoiceFields((current) => ({ ...current, invoiceNumber: event.target.value }))} maxLength={120} /></label>
+          <label>Date de facture<input name="invoiceDate" type="date" value={invoiceFields.invoiceDate} onChange={(event) => setInvoiceFields((current) => ({ ...current, invoiceDate: event.target.value }))} /></label>
+          <label>Total TTC (€)<input name="invoiceTotal" inputMode="decimal" value={invoiceFields.total} onChange={(event) => setInvoiceFields((current) => ({ ...current, total: event.target.value }))} required maxLength={32} /></label>
+          <label>Lot<select name="unitId" defaultValue=""><option value="">Adresse entière</option>{selectedBuilding.units.filter((unit) => unit.active).map((unit) => <option key={unit.id} value={unit.id}>{unit.reference}</option>)}</select></label>
+          <label>Chantier lié<select name="projectId" defaultValue=""><option value="">Aucun chantier</option>{(session?.projects ?? []).filter((project) => project.workspace_id === workspaceId && project.building_id === buildingId).map((project) => <option key={project.project_id} value={project.project_id}>{project.project_name}</option>)}</select></label>
+          <label>Facture PDF ou image<input name="invoiceFile" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required onChange={(event) => {
+            setInvoiceFields({ supplierName: "", invoiceNumber: "", invoiceDate: "", total: "" });
+            void readAccountingInvoice(event.currentTarget.files?.[0] ?? null);
+          }} /></label>
+          <button disabled={invoiceBusy || invoiceOcrBusy || saving || !workspaceId}>{invoiceBusy ? "Enregistrement…" : invoiceOcrBusy ? "Lecture OCR en cours…" : "Ajouter la facture"}</button>
+        </form> : <p>Sélectionnez une adresse pour ajouter une facture.</p>}
+        {invoiceOcrProgress && <p role="status">{invoiceOcrProgress}</p>}
+        {invoiceOcr && <details>
+          <summary>{invoiceOcr.lines.length} ligne(s) OCR à contrôler avant l’ajout</summary>
+          {invoiceOcr.lines.length ? <ul>{invoiceOcr.lines.slice(0, 40).map((line, index) => <li key={`${line.sourcePage}-${index}`}>Page {line.sourcePage} · {line.description} · {formatEuroCents(line.lineTotalCents)}</li>)}</ul> : <p>Aucune ligne de montant détectée; le texte intégral restera indexé pour la recherche.</p>}
+        </details>}
+        {invoiceBusy && <p role="status">Enregistrement du document et de la facture…</p>}
+        {invoices.length ? <div className="ledger-table"><table><thead><tr><th>Facture</th><th>Bien / chantier</th><th>Total</th><th>Payé / reste</th><th>OCR / revue</th><th>Paiement à enregistrer</th></tr></thead><tbody>{invoices.map((invoice) => {
+          const remaining = Math.max(0, invoice.totalCents - invoice.paidCents);
+          return <tr key={invoice.id}>
+            <td>{invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""}<br />{invoice.invoiceDate || "Date à préciser"} · {reviewStatusLabel(invoice.reviewStatus)}<br /><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a></td>
+            <td>{session?.buildings.find((building) => building.building_id === invoice.buildingId)?.building_label ?? "Bien"}{invoice.unitRef ? ` · lot ${invoice.unitRef}` : ""}{invoice.projectName ? <><br />Chantier : {invoice.projectName}</> : null}</td>
+            <td>{formatEuroCents(invoice.totalCents)}</td>
+            <td>{formatEuroCents(invoice.paidCents)} / {formatEuroCents(remaining)}</td>
+            <td>{invoice.ocrText || invoice.ocrLines.length ? <details>
+              <summary>{invoice.ocrLines.length} ligne(s) · {invoice.ocrLines.some((line) => line.reviewStatus === "needs_review") ? "à vérifier" : "revue effectuée"}</summary>
+              {invoice.ocrText && <details><summary>Extrait du texte OCR reconnu</summary><pre className="invoice-ocr-text">{invoice.ocrText.slice(0, 6000)}{invoice.ocrText.length > 6000 ? "…" : ""}</pre></details>}
+              {invoice.ocrLines.map((line) => <details key={line.id}>
+                <summary>Page {line.sourcePage ?? "?"} · {line.description} · {line.lineTotalCents === null ? "montant à préciser" : formatEuroCents(line.lineTotalCents)} · {reviewStatusLabel(line.reviewStatus)}</summary>
+                <form className="ledger-bar" onSubmit={(event) => void saveAccountingInvoiceLine(event, invoice, line)}>
+                  <label>Désignation<input name="description" defaultValue={line.description} required maxLength={500} /></label>
+                  <label>Quantité<input name="quantity" inputMode="decimal" defaultValue={line.quantity ?? ""} /></label>
+                  <label>Unité<input name="unit" defaultValue={line.unit ?? ""} maxLength={50} /></label>
+                  <label>Prix unitaire (€)<input name="unitPrice" inputMode="decimal" defaultValue={centsInput(line.unitPriceCents)} /></label>
+                  <label>Total ligne (€)<input name="lineTotal" inputMode="decimal" defaultValue={centsInput(line.lineTotalCents)} /></label>
+                  <label>Base<select name="amountBasis" defaultValue={line.amountBasis}><option value="unknown">À préciser</option><option value="before_tax">HT</option><option value="after_tax">TTC</option></select></label>
+                  <label>Taxe (%)<input name="taxRate" inputMode="decimal" defaultValue={line.taxRateBasisPoints === null ? "" : String(line.taxRateBasisPoints / 100)} /></label>
+                  <label>Montant taxe (€)<input name="taxAmount" inputMode="decimal" defaultValue={centsInput(line.taxAmountCents)} /></label>
+                  <label>Revue<select name="reviewStatus" defaultValue={line.reviewStatus}><option value="needs_review">À vérifier</option><option value="confirmed">Confirmer</option><option value="excluded">Exclure</option></select></label>
+                  <button disabled={invoiceBusy}>Enregistrer la revue</button>
+                </form>
+              </details>)}
+            </details> : <span>Aucune extraction OCR</span>}</td>
+            <td>{remaining > 0 ? <form className="ledger-bar" onSubmit={(event) => void recordInvoicePayment(event, invoice)}>
+              <label>Date de paiement<input name="paidOn" type="date" defaultValue={localToday()} required /></label>
+              <label>Montant payé (€)<input name="paidAmount" inputMode="decimal" defaultValue={formatEuroCents(remaining)} required /></label>
+              <label>Payé par<select name="paidBy" defaultValue={invoice.projectId ? "mandatary" : "owner"}><option value="owner">Propriétaire</option><option value="mandatary">Mandataire</option><option value="other">Autre</option></select></label>
+              <label>Catégorie à classer<select name="categoryCode" defaultValue=""><option value="">À choisir ensuite</option>{categories.filter((category) => category.entryType === "expense").map((category) => <option key={category.code} value={category.code}>{category.label}</option>)}</select></label>
+              <button disabled={invoiceBusy || saving}>{invoiceBusy ? "Enregistrement…" : "Enregistrer le paiement"}</button>
+            </form> : <span>Soldée</span>}</td>
+          </tr>;
+        })}</tbody></table></div> : <p>Aucune facture pour ce bien et cette année.</p>}
       </section>
 
       <section className="ledger-panel" aria-labelledby="import-title">
@@ -400,7 +830,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
             {!preview.canImport && <p>Corrigez les erreurs dans le fichier puis importez-le à nouveau.</p>}
             {preview.errors.length > 0 && <ul className="ledger-error">{preview.errors.slice(0, 20).map((item, index) => <li key={index}>Enregistrement {item.row} · {item.field} · {item.message}</li>)}</ul>}
             {conflicts.length > 0 && <p role="alert" className="ledger-error">{conflicts.length} identifiant(s) existent déjà dans le registre. Retirez les lignes en double du fichier avant de le réimporter.</p>}
-            {preview.rows.length > 0 && <EntryTable rows={preview.rows.slice(0, 20)} />}
+            {preview.rows.length > 0 && <EntryTable rows={preview.rows.slice(0, 20)} categories={categories} />}
             {preview.rows.length > 20 && <p>Aperçu des 20 premières lignes valides.</p>}
             <div className="ledger-bar">
               <button type="button" onClick={acceptPreview} disabled={!preview.canImport || !preview.rows.length || conflicts.length > 0 || saving || reading}>Confirmer l&apos;import</button>
@@ -412,8 +842,10 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
 
       <section className="ledger-panel" aria-labelledby="entries-title">
         <h2 id="entries-title">Écritures de l&apos;année</h2>
-        {rows.length ? <EntryTable rows={rows} attach={(row, file) => { void attachDocument(row, file); }} edit={(row) => {
+        {rows.length ? <EntryTable rows={rows} busy={saving || uploading} categories={categories} assignCategory={assignCategory} review={(row, status) => { void updateReview(row, status); }} attach={(row, file) => { void attachDocument(row, file); }} edit={(row) => {
           setEditing(row);
+          setEntryType(row.entryType);
+          setEntryCategoryCode(row.categoryCode ?? "");
           setBuildingId(row.buildingRef ?? buildingId);
           setUnitRef(row.unitRef ?? "");
           setAmountText(formatEuroCents(row.amountCents!));

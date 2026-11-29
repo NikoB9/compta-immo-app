@@ -70,13 +70,21 @@ export function validateMandateData(value: unknown) {
   const data = value as Record<string, unknown>;
   const parties = data.parties as Record<string, unknown> | undefined;
   const project = data.project as Record<string, unknown> | undefined;
-  if (data.version !== 1 || !parties || !project || !isText(project.purpose, 1, 1000) || !isText(project.address, 1, 500)) {
+  if (data.version !== 2 || !parties || !project || !isText(project.purpose, 1, 1000) || !isText(project.address, 1, 500)) {
     throw new LedgerRequestError("Les informations du mandat sont incomplètes.", 422);
   }
   for (const role of ["mandant", "mandataire"] as const) {
     const party = parties[role] as Record<string, unknown> | undefined;
-    if (!party || !isText(party.name, 1, 200) || !isEmail(party.email) || !isText(party.address, 1, 500)) {
+    if (!party || !isText(party.name, 1, 200) || !isEmail(party.email) || !isText(party.address, 1, 500)
+      || (party.partyStatus !== "individual" && party.partyStatus !== "professional")) {
       throw new LedgerRequestError("Les deux parties doivent avoir un nom, une adresse et une adresse e-mail valides.", 422);
+    }
+    const companyName = party.companyName;
+    const siret = party.siret;
+    if (companyName !== undefined && companyName !== null && !isText(companyName, 1, 200)) throw new LedgerRequestError("La raison sociale est invalide.", 422);
+    if (siret !== undefined && siret !== null && (typeof siret !== "string" || !/^\d{14}$/.test(siret))) throw new LedgerRequestError("Le SIRET doit contenir 14 chiffres.", 422);
+    if (party.partyStatus === "professional" && (!isText(companyName, 1, 200) || typeof siret !== "string" || !/^\d{14}$/.test(siret))) {
+      throw new LedgerRequestError("Une partie professionnelle doit comporter une raison sociale et un SIRET de 14 chiffres.", 422);
     }
   }
   if (!Number.isSafeInteger(data.amountLimitCents) || Number(data.amountLimitCents) <= 0
@@ -89,10 +97,15 @@ export function validateMandateData(value: unknown) {
     throw new LedgerRequestError("La fin de validité doit être postérieure au début du mandat.", 422);
   }
   return {
-    version: 1,
+    version: 2,
     parties: Object.fromEntries(["mandant", "mandataire"].map((role) => {
       const party = parties[role] as Record<string, string>;
-      return [role, { name: party.name.trim(), email: party.email.trim().toLowerCase(), address: party.address.trim() }];
+      return [role, {
+        name: party.name.trim(), email: party.email.trim().toLowerCase(), address: party.address.trim(),
+        partyStatus: party.partyStatus,
+        companyName: party.partyStatus === "professional" ? party.companyName?.trim() || null : null,
+        siret: party.partyStatus === "professional" ? party.siret?.trim() || null : null,
+      }];
     })),
     project: { purpose: (project.purpose as string).trim(), address: (project.address as string).trim() },
     amountLimitCents: Number(data.amountLimitCents),

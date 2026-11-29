@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { PrivateDocumentError, readPrivateDocument } from "@/server/documents/private-store";
-import { mandateDataSha256, MANDATE_TEMPLATE_VERSION, renderMandatePdf, type MandatePdfData } from "@/server/mandate-pdf";
+import { mandateDataSha256, mandateTemplateVersion, renderMandatePdf, type MandatePdfData } from "@/server/mandate-pdf";
 import { createZip, type ZipEntry } from "@/server/project-export-zip";
 import { isUuid, LedgerRequestError } from "@/server/ledger/repository";
 
@@ -95,7 +95,8 @@ export async function GET(request: Request, { params }: RouteContext) {
         if (mandateDataSha256(mandate.mandateData) !== mandate.contentSha256.trim()) {
           throw new LedgerRequestError("Le contenu d’un mandat ne correspond plus à son empreinte enregistrée.", 409);
         }
-        const path = `mandates/${mandate.id}-${MANDATE_TEMPLATE_VERSION}.pdf`;
+        const templateVersion = mandateTemplateVersion(mandate.mandateData);
+        const path = `mandates/${mandate.id}-${templateVersion}.pdf`;
         entries.push({ name: path, bytes: renderMandatePdf(mandate) });
         mandatePdfPaths.set(mandate.id, path);
       }
@@ -107,7 +108,7 @@ export async function GET(request: Request, { params }: RouteContext) {
         project: projectData,
         invoices: invoices.rows,
         movements: movements.rows,
-        mandates: mandates.rows.map((mandate) => ({ ...mandate, templateVersion: MANDATE_TEMPLATE_VERSION, pdfPath: mandatePdfPaths.get(mandate.id) })),
+        mandates: mandates.rows.map((mandate) => ({ ...mandate, templateVersion: mandateTemplateVersion(mandate.mandateData), pdfPath: mandatePdfPaths.get(mandate.id) })),
         evidenceFiles,
       };
       const csv = createLedgerCsv(invoices.rows, movements.rows, evidenceFiles);

@@ -35,6 +35,7 @@ export async function GET(request: Request) {
         entry_type: "income" | "expense";
         description: string;
         category_code: string | null;
+        category_label: string | null;
         amount_cents: string;
         administrative_amount_cents: string;
         internal_only_cents: string;
@@ -43,14 +44,17 @@ export async function GET(request: Request) {
         unit_ref: string | null;
         document_ref: string | null;
         review_status: "needs_review" | "draft" | "confirmed" | "excluded";
+        linked_invoice_payment: boolean;
         documents: Array<{ id: string; originalFilename: string }>;
       }>(
         `SELECT e.external_reference AS id, e.tax_year, e.occurred_on::text,
                 e.entry_type, e.description, e.category_code_snapshot AS category_code,
+                c.label AS category_label,
                 e.amount_cents::text, e.administrative_amount_cents::text,
                 e.internal_only_cents::text, e.currency,
                 e.building_id::text AS building_ref, u.unit_ref,
                 e.document_reference_snapshot AS document_ref, e.review_status,
+                EXISTS (SELECT 1 FROM app.invoice_payment ip WHERE ip.workspace_id = e.workspace_id AND ip.financial_entry_id = e.id) AS linked_invoice_payment,
                 COALESCE((
                   SELECT json_agg(json_build_object('id', d.id, 'originalFilename', d.original_filename) ORDER BY d.created_at)
                   FROM app.entry_document ed
@@ -58,6 +62,8 @@ export async function GET(request: Request) {
                   WHERE ed.workspace_id = e.workspace_id AND ed.entry_id = e.id
                 ), '[]'::json) AS documents
          FROM app.financial_entry e
+         LEFT JOIN app.category c ON c.workspace_id = e.workspace_id
+           AND c.code = e.category_code_snapshot AND c.entry_type = e.entry_type AND c.active
          LEFT JOIN app.unit u ON u.workspace_id = e.workspace_id AND u.id = e.unit_id
          WHERE e.workspace_id = $1 AND e.tax_year = $2
          ORDER BY e.occurred_on, e.external_reference`,
@@ -71,6 +77,7 @@ export async function GET(request: Request) {
         entryType: row.entry_type,
         description: row.description,
         categoryCode: row.category_code,
+        categoryLabel: row.category_label,
         amountCents: safeDatabaseCents(row.amount_cents),
         administrativeAmountCents: safeDatabaseCents(row.administrative_amount_cents),
         internalOnlyCents: safeDatabaseCents(row.internal_only_cents),
@@ -80,6 +87,7 @@ export async function GET(request: Request) {
         documentRef: row.document_ref,
         documents: row.documents,
         reviewStatus: row.review_status,
+        linkedInvoicePayment: row.linked_invoice_payment,
       }));
     });
 
@@ -113,6 +121,12 @@ export async function PATCH(request: Request) {
 
     await withAuthenticatedActor(request, async (client, _identity, actorId) => {
       const workspaceId = await requireOwnedWorkspace(client, body.workspaceId);
+      const linkedPayment = await client.query(
+        `SELECT 1 FROM app.invoice_payment ip JOIN app.financial_entry e
+           ON e.workspace_id = ip.workspace_id AND e.id = ip.financial_entry_id
+         WHERE e.workspace_id = $1 AND e.external_reference = $2`, [workspaceId, entry.id],
+      );
+      if (linkedPayment.rows.length) throw new LedgerRequestError("Cette écriture vient d’un paiement de facture. Modifiez le paiement depuis la facture pour garder les deux vues cohérentes.", 409);
       await writeEntry(client, workspaceId, actorId, entry, "update");
     });
 
@@ -131,6 +145,12 @@ export async function DELETE(request: Request) {
 
     await withAuthenticatedActor(request, async (client, _identity, actorId) => {
       const workspaceId = await requireOwnedWorkspace(client, body.workspaceId);
+      const linkedPayment = await client.query(
+        `SELECT 1 FROM app.invoice_payment ip JOIN app.financial_entry e
+           ON e.workspace_id = ip.workspace_id AND e.id = ip.financial_entry_id
+         WHERE e.workspace_id = $1 AND e.external_reference = $2`, [workspaceId, body.id],
+      );
+      if (linkedPayment.rows.length) throw new LedgerRequestError("Cette écriture vient d’un paiement de facture et ne peut pas être supprimée ici.", 409);
       const removed = await client.query<{ id: string }>(
         `DELETE FROM app.financial_entry
          WHERE workspace_id = $1 AND external_reference = $2

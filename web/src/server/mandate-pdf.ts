@@ -2,14 +2,21 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 
-export const MANDATE_TEMPLATE_VERSION = "mandat-debours-v1.0";
+export const MANDATE_TEMPLATE_VERSION = "mandat-debours-v1.1";
+export function mandateTemplateVersion(data: MandatePdfData["mandateData"]) {
+  return data.version === 1 ? "mandat-debours-v1.0" : MANDATE_TEMPLATE_VERSION;
+}
 
 export type MandatePdfData = {
   title: string;
   createdAt: string;
   contentSha256: string;
   mandateData: {
-    parties: Record<"mandant" | "mandataire", { name: string; email: string; address: string }>;
+    version: 1 | 2;
+    parties: Record<"mandant" | "mandataire", {
+      name: string; email: string; address: string; partyStatus?: "individual" | "professional";
+      companyName?: string | null; siret?: string | null;
+    }>;
     project: { purpose: string; address: string };
     amountLimitCents: number;
     authorizedMaterials: string[];
@@ -34,10 +41,15 @@ export function mandateDataSha256(value: unknown) {
 }
 
 export function renderMandatePdf(mandate: MandatePdfData) {
+  if (mandate.mandateData.version === 1) return renderLegacyMandatePdf(mandate);
+  return renderStructuredMandatePdf(mandate);
+}
+
+function renderLegacyMandatePdf(mandate: MandatePdfData) {
   const data = mandate.mandateData;
   const lines = [
     "MANDAT SPÉCIAL DE DÉBOURS",
-    `Modèle : ${MANDATE_TEMPLATE_VERSION}`,
+    `Modèle : ${mandateTemplateVersion(data)}`,
     `Document : ${mandate.title}`,
     `Créé le : ${mandate.createdAt}`,
     "",
@@ -45,11 +57,13 @@ export function renderMandatePdf(mandate: MandatePdfData) {
     `Nom : ${data.parties.mandant.name}`,
     `E-mail : ${data.parties.mandant.email}`,
     `Adresse : ${data.parties.mandant.address}`,
+    ...partyProfessionalLines(data.parties.mandant),
     "",
     "MANDATAIRE",
     `Nom : ${data.parties.mandataire.name}`,
     `E-mail : ${data.parties.mandataire.email}`,
     `Adresse : ${data.parties.mandataire.address}`,
+    ...partyProfessionalLines(data.parties.mandataire),
     "",
     "CHANTIER ET AUTORISATION",
     `Adresse du chantier : ${data.project.address}`,
@@ -91,6 +105,145 @@ export function renderMandatePdf(mandate: MandatePdfData) {
   const pages: string[][] = [];
   for (let index = 0; index < wrapped.length; index += LINES_PER_PAGE) pages.push(wrapped.slice(index, index + LINES_PER_PAGE));
   return makePdf(pages.length ? pages : [[]]);
+}
+
+type PdfPage = { commands: string[] };
+type PdfTextStyle = { font?: "F1" | "F2"; size?: number; color?: [number, number, number]; indent?: number; width?: number; align?: "left" | "right" };
+
+const A4_WIDTH = 595;
+const A4_HEIGHT = 842;
+const PAGE_LEFT = 42;
+const CONTENT_WIDTH = A4_WIDTH - PAGE_LEFT * 2;
+
+function renderStructuredMandatePdf(mandate: MandatePdfData) {
+  const data = mandate.mandateData;
+  const pages: PdfPage[] = [];
+  let page: PdfPage = { commands: [] };
+  let cursor = 0;
+
+  function newPage(first = false) {
+    page = { commands: [] };
+    pages.push(page);
+    if (first) {
+      drawRect(page, PAGE_LEFT, 30, CONTENT_WIDTH, 96, [0.13, 0.29, 0.24]);
+      drawText(page, PAGE_LEFT + 20, 67, "MANDAT SPÉCIAL DE DÉBOURS", { font: "F2", size: 19, color: [1, 1, 1] });
+      drawText(page, PAGE_LEFT + 20, 96, "Autorisation d’achats au nom et pour le compte du mandant", { size: 9.5, color: [0.91, 0.95, 0.91] });
+      drawText(page, PAGE_LEFT + 20, 113, `${mandate.title}  ·  ${mandateTemplateVersion(data)}`, { size: 8, color: [0.83, 0.89, 0.84] });
+      cursor = 155;
+    } else {
+      drawText(page, PAGE_LEFT, 39, "MANDAT SPÉCIAL DE DÉBOURS", { font: "F2", size: 8.5, color: [0.13, 0.29, 0.24] });
+      drawText(page, PAGE_LEFT + CONTENT_WIDTH, 39, mandate.title.slice(0, 62), { size: 8, color: [0.38, 0.43, 0.39], width: CONTENT_WIDTH, align: "right" });
+      drawLine(page, PAGE_LEFT, 52, CONTENT_WIDTH, [0.79, 0.83, 0.79]);
+      cursor = 76;
+    }
+  }
+
+  function ensureRoom(height: number) {
+    if (cursor + height > 780) newPage();
+  }
+
+  function addSection(title: string) {
+    ensureRoom(155);
+    drawRect(page, PAGE_LEFT, cursor, CONTENT_WIDTH, 23, [0.91, 0.94, 0.90]);
+    drawText(page, PAGE_LEFT + 10, cursor + 16, title.toLocaleUpperCase("fr-FR"), { font: "F2", size: 9, color: [0.13, 0.29, 0.24] });
+    cursor += 33;
+  }
+
+  function addParagraph(text: string, style: PdfTextStyle = {}) {
+    const size = style.size ?? 9.5;
+    const lineHeight = size * 1.48;
+    const indent = style.indent ?? 0;
+    const lines = wrapTextToWidth(text, size, style.width ?? (CONTENT_WIDTH - indent));
+    for (const line of lines) {
+      ensureRoom(lineHeight + 1);
+      drawText(page, PAGE_LEFT + indent, cursor + size, line, { font: style.font, size, color: style.color, width: style.width });
+      cursor += lineHeight;
+    }
+    cursor += 3;
+  }
+
+  function addParty(role: string, party: MandatePdfData["mandateData"]["parties"]["mandant"]) {
+    const details = [
+      `Nom : ${party.name}`,
+      ...(party.partyStatus === "professional" ? [`Raison sociale : ${party.companyName ?? ""}`, `SIRET : ${party.siret ?? ""}`] : []),
+      `E-mail : ${party.email}`,
+      `Adresse : ${party.address}`,
+    ];
+    const wrapped = details.flatMap((line) => wrapTextToWidth(line, 9, CONTENT_WIDTH - 28));
+    const cardHeight = 34 + wrapped.length * 13.4 + 12;
+    ensureRoom(cardHeight + 8);
+    drawRect(page, PAGE_LEFT, cursor, CONTENT_WIDTH, cardHeight, [0.985, 0.985, 0.97]);
+    drawBorder(page, PAGE_LEFT, cursor, CONTENT_WIDTH, cardHeight, [0.84, 0.87, 0.83]);
+    drawText(page, PAGE_LEFT + 13, cursor + 20, role, { font: "F2", size: 10, color: [0.13, 0.29, 0.24] });
+    let row = cursor + 38;
+    for (const line of wrapped) {
+      drawText(page, PAGE_LEFT + 13, row, line, { size: 9, color: [0.16, 0.20, 0.17] });
+      row += 13.4;
+    }
+    cursor += cardHeight + 8;
+  }
+
+  function addSignature(role: "mandant" | "mandataire") {
+    const signature = mandate.signatures.find((item) => item.partyRole === role);
+    const rows = signature ? [
+      `Nom saisi : ${signature.signerName}`,
+      `Compte authentifié : ${signature.signerEmail}`,
+      `Date et heure UTC : ${new Date(signature.signedAt).toISOString()}`,
+      `Consentement : ${signature.consentText}`,
+      ...(signature.signatureImageDocumentId ? ["Une image de signature a été jointe comme élément visuel. Elle n’est pas reproduite dans ce PDF."] : []),
+    ] : ["En attente de signature."];
+    const wrapped = rows.flatMap((line) => wrapTextToWidth(line, 8.5, CONTENT_WIDTH - 28));
+    const cardHeight = 31 + wrapped.length * 12.5 + 10;
+    ensureRoom(cardHeight + 8);
+    drawRect(page, PAGE_LEFT, cursor, CONTENT_WIDTH, cardHeight, [0.985, 0.985, 0.97]);
+    drawBorder(page, PAGE_LEFT, cursor, CONTENT_WIDTH, cardHeight, [0.84, 0.87, 0.83]);
+    drawText(page, PAGE_LEFT + 13, cursor + 18, role === "mandant" ? "Mandant" : "Mandataire", { font: "F2", size: 9.5, color: [0.13, 0.29, 0.24] });
+    let row = cursor + 34;
+    for (const line of wrapped) {
+      drawText(page, PAGE_LEFT + 13, row, line, { size: 8.5, color: [0.16, 0.20, 0.17] });
+      row += 12.5;
+    }
+    cursor += cardHeight + 8;
+  }
+
+  newPage(true);
+  addParagraph(`Créé le ${formatDate(mandate.createdAt.slice(0, 10))}. Les informations ci-dessous sont l’instantané du brouillon au moment de sa création. Vérifiez les parties, le périmètre, le plafond et les conditions avant signature.`, { size: 9, color: [0.36, 0.41, 0.37] });
+
+  addSection("Parties");
+  addParty("MANDANT", data.parties.mandant);
+  addParty("MANDATAIRE", data.parties.mandataire);
+
+  addSection("Chantier et autorisation");
+  addParagraph(`Adresse du chantier : ${data.project.address}`);
+  addParagraph(`Objet des travaux : ${data.project.purpose}`);
+  addParagraph(`Plafond maximal TTC : ${formatCents(data.amountLimitCents)}`, { font: "F2", size: 10 });
+  addParagraph(`Période de validité : du ${formatDate(data.effectiveOn)} au ${formatDate(data.expiresOn)}`);
+
+  addSection("Achats et matériaux autorisés");
+  for (const item of data.authorizedMaterials.length ? data.authorizedMaterials : ["Aucun poste précisé"]) {
+    addParagraph(`•  ${item}`, { indent: 12, size: 9.5 });
+  }
+
+  addSection("Conditions du mandat");
+  const paragraphs = data.terms.split(/\r?\n\s*\r?\n/).map((paragraph) => paragraph.trim()).filter(Boolean);
+  for (const paragraph of paragraphs.length ? paragraphs : data.terms.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)) {
+    addParagraph(paragraph, { size: 9.2 });
+  }
+
+  addSection("Signatures enregistrées");
+  addSignature("mandant");
+  addSignature("mandataire");
+
+  addSection("Intégrité du document");
+  addParagraph(`Empreinte SHA-256 du contenu du mandat : ${mandate.contentSha256}`, { size: 8.5 });
+  addParagraph("Cette empreinte identifie les données canoniques du mandat, pas les octets du PDF. Ce document retranscrit les informations enregistrées dans l’application et ne certifie pas un niveau de signature qualifié.", { size: 8.5, color: [0.36, 0.41, 0.37] });
+
+  pages.forEach((current, index) => {
+    drawLine(current, PAGE_LEFT, 798, CONTENT_WIDTH, [0.82, 0.85, 0.81]);
+    drawText(current, PAGE_LEFT, 818, "Compta Immo  ·  Document privé", { size: 8, color: [0.42, 0.47, 0.43] });
+    drawText(current, PAGE_LEFT + CONTENT_WIDTH, 818, `Page ${index + 1} / ${pages.length}`, { size: 8, color: [0.42, 0.47, 0.43], width: CONTENT_WIDTH, align: "right" });
+  });
+  return makeStyledPdf(pages);
 }
 
 function makePdf(pages: string[][]) {
@@ -138,6 +291,124 @@ function makePdf(pages: string[][]) {
   return Buffer.concat(chunks);
 }
 
+function makeStyledPdf(pages: PdfPage[]) {
+  const objects: Buffer[] = [];
+  const pageIds = pages.map((_, index) => 5 + index * 2);
+  objects[1] = Buffer.from("<< /Type /Catalog /Pages 2 0 R >>", "ascii");
+  objects[2] = Buffer.from(`<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pages.length} >>`, "ascii");
+  objects[3] = Buffer.from("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>", "ascii");
+  objects[4] = Buffer.from("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>", "ascii");
+
+  pages.forEach((page, index) => {
+    const pageId = pageIds[index];
+    const streamId = pageId + 1;
+    const stream = Buffer.from(page.commands.join("\n"), "ascii");
+    objects[pageId] = Buffer.from(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${A4_WIDTH} ${A4_HEIGHT}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${streamId} 0 R >>`,
+      "ascii",
+    );
+    objects[streamId] = Buffer.concat([
+      Buffer.from(`<< /Length ${stream.byteLength} >>\nstream\n`, "ascii"),
+      stream,
+      Buffer.from("\nendstream", "ascii"),
+    ]);
+  });
+
+  const chunks: Buffer[] = [Buffer.from("%PDF-1.4\n", "ascii")];
+  const offsets = [0];
+  let byteOffset = chunks[0].byteLength;
+  for (let id = 1; id < objects.length; id += 1) {
+    offsets[id] = byteOffset;
+    const object = Buffer.concat([
+      Buffer.from(`${id} 0 obj\n`, "ascii"),
+      objects[id],
+      Buffer.from("\nendobj\n", "ascii"),
+    ]);
+    chunks.push(object);
+    byteOffset += object.byteLength;
+  }
+  const xrefOffset = byteOffset;
+  const xref = ["xref", `0 ${objects.length}`, "0000000000 65535 f "];
+  for (let id = 1; id < objects.length; id += 1) xref.push(`${String(offsets[id]).padStart(10, "0")} 00000 n `);
+  chunks.push(Buffer.from(`${xref.join("\n")}\ntrailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`, "ascii"));
+  return Buffer.concat(chunks);
+}
+
+function drawText(page: PdfPage, x: number, top: number, text: string, style: PdfTextStyle = {}) {
+  const size = style.size ?? 10;
+  const color = colorOperator(style.color ?? [0.12, 0.16, 0.13]);
+  const width = style.width;
+  const textWidth = estimateTextWidth(text, size);
+  const left = style.align === "right" && width !== undefined ? x - Math.min(width, textWidth) : x;
+  const y = A4_HEIGHT - top;
+  page.commands.push(`BT /${style.font ?? "F1"} ${size} Tf ${color} rg 1 0 0 1 ${pdfNumber(left)} ${pdfNumber(y)} Tm <${toWinAnsiHex(text)}> Tj ET`);
+}
+
+function drawRect(page: PdfPage, x: number, top: number, width: number, height: number, color: [number, number, number]) {
+  const bottom = A4_HEIGHT - top - height;
+  page.commands.push(`q ${colorOperator(color)} rg ${pdfNumber(x)} ${pdfNumber(bottom)} ${pdfNumber(width)} ${pdfNumber(height)} re f Q`);
+}
+
+function drawBorder(page: PdfPage, x: number, top: number, width: number, height: number, color: [number, number, number]) {
+  const bottom = A4_HEIGHT - top - height;
+  page.commands.push(`q ${colorOperator(color)} RG 0.7 w ${pdfNumber(x)} ${pdfNumber(bottom)} ${pdfNumber(width)} ${pdfNumber(height)} re S Q`);
+}
+
+function drawLine(page: PdfPage, x: number, top: number, width: number, color: [number, number, number]) {
+  const y = A4_HEIGHT - top;
+  page.commands.push(`q ${colorOperator(color)} RG 0.6 w ${pdfNumber(x)} ${pdfNumber(y)} m ${pdfNumber(x + width)} ${pdfNumber(y)} l S Q`);
+}
+
+function wrapTextToWidth(value: string, fontSize: number, maxWidth: number) {
+  const output: string[] = [];
+  for (const paragraph of value.split(/\r?\n/)) {
+    const words = paragraph.trim().split(/\s+/).filter(Boolean);
+    if (!words.length) { output.push(""); continue; }
+    let current = "";
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (current && estimateTextWidth(candidate, fontSize) > maxWidth) {
+        output.push(current);
+        current = word;
+      } else {
+        current = candidate;
+      }
+      while (estimateTextWidth(current, fontSize) > maxWidth && current.length > 1) {
+        let splitAt = current.length - 1;
+        while (splitAt > 1 && estimateTextWidth(current.slice(0, splitAt), fontSize) > maxWidth) splitAt -= 1;
+        output.push(current.slice(0, splitAt));
+        current = current.slice(splitAt);
+      }
+    }
+    if (current) output.push(current);
+  }
+  return output.length ? output : [""];
+}
+
+function estimateTextWidth(value: string, fontSize: number) {
+  let units = 0;
+  for (const character of value) {
+    if ("ilI.,:;'!|".includes(character)) units += 0.25;
+    else if ("MW@%&".includes(character)) units += 0.82;
+    else if (character === " ") units += 0.27;
+    else units += 0.51;
+  }
+  return units * fontSize;
+}
+
+function colorOperator(color: [number, number, number]) {
+  return color.map(pdfNumber).join(" ");
+}
+
+function pdfNumber(value: number) {
+  return Number(value.toFixed(3)).toString();
+}
+
+function formatDate(value: string) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : value;
+}
+
 function wrapLine(line: string) {
   const words = line.trim().split(/\s+/).filter(Boolean);
   if (!words.length) return [""];
@@ -176,6 +447,12 @@ function formatCents(value: number) {
   const euros = Math.floor(value / 100);
   const cents = String(value % 100).padStart(2, "0");
   return `${euros},${cents} EUR`;
+}
+
+function partyProfessionalLines(party: MandatePdfData["mandateData"]["parties"]["mandant"]) {
+  return party.partyStatus === "professional"
+    ? [`Raison sociale : ${party.companyName ?? ""}`, `SIRET : ${party.siret ?? ""}`]
+    : [];
 }
 
 function stableStringify(value: unknown): string {

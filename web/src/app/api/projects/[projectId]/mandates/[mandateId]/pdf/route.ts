@@ -1,6 +1,6 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
-import { mandateDataSha256, MANDATE_TEMPLATE_VERSION, renderMandatePdf, type MandatePdfData } from "@/server/mandate-pdf";
+import { mandateDataSha256, mandateTemplateVersion, renderMandatePdf, type MandatePdfData } from "@/server/mandate-pdf";
 import { isUuid, LedgerRequestError } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -33,11 +33,12 @@ export async function GET(request: Request, { params }: RouteContext) {
     });
 
     const pdf = renderMandatePdf(mandate);
-    const filename = `mandat-${mandateId.slice(0, 8)}-${MANDATE_TEMPLATE_VERSION}.pdf`;
+    const filename = `mandat-${mandateId.slice(0, 8)}-${mandateTemplateVersion(mandate.mandateData)}.pdf`;
+    const disposition = new URL(request.url).searchParams.get("inline") === "1" ? "inline" : "attachment";
     return new Response(new Uint8Array(pdf), {
       headers: {
         "Cache-Control": "private, no-store",
-        "Content-Disposition": `attachment; filename="${filename}"`,
+        "Content-Disposition": `${disposition}; filename="${filename}"`,
         "Content-Length": String(pdf.byteLength),
         "Content-Type": "application/pdf",
         "X-Content-Type-Options": "nosniff",

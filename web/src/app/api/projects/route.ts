@@ -48,7 +48,7 @@ export async function POST(request: Request) {
     const project = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
       const workspaceId = await requireOwnedWorkspace(client, body.workspaceId);
       const building = await client.query<{ id: string }>(
-        `SELECT id FROM app.building_address WHERE workspace_id = $1 AND id = $2`,
+        `SELECT id FROM app.building_address WHERE workspace_id = $1 AND id = $2 AND active`,
         [workspaceId, body.buildingId],
       );
       if (!building.rows[0]) throw new LedgerRequestError("Adresse introuvable dans cet espace.", 404);
