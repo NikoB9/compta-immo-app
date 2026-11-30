@@ -21,6 +21,7 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const workspaceId = url.searchParams.get("workspaceId");
     const yearText = url.searchParams.get("year");
+    const archivedOnly = url.searchParams.get("archived") === "true";
     const year = yearText && /^\d{4}$/.test(yearText) ? Number(yearText) : NaN;
     if (!Number.isInteger(year) || year < 1900 || year > 2200) {
       throw new LedgerRequestError("Année fiscale invalide.", 422);
@@ -45,6 +46,7 @@ export async function GET(request: Request) {
         document_ref: string | null;
         review_status: "needs_review" | "draft" | "confirmed" | "excluded";
         linked_invoice_payment: boolean;
+        archived_at: string | null;
         documents: Array<{ id: string; originalFilename: string }>;
       }>(
         `SELECT e.external_reference AS id, e.tax_year, e.occurred_on::text,
@@ -54,6 +56,7 @@ export async function GET(request: Request) {
                 e.internal_only_cents::text, e.currency,
                 e.building_id::text AS building_ref, u.unit_ref,
                 e.document_reference_snapshot AS document_ref, e.review_status,
+                e.archived_at::text,
                 EXISTS (SELECT 1 FROM app.invoice_payment ip WHERE ip.workspace_id = e.workspace_id AND ip.financial_entry_id = e.id) AS linked_invoice_payment,
                 COALESCE((
                   SELECT json_agg(json_build_object('id', d.id, 'originalFilename', d.original_filename) ORDER BY d.created_at)
@@ -66,8 +69,9 @@ export async function GET(request: Request) {
            AND c.code = e.category_code_snapshot AND c.entry_type = e.entry_type AND c.active
          LEFT JOIN app.unit u ON u.workspace_id = e.workspace_id AND u.id = e.unit_id
          WHERE e.workspace_id = $1 AND e.tax_year = $2
+           AND (($3::boolean AND e.archived_at IS NOT NULL) OR (NOT $3::boolean AND e.archived_at IS NULL))
          ORDER BY e.occurred_on, e.external_reference`,
-        [ownerWorkspaceId, year],
+        [ownerWorkspaceId, year, archivedOnly],
       );
 
       return result.rows.map((row) => ({
@@ -88,6 +92,7 @@ export async function GET(request: Request) {
         documents: row.documents,
         reviewStatus: row.review_status,
         linkedInvoicePayment: row.linked_invoice_payment,
+        archivedAt: row.archived_at,
       }));
     });
 
@@ -150,18 +155,21 @@ export async function DELETE(request: Request) {
            ON e.workspace_id = ip.workspace_id AND e.id = ip.financial_entry_id
          WHERE e.workspace_id = $1 AND e.external_reference = $2`, [workspaceId, body.id],
       );
-      if (linkedPayment.rows.length) throw new LedgerRequestError("Cette écriture vient d’un paiement de facture et ne peut pas être supprimée ici.", 409);
-      const removed = await client.query<{ id: string }>(
-        `DELETE FROM app.financial_entry
-         WHERE workspace_id = $1 AND external_reference = $2
-         RETURNING id`,
-        [workspaceId, body.id],
+      if (linkedPayment.rows.length) throw new LedgerRequestError("Cette écriture vient d’un paiement de facture et ne peut pas être archivée ici.", 409);
+      const removed = await client.query<{ id: string; tax_year: number; occurred_on: string; description: string; amount_cents: string }>(
+        `UPDATE app.financial_entry
+         SET archived_at = now(), archived_by = $3, updated_at = now()
+         WHERE workspace_id = $1 AND external_reference = $2 AND archived_at IS NULL
+         RETURNING id, tax_year, occurred_on::text, description, amount_cents::text`,
+        [workspaceId, body.id, actorId],
       );
-      if (!removed.rows[0]) throw new LedgerRequestError("Écriture introuvable.", 404);
-      await appendAuditEvent(client, workspaceId, actorId, "ledger_entry_deleted", removed.rows[0].id);
+      if (!removed.rows[0]) throw new LedgerRequestError("Écriture introuvable ou déjà archivée.", 404);
+      const entry = removed.rows[0];
+      await appendAuditEvent(client, workspaceId, actorId, "ledger_entry_archived", entry.id,
+        { taxYear: entry.tax_year, occurredOn: entry.occurred_on, description: entry.description, amountCents: Number(entry.amount_cents) });
     });
 
-    return json({ deleted: true });
+    return json({ archived: true });
   } catch (error) {
     return errorResponse(error);
   }

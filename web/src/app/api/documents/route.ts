@@ -65,7 +65,7 @@ export async function POST(request: Request) {
       if (entryReference) {
         const entry = await client.query<{ id: string }>(
           `SELECT id FROM app.financial_entry
-           WHERE workspace_id = $1 AND external_reference = $2`,
+           WHERE workspace_id = $1 AND external_reference = $2 AND archived_at IS NULL`,
           [ownerWorkspaceId, entryReference],
         );
         if (!entry.rows[0]) throw new LedgerRequestError("Écriture introuvable.", 404);

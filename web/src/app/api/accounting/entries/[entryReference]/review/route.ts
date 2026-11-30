@@ -27,7 +27,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       const workspaceId = await requireOwnedWorkspace(client, body.workspaceId);
       const entryResult = await client.query<{ id: string; entry_type: "income" | "expense"; category_code_snapshot: string | null }>(
         `SELECT id, entry_type, category_code_snapshot
-         FROM app.financial_entry WHERE workspace_id = $1 AND external_reference = $2 FOR UPDATE`,
+         FROM app.financial_entry WHERE workspace_id = $1 AND external_reference = $2 AND archived_at IS NULL FOR UPDATE`,
         [workspaceId, entryReference],
       );
       const entry = entryResult.rows[0];

@@ -7,7 +7,7 @@ import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/s
 import { extractInvoiceLocally, type InvoiceOcrResult } from "../chantiers/invoice-ocr";
 
 type Preview = ReturnType<typeof parseAnnualLedgerCsv>;
-type Entry = Preview["rows"][number] & { documents?: Array<{ id: string; originalFilename: string }>; categoryLabel?: string | null; linkedInvoicePayment?: boolean };
+type Entry = Preview["rows"][number] & { documents?: Array<{ id: string; originalFilename: string }>; categoryLabel?: string | null; linkedInvoicePayment?: boolean; archivedAt?: string | null };
 type Category = { code: string; label: string; entryType: "income" | "expense" };
 type TaxProfile = { id: string; rentalType: "unfurnished" | "furnished" | "other"; taxRegime: string; status: "draft" | "needs_review" | "confirmed"; effectiveYear: number; confirmedAt: string | null };
 type AccountingInvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: number | null; source: "native_pdf_text" | "local_ocr" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
@@ -37,8 +37,8 @@ function centsInput(value: number | null) {
   return value === null ? "" : `${Math.floor(value / 100)},${String(value % 100).padStart(2, "0")}`;
 }
 
-async function fetchLedgerEntries(workspaceId: string, year: string, signal?: AbortSignal): Promise<Entry[]> {
-  const response = await fetch(`/api/accounting/entries?workspaceId=${encodeURIComponent(workspaceId)}&year=${encodeURIComponent(year)}`, {
+async function fetchLedgerEntries(workspaceId: string, year: string, signal?: AbortSignal, archived = false): Promise<Entry[]> {
+  const response = await fetch(`/api/accounting/entries?workspaceId=${encodeURIComponent(workspaceId)}&year=${encodeURIComponent(year)}${archived ? "&archived=true" : ""}`, {
     cache: "no-store",
     signal,
   });
@@ -66,17 +66,18 @@ async function postJson(url: string, method: string, body: unknown) {
   return result;
 }
 
-function EntryTable({ rows, edit, remove, attach, categories, assignCategory, review, busy }: {
-  rows: Entry[]; edit?: (row: Entry) => void; remove?: (id: string) => void;
+function EntryTable({ rows, edit, remove, restore, attach, categories, assignCategory, review, busy }: {
+  rows: Entry[]; edit?: (row: Entry) => void; remove?: (id: string) => void; restore?: (id: string) => void;
   attach?: (row: Entry, file: File) => void; categories?: Category[];
   assignCategory?: (row: Entry, code: string | null) => void;
   review?: (row: Entry, status: "needs_review" | "confirmed" | "excluded") => void;
   busy?: boolean;
 }) {
+  const hasActions = Boolean(remove || restore);
   return (
-    <div className="ledger-table" tabIndex={0} role="region" aria-label={remove ? "Écritures du registre" : "Écritures à importer"}>
+    <div className="ledger-table" tabIndex={0} role="region" aria-label={hasActions ? "Écritures du registre" : "Écritures à importer"}>
       <table>
-        <thead><tr><th scope="col">Date</th><th scope="col">Libellé</th><th scope="col">Type</th><th scope="col">Catégorie</th><th scope="col">Revue</th><th scope="col">Total payé</th><th scope="col">Part administrative</th><th scope="col">Frais annexes internes</th>{remove && <><th scope="col">Fichier(s)</th><th scope="col">Action</th></>}</tr></thead>
+        <thead><tr><th scope="col">Date</th><th scope="col">Libellé</th><th scope="col">Type</th><th scope="col">Catégorie</th><th scope="col">Revue</th><th scope="col">Total payé</th><th scope="col">Part administrative</th><th scope="col">Frais annexes internes</th>{hasActions && <><th scope="col">Fichier(s)</th><th scope="col">Action</th></>}</tr></thead>
         <tbody>{rows.map((row) => (
           <tr key={row.id}>
             <td>{row.occurredOn}</td><td>{row.description || "Sans libellé"}</td>
@@ -89,7 +90,7 @@ function EntryTable({ rows, edit, remove, attach, categories, assignCategory, re
             <td>{reviewStatusLabel(row.reviewStatus)}</td><td>{formatEuroCents(row.amountCents!)}</td>
             <td>{formatEuroCents(row.administrativeAmountCents ?? row.amountCents!)}</td>
             <td>{formatEuroCents(row.internalOnlyCents ?? 0)}</td>
-            {remove && <td>
+            {hasActions && <td>
               {(row.documents ?? []).map((file: { id: string; originalFilename: string }) => <div key={file.id}><a href={`/api/documents/${encodeURIComponent(file.id)}`} target="_blank" rel="noreferrer">{file.originalFilename}</a></div>)}
               {attach && <label>Ajouter une facture ou un justificatif<input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={(event) => {
                 const file = event.currentTarget.files?.[0];
@@ -97,16 +98,17 @@ function EntryTable({ rows, edit, remove, attach, categories, assignCategory, re
                 if (file) attach(row, file);
               }} /></label>}
             </td>}
-            {remove && <td className="ledger-actions">
-              {edit && !row.linkedInvoicePayment && <button type="button" disabled={busy} aria-label={`Modifier l’écriture : ${row.description || row.id}`} onClick={() => edit(row)}>Modifier</button>}
-              {review && <>
+            {hasActions && <td className="ledger-actions">
+              {row.archivedAt && restore && <button type="button" disabled={busy} aria-label={`Restaurer l’écriture : ${row.description || row.id}`} onClick={() => restore(row.id)}>Restaurer</button>}
+              {!row.archivedAt && edit && !row.linkedInvoicePayment && <button type="button" disabled={busy} aria-label={`Modifier l’écriture : ${row.description || row.id}`} onClick={() => edit(row)}>Modifier</button>}
+              {!row.archivedAt && review && <>
                 {row.reviewStatus !== "confirmed" && <button type="button" disabled={busy || !row.categoryCode} aria-label={`Confirmer la revue : ${row.description || row.id}`} onClick={() => review(row, "confirmed")}>Confirmer</button>}
                 {row.reviewStatus !== "excluded" && <button type="button" disabled={busy} aria-label={`Exclure : ${row.description || row.id}`} onClick={() => review(row, "excluded")}>Exclure</button>}
                 {row.reviewStatus !== "needs_review" && <button type="button" disabled={busy} aria-label={`Rouvrir la revue : ${row.description || row.id}`} onClick={() => review(row, "needs_review")}>À vérifier</button>}
               </>}
-              {!row.linkedInvoicePayment && <button type="button" disabled={busy} aria-label={`Supprimer l’écriture : ${row.description || row.id}`} onClick={() => {
-                if (window.confirm(`Supprimer l’écriture du ${row.occurredOn} « ${row.description || "Sans libellé"} » de ${formatEuroCents(row.amountCents!)} ?`)) remove(row.id);
-              }}>Supprimer</button>}
+              {!row.archivedAt && !row.linkedInvoicePayment && remove && <button type="button" disabled={busy} aria-label={`Archiver l’écriture : ${row.description || row.id}`} onClick={() => {
+                if (window.confirm(`Archiver l’écriture du ${row.occurredOn} « ${row.description || "Sans libellé"} » de ${formatEuroCents(row.amountCents!)} ? Elle pourra être restaurée.`)) remove(row.id);
+              }}>Archiver</button>}
             </td>}
           </tr>
         ))}</tbody>
@@ -122,6 +124,8 @@ function reviewStatusLabel(status: string) {
 export default function AnnualLedger({ initialYear }: { initialYear: number }) {
   const [year, setYear] = useState(String(initialYear));
   const [entries, setEntries] = useState<Entry[]>([]);
+  const [archivedEntries, setArchivedEntries] = useState<Entry[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
   const [invoices, setInvoices] = useState<AccountingInvoice[]>([]);
   const [invoiceFields, setInvoiceFields] = useState({ supplierName: "", invoiceNumber: "", invoiceDate: "", total: "" });
   const [invoiceOcr, setInvoiceOcr] = useState<InvoiceOcrResult | null>(null);
@@ -203,6 +207,17 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       .finally(() => { if (!controller.signal.aborted) setLoadingEntries(false); });
     return () => controller.abort();
   }, [sessionReady, workspaceId, year, validYear]);
+
+  useEffect(() => {
+    if (!showArchived || !sessionReady || !workspaceId || !validYear) return;
+    const controller = new AbortController();
+    fetchLedgerEntries(workspaceId, year, controller.signal, true)
+      .then(setArchivedEntries)
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Impossible de charger les écritures archivées.");
+      });
+    return () => controller.abort();
+  }, [sessionReady, showArchived, workspaceId, year, validYear]);
 
   useEffect(() => {
     if (!sessionReady || !workspaceId || !validYear) return;
@@ -674,7 +689,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     void updateReview(entry, "needs_review", categoryCode);
   }
 
-  async function deleteEntry(id: string) {
+  async function archiveEntry(id: string) {
     if (!workspaceId) return;
     setSaving(true);
     setError("");
@@ -683,12 +698,31 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       await postJson("/api/accounting/entries", "DELETE", { workspaceId, id });
       setEntries(await fetchLedgerEntries(workspaceId, year));
       if (editing?.id === id) setEditing(null);
-      setMessage("Écriture supprimée du registre.");
+      setMessage("Écriture archivée. Elle peut être restaurée depuis les écritures archivées.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Suppression impossible.");
     } finally {
       setSaving(false);
     }
+  }
+
+  async function restoreEntry(id: string) {
+    if (!workspaceId) return;
+    setSaving(true); setError(""); setMessage("");
+    try {
+      await postJson(`/api/accounting/entries/${encodeURIComponent(id)}/restore`, "POST", { workspaceId });
+      setEntries(await fetchLedgerEntries(workspaceId, year));
+      setArchivedEntries((current) => current.filter((entry) => entry.id !== id));
+      setMessage("Écriture restaurée et journalisée.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Restauration impossible."); }
+    finally { setSaving(false); }
+  }
+
+  function loadArchivedEntries() {
+    if (!workspaceId) return;
+    if (showArchived) { setShowArchived(false); return; }
+    setError("");
+    setShowArchived(true);
   }
 
   return (
@@ -854,7 +888,12 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
           setError("");
           setMessage("");
           document.getElementById("add-entry-title")?.scrollIntoView();
-        }} remove={(id) => { void deleteEntry(id); }} /> : loadingEntries ? <p>Chargement du registre…</p> : <p>Aucune écriture pour cette année.</p>}
+        }} remove={(id) => { void archiveEntry(id); }} /> : loadingEntries ? <p>Chargement du registre…</p> : <p>Aucune écriture pour cette année.</p>}
+        <button type="button" disabled={saving || !workspaceId} onClick={() => { void loadArchivedEntries(); }}>{showArchived ? "Masquer les écritures archivées" : "Afficher les écritures archivées"}</button>
+        {showArchived && <>
+          <h3>Écritures archivées</h3>
+          {archivedEntries.filter((row) => row.taxYear === Number(year)).length ? <EntryTable rows={archivedEntries.filter((row) => row.taxYear === Number(year))} busy={saving || uploading} restore={(id) => { void restoreEntry(id); }} /> : <p>Aucune écriture archivée pour cette année.</p>}
+        </>}
         {uploading && <p role="status">Ajout et vérification du document.</p>}
       </section>
     </>

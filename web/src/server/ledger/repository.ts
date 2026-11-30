@@ -182,7 +182,7 @@ export async function writeEntry(
        entry_type = $9, description = $10, amount_cents = $11,
        administrative_amount_cents = $12, internal_only_cents = $13,
        review_status = 'needs_review', updated_at = now()
-     WHERE workspace_id = $1 AND external_reference = $2
+     WHERE workspace_id = $1 AND external_reference = $2 AND archived_at IS NULL
      RETURNING id`,
     [workspaceId, entry.id, buildingId, unitId, entry.categoryCode, entry.documentRef,
       entry.taxYear, entry.occurredOn, entry.entryType, entry.description,

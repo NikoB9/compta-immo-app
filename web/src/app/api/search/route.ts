@@ -124,7 +124,7 @@ export async function GET(request: Request) {
              WHERE ed.workspace_id = e.workspace_id AND ed.entry_id = e.id ORDER BY sd.created_at LIMIT 1
            ) d ON true
            CROSS JOIN search
-           WHERE e.workspace_id = $1
+           WHERE e.workspace_id = $1 AND e.archived_at IS NULL
              AND e.amount_cents >= COALESCE($3::bigint, 0) AND e.amount_cents <= COALESCE($4::bigint, 9223372036854775807)
              AND ($5::date IS NULL OR e.occurred_on >= $5::date) AND ($6::date IS NULL OR e.occurred_on <= $6::date)
              AND (to_tsvector('french', concat_ws(' ', e.description, e.category_code_snapshot, b.label, b.address_line1, b.postal_code, b.locality, u.unit_ref)) @@ search.query

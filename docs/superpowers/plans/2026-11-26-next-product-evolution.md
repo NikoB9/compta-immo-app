@@ -1,7 +1,7 @@
 # Plan d’évolution — mandats, factures et recherche documentaire
 
 **Statut :** les tranches 1 et 2, le classement annuel, le premier flux facture/paiement, la première version de recherche globale, la navigation commune, l’édition/archivage logique des biens et l’OCR comptable local sont implémentés. Le commit `84adb37` a été déployé sur le CT 106 le 2026-11-30; les migrations `0015` à `0021` ont été appliquées, l’image de production construite et le service vérifié `healthy`. Restent partiels : remboursements/avoirs, contrôles d’accessibilité, mapping fiscal, revue des données historiques, indicateurs du tableau de bord et recettes métier sur données réelles. Les créations de factures et les paiements ont des clés de reprise persistées par écran et protégées par empreinte/contrainte unique (`0020`, `0021`). La comptabilité peut lancer le même OCR local et conserver ses propositions à vérifier. Lint de `src` et builds Next validés avec Node 24.15.
-**Base examinée :** `main` au commit `67cf8af`.
+**Base examinée pour cette itération :** `main` au commit `9d4452b`.
 
 ## Objectif
 
@@ -152,10 +152,10 @@ Pour la location nue relevant du régime réel des revenus fonciers, le BOFiP ra
 
 ## Tranche 7 — gestion des biens, protection des données et accessibilité
 
-**Avancement partiel :** les adresses et lots peuvent être modifiés, archivés et restaurés sans suppression physique; l’archivage d’une adresse active est refusé lorsqu’un chantier ouvert y est lié, et les nouvelles affectations excluent les biens/lots archivés. Un lien d’évitement vers le contenu, un focus clavier visible pour les contrôles, des cibles de navigation adaptées et des libellés plus contrastés sont ajoutés. La confirmation de suppression des écritures, le parcours d’annulation audité et la revue WCAG/mobile complète (dont contraste, zoom et essais clavier) restent à traiter.
+**Avancement partiel :** les adresses et lots peuvent être modifiés, archivés et restaurés sans suppression physique; l’archivage d’une adresse active est refusé lorsqu’un chantier ouvert y est lié, et les nouvelles affectations excluent les biens/lots archivés. Un lien d’évitement vers le contenu, un focus clavier visible pour les contrôles, des cibles de navigation adaptées et des libellés plus contrastés sont ajoutés. Les écritures comptables sont maintenant archivées après confirmation et restaurables avec audit. La revue WCAG/mobile complète (dont contraste, zoom et essais clavier) reste à traiter.
 
 - Ajouter modification et archivage d’une adresse ou d’un lot; préserver l’historique et refuser la suppression définitive lorsqu’il existe des écritures, pièces ou chantiers liés.
-- Remplacer la suppression immédiate des écritures par une confirmation avec le bien, la date et le montant visibles, et privilégier l’annulation/archivage audité quand une écriture a déjà des pièces ou paiements liés.
+- Le registre remplace la suppression immédiate par une confirmation d’archivage, puis propose une restauration auditée; cette règle est livrée pour les écritures autonomes. Les écritures liées à un paiement de facture restent modifiables depuis leur flux canonique.
 - Compléter les états vides avec une prochaine action claire et des liens cohérents entre Biens, Comptabilité, Factures et Chantiers.
 - Faire une revue WCAG 2.2 AA des contrastes, focus clavier visible, ordre de tabulation, annonces de succès/erreur, libellés, zoom et reflow mobile; corriger les écarts vérifiés.
 - Tester les parcours au clavier et sur petit écran, notamment formulaire de facture, revue OCR, recherche et impression du mandat.
@@ -196,3 +196,9 @@ Pour la location nue relevant du régime réel des revenus fonciers, le BOFiP ra
 - [BOFiP — régime réel des revenus fonciers, conditions et année de paiement](https://bofip.impots.gouv.fr/bofip/3974-PGP.html/identifiant=BOI-RFPI-DECLA-20-20191113)
 - [BOFiP — travaux, acompte et paiement](https://bofip.impots.gouv.fr/bofip/4052-PGP.html/identifiant=BOI-RFPI-BASE-20-30-30-20151228)
 - [Impots.gouv.fr — quels travaux peuvent être déduits](https://www.impots.gouv.fr/particulier/questions/quels-travaux-puis-je-deduire-de-mes-revenus-fonciers)
+
+## Progression au 2026-11-30 — protection des écritures
+
+La suppression d’une écriture comptable est maintenant conçue comme un archivage logique réversible. La migration `0022_ledger_entry_archive.sql` conserve l’auteur et l’horodatage d’archivage; le registre courant ignore les écritures archivées, tandis que l’interface permet de les afficher et de les restaurer. Les deux transitions sont inscrites dans le journal d’audit avec un instantané de la date, du libellé, du montant et de l’année. Les écritures liées à un paiement de facture restent gérées depuis leur facture et ne peuvent pas être archivées depuis le registre.
+
+Cette évolution couvre la protection contre une suppression accidentelle et le parcours de restauration de la tranche 7. Lint `npm run lint -- src` et build `npm run build` validés avec Node 24.15.0 le 2026-11-30. La migration et l’application doivent encore être déployées sur le CT 106.
