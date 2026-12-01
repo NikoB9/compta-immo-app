@@ -7,7 +7,7 @@ import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/s
 import { extractInvoiceLocally, type InvoiceOcrResult } from "../chantiers/invoice-ocr";
 
 type Preview = ReturnType<typeof parseAnnualLedgerCsv>;
-type Entry = Preview["rows"][number] & { documents?: Array<{ id: string; originalFilename: string }>; categoryLabel?: string | null; linkedInvoicePayment?: boolean; archivedAt?: string | null };
+type Entry = Preview["rows"][number] & { documents?: Array<{ id: string; originalFilename: string }>; categoryLabel?: string | null; linkedInvoicePayment?: boolean; linkedProjectMovement?: boolean; archivedAt?: string | null };
 type Category = { code: string; label: string; entryType: "income" | "expense" };
 type TaxProfile = { id: string; rentalType: "unfurnished" | "furnished" | "other"; taxRegime: string; status: "draft" | "needs_review" | "confirmed"; effectiveYear: number; confirmedAt: string | null };
 type AccountingInvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: number | null; source: "native_pdf_text" | "local_ocr" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
@@ -87,7 +87,7 @@ function EntryTable({ rows, edit, remove, restore, attach, categories, assignCat
               {!categories.some((category) => category.code === row.categoryCode && category.entryType === row.entryType) && row.categoryCode && <option value={row.categoryCode}>{row.categoryCode} (à remplacer)</option>}
               {categories.filter((category) => category.entryType === row.entryType).map((category) => <option key={category.code} value={category.code}>{category.label}</option>)}
             </select> : row.categoryLabel ?? categories?.find((category) => category.code === row.categoryCode && category.entryType === row.entryType)?.label ?? row.categoryCode ?? "—"}</td>
-            <td>{reviewStatusLabel(row.reviewStatus)}</td><td>{formatEuroCents(row.amountCents!)}</td>
+            <td>{reviewStatusLabel(row.reviewStatus)}{row.linkedProjectMovement && <span> · Gérée depuis le chantier</span>}</td><td>{formatEuroCents(row.amountCents!)}</td>
             <td>{formatEuroCents(row.administrativeAmountCents ?? row.amountCents!)}</td>
             <td>{formatEuroCents(row.internalOnlyCents ?? 0)}</td>
             {hasActions && <td>
@@ -100,13 +100,13 @@ function EntryTable({ rows, edit, remove, restore, attach, categories, assignCat
             </td>}
             {hasActions && <td className="ledger-actions">
               {row.archivedAt && restore && <button type="button" disabled={busy} aria-label={`Restaurer l’écriture : ${row.description || row.id}`} onClick={() => restore(row.id)}>Restaurer</button>}
-              {!row.archivedAt && edit && !row.linkedInvoicePayment && <button type="button" disabled={busy} aria-label={`Modifier l’écriture : ${row.description || row.id}`} onClick={() => edit(row)}>Modifier</button>}
+              {!row.archivedAt && edit && !row.linkedInvoicePayment && !row.linkedProjectMovement && <button type="button" disabled={busy} aria-label={`Modifier l’écriture : ${row.description || row.id}`} onClick={() => edit(row)}>Modifier</button>}
               {!row.archivedAt && review && <>
                 {row.reviewStatus !== "confirmed" && <button type="button" disabled={busy || !row.categoryCode} aria-label={`Confirmer la revue : ${row.description || row.id}`} onClick={() => review(row, "confirmed")}>Confirmer</button>}
                 {row.reviewStatus !== "excluded" && <button type="button" disabled={busy} aria-label={`Exclure : ${row.description || row.id}`} onClick={() => review(row, "excluded")}>Exclure</button>}
                 {row.reviewStatus !== "needs_review" && <button type="button" disabled={busy} aria-label={`Rouvrir la revue : ${row.description || row.id}`} onClick={() => review(row, "needs_review")}>À vérifier</button>}
               </>}
-              {!row.archivedAt && !row.linkedInvoicePayment && remove && <button type="button" disabled={busy} aria-label={`Archiver l’écriture : ${row.description || row.id}`} onClick={() => {
+              {!row.archivedAt && !row.linkedInvoicePayment && !row.linkedProjectMovement && remove && <button type="button" disabled={busy} aria-label={`Archiver l’écriture : ${row.description || row.id}`} onClick={() => {
                 if (window.confirm(`Archiver l’écriture du ${row.occurredOn} « ${row.description || "Sans libellé"} » de ${formatEuroCents(row.amountCents!)} ? Elle pourra être restaurée.`)) remove(row.id);
               }}>Archiver</button>}
             </td>}

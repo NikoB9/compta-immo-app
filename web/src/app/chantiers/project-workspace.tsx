@@ -24,6 +24,8 @@ type Movement = {
   id: string; movementType: string; occurredOn: string; amountCents: number; invoiceId: string | null;
   evidenceDocumentId: string | null; paidInCash: boolean; note: string | null; supplierName: string | null;
   invoiceNumber: string | null; invoiceTotalCents: number | null; invoiceDocumentId: string | null;
+  paidBy: "owner" | "mandatary" | "other";
+  receivedBy: "owner" | "mandatary" | "other" | null;
 };
 type ProjectInvitation = { id: string; email: string; expiresAt: string; acceptedAt: string | null; createdAt: string; userId: string | null };
 type Mandate = {
@@ -368,18 +370,20 @@ export default function ProjectWorkspace() {
     if (!selectedProject) return;
     const form = event.currentTarget;
     const data = new FormData(form);
+    const type = String(data.get("type"));
     let amountCents: number;
     try { amountCents = parseEuroToCents(String(data.get("amount"))); if (amountCents <= 0) throw new RangeError(); }
     catch { setError("Saisissez un montant positif, avec deux décimales au maximum."); return; }
     const file = data.get("proof");
     const paidInCash = data.get("paidInCash") === "on";
-    if (paidInCash && file instanceof File && file.size) { setError("Ne joignez pas une preuve de virement à un paiement liquide."); return; }
+    if (paidInCash && file instanceof File && file.size && type !== "supplier_refund") { setError("Ne joignez pas une preuve de virement à un paiement liquide."); return; }
+    if (type === "supplier_refund" && (!(file instanceof File) || !file.size)) { setError("Joignez un justificatif du remboursement réellement reçu."); return; }
     const movementRequest = {
-      type: String(data.get("type")),
+      type,
       occurredOn: String(data.get("occurredOn")),
       amountCents,
       invoiceId: String(data.get("invoiceId")) || null,
-      paidBy: String(data.get("paidBy")),
+      ...(type === "supplier_refund" ? { receivedBy: String(data.get("receivedBy")) } : { paidBy: String(data.get("paidBy")) }),
       paidInCash,
       note: String(data.get("note")),
     };
@@ -724,21 +728,22 @@ export default function ProjectWorkspace() {
         {selectedProject.can_edit && <section className="ledger-panel" aria-labelledby="add-movement-title">
           <h2 id="add-movement-title">Ajouter un mouvement</h2>
           <form className="ledger-bar" onSubmit={addMovement}>
-            <label>Type<select name="type" value={movementType} onChange={(event) => { setMovementType(event.target.value); if (event.target.value !== "supplier_payment") setMovementInvoiceId(""); }}>
+            <label>Type<select name="type" value={movementType} onChange={(event) => { setMovementType(event.target.value); if (event.target.value !== "supplier_payment" && event.target.value !== "supplier_refund") setMovementInvoiceId(""); }}>
               <option value="advance">Avance vers le mandataire</option><option value="reimbursement">Remboursement au mandataire</option>
               <option value="supplier_payment">Paiement fournisseur</option><option value="supplier_refund">Remboursement fournisseur</option>
               <option value="return">Restitution au propriétaire</option>
             </select></label>
             <label>Date<input name="occurredOn" type="date" defaultValue={localToday()} required /></label>
             <label>Montant<input name="amount" inputMode="decimal" required /></label>
-            <label>Facture liée<select name="invoiceId" value={movementInvoiceId} onChange={(event) => setMovementInvoiceId(event.target.value)} disabled={movementType !== "supplier_payment"} required={movementType === "supplier_payment"}>
-              <option value="">{movementType === "supplier_payment" ? "Choisir la facture payée" : "Aucune facture liée"}</option>
+            <label>Facture liée<select name="invoiceId" value={movementInvoiceId} onChange={(event) => setMovementInvoiceId(event.target.value)} disabled={movementType !== "supplier_payment" && movementType !== "supplier_refund"} required={movementType === "supplier_payment" || movementType === "supplier_refund"}>
+              <option value="">{movementType === "supplier_payment" ? "Choisir la facture payée" : movementType === "supplier_refund" ? "Choisir la facture remboursée" : "Aucune facture liée"}</option>
               {detail.invoices.map((invoice) => <option key={invoice.id} value={invoice.id}>{invoice.supplierName} — {formatEuroCents(invoice.totalCents)}</option>)}
             </select></label>
             {movementType === "supplier_payment" && <p>Le paiement sera ajouté au registre annuel à la date indiquée. Choisissez d&apos;abord la facture correspondante.</p>}
-            <label>Payé par<select name="paidBy" defaultValue="mandatary"><option value="mandatary">Mandataire</option><option value="owner">Propriétaire</option><option value="other">Autre</option></select></label>
-            <label>Preuve de virement ou justificatif<input name="proof" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" /></label>
-            <label className="checkbox-label"><input name="paidInCash" type="checkbox" /> Paiement en liquide</label>
+            {movementType === "supplier_refund" && <p>N&apos;enregistrez ce mouvement que lorsque l&apos;argent a réellement été reçu. Un avoir imputé sur une facture future n&apos;est pas un encaissement et reste à rapprocher séparément. Le remboursement reçu est plafonné aux paiements enregistrés et ajouté au registre à vérifier, sans qualification fiscale automatique.</p>}
+            {movementType === "supplier_refund" ? <label>Remboursement reçu par<select name="receivedBy" defaultValue="mandatary"><option value="mandatary">Mandataire</option><option value="owner">Propriétaire</option><option value="other">Autre</option></select></label> : <label>Payé par<select name="paidBy" defaultValue="mandatary"><option value="mandatary">Mandataire</option><option value="owner">Propriétaire</option><option value="other">Autre</option></select></label>}
+            <label>{movementType === "supplier_refund" ? "Justificatif du remboursement reçu" : "Preuve de virement ou justificatif"}<input name="proof" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required={movementType === "supplier_refund"} /></label>
+            <label className="checkbox-label"><input name="paidInCash" type="checkbox" /> {movementType === "supplier_refund" ? "Remboursement reçu en espèces" : "Paiement en liquide"}</label>
             <label>Note<input name="note" maxLength={1000} /></label>
             <button disabled={saving}>{saving ? "Enregistrement…" : "Ajouter le mouvement"}</button>
           </form>
@@ -782,7 +787,7 @@ export default function ProjectWorkspace() {
         <section className="ledger-panel" aria-labelledby="movements-title">
           <h2 id="movements-title">Mouvements ({detail.movements.length})</h2>
           {detail.movements.length ? <div className="ledger-table"><table><thead><tr><th>Date</th><th>Mouvement</th><th>Montant</th><th>Facture / justificatif</th><th>Note</th></tr></thead><tbody>{detail.movements.map((movement) => <tr key={movement.id}>
-            <td>{movement.occurredOn}</td><td>{movementLabel(movement.movementType)}{movement.paidInCash ? " · liquide" : ""}</td><td>{formatEuroCents(movement.amountCents)}</td>
+            <td>{movement.occurredOn}</td><td>{movementLabel(movement.movementType)}{movement.paidInCash ? " · liquide" : ""}{movement.movementType === "supplier_payment" ? ` · payé par ${movement.paidBy === "owner" ? "le propriétaire" : movement.paidBy === "mandatary" ? "le mandataire" : "un tiers"}` : ""}{movement.receivedBy ? ` · reçu par ${movement.receivedBy === "owner" ? "le propriétaire" : movement.receivedBy === "mandatary" ? "le mandataire" : "un tiers"}` : ""}</td><td>{formatEuroCents(movement.amountCents)}</td>
             <td>{movement.invoiceId ? `${movement.supplierName ?? "Facture"}${movement.invoiceNumber ? ` · ${movement.invoiceNumber}` : ""}` : "Sans facture liée"}{movement.evidenceDocumentId && <> · <a href={`/api/documents/${encodeURIComponent(movement.evidenceDocumentId)}`} target="_blank" rel="noreferrer">Justificatif</a></>}{movement.invoiceDocumentId && <> · <a href={`/api/documents/${encodeURIComponent(movement.invoiceDocumentId)}`} target="_blank" rel="noreferrer">Facture</a></>}{selectedProject.can_edit && !movement.paidInCash && <div className="ledger-bar"><form onSubmit={(event) => void saveMovementEvidence(event)}><input type="hidden" name="movementId" value={movement.id} /><label>{movement.evidenceDocumentId ? "Remplacer le justificatif" : "Ajouter un justificatif"}<input name="evidenceFile" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required /></label><button disabled={saving}>{saving ? "Enregistrement…" : "Joindre"}</button></form>{movement.evidenceDocumentId && <button type="button" disabled={saving} onClick={() => void removeMovementEvidence(movement.id)}>Retirer</button>}</div>}</td>
             <td>{movement.note || "—"}</td>
           </tr>)}</tbody></table></div> : <p>Aucun mouvement enregistré pour ce chantier.</p>}

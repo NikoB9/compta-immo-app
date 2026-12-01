@@ -41,8 +41,11 @@ export async function GET(request: Request, { params }: RouteContext) {
         client.query(
           `SELECT m.id, m.movement_type AS "type", m.occurred_on::text AS "occurredOn",
                   m.amount_cents::text AS "amountCents", m.invoice_id AS "invoiceId",
-                  m.evidence_document_id AS "evidenceDocumentId", m.paid_in_cash AS "paidInCash", m.note
-           FROM app.project_movement m WHERE m.project_id = $1
+                  m.evidence_document_id AS "evidenceDocumentId", m.paid_in_cash AS "paidInCash", m.note,
+                  m.received_by AS "receivedBy", m.financial_entry_id AS "financialEntryId", ip.paid_by AS "paidBy"
+           FROM app.project_movement m
+           LEFT JOIN app.invoice_payment ip ON ip.workspace_id = m.workspace_id AND ip.id = m.invoice_payment_id
+           WHERE m.project_id = $1
            ORDER BY m.occurred_on, m.created_at, m.id`, [projectId],
         ),
         client.query<MandatePdfData & { id: string }>(
@@ -145,8 +148,8 @@ function createLedgerCsv(
   evidenceFiles: Array<{ id: string; path: string }>,
 ) {
   const evidence = new Map(evidenceFiles.map((file) => [file.id, file.path]));
-  const rows: unknown[][] = [["type", "date", "fournisseur", "référence", "montant_eur", "statut", "justificatif", "note"]];
-  for (const invoice of invoices) rows.push(["facture", invoice.invoiceDate ?? "", invoice.supplierName, invoice.invoiceNumber ?? "", centsToEuro(invoice.totalCents), invoice.reviewStatus, evidence.get(String(invoice.documentId)) ?? "", ""]);
+  const rows: unknown[][] = [["type", "date", "fournisseur", "référence", "montant_eur", "payé_par", "reçu_par", "écriture_comptable", "statut", "justificatif", "note"]];
+  for (const invoice of invoices) rows.push(["facture", invoice.invoiceDate ?? "", invoice.supplierName, invoice.invoiceNumber ?? "", centsToEuro(invoice.totalCents), "", "", "", invoice.reviewStatus, evidence.get(String(invoice.documentId)) ?? "", ""]);
   const movementLabels: Record<string, string> = {
     advance: "avance",
     supplier_payment: "paiement fournisseur",
@@ -154,7 +157,7 @@ function createLedgerCsv(
     supplier_refund: "remboursement fournisseur",
     return: "restitution au propriétaire",
   };
-  for (const movement of movements) rows.push([movementLabels[String(movement.type)] ?? movement.type, movement.occurredOn, "", movement.invoiceId ?? "", centsToEuro(movement.amountCents), "à vérifier", evidence.get(String(movement.evidenceDocumentId)) ?? "", movement.note ?? ""]);
+  for (const movement of movements) rows.push([movementLabels[String(movement.type)] ?? movement.type, movement.occurredOn, "", movement.invoiceId ?? "", centsToEuro(movement.amountCents), movement.paidBy ?? "", movement.receivedBy ?? "", movement.financialEntryId ?? "", "à vérifier", evidence.get(String(movement.evidenceDocumentId)) ?? "", movement.note ?? ""]);
   return rows.map((row) => row.map(csvCell).join(";")).join("\r\n") + "\r\n";
 }
 

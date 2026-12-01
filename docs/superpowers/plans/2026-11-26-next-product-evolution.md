@@ -1,7 +1,7 @@
 # Plan d’évolution — mandats, factures et recherche documentaire
 
-**Statut :** les tranches 1 et 2, le classement annuel, le premier flux facture/paiement, la première version de recherche globale, la navigation commune, l’édition/archivage logique des biens et l’OCR comptable local sont implémentés. Le commit `84adb37` a été déployé sur le CT 106 le 2026-11-30; les migrations `0015` à `0021` ont été appliquées, l’image de production construite et le service vérifié `healthy`. Restent partiels : remboursements/avoirs, contrôles d’accessibilité, mapping fiscal, revue des données historiques, indicateurs du tableau de bord et recettes métier sur données réelles. Les créations de factures et les paiements ont des clés de reprise persistées par écran et protégées par empreinte/contrainte unique (`0020`, `0021`). La comptabilité peut lancer le même OCR local et conserver ses propositions à vérifier. Lint de `src` et builds Next validés avec Node 24.15.
-**Base examinée pour cette itération :** `main` au commit `9d4452b`.
+**Statut :** les tranches 1 et 2, le classement annuel, le premier flux facture/paiement, la première version de recherche globale, la navigation commune, l’édition/archivage logique des biens et l’OCR comptable local sont implémentés. Le commit `37ffe44` a été déployé sur le CT 106 le 2026-11-30; les migrations `0015` à `0022` ont été appliquées, l’image de production construite et le service vérifié `healthy`. Restent partiels : remboursements/avoirs, contrôles d’accessibilité, mapping fiscal, revue des données historiques, indicateurs du tableau de bord et recettes métier sur données réelles. Les créations de factures et les paiements ont des clés de reprise persistées par écran et protégées par empreinte/contrainte unique (`0020`, `0021`). La comptabilité peut lancer le même OCR local et conserver ses propositions à vérifier. Lint de `src` et builds Next validés avec Node 24.15.
+**Base examinée pour cette itération :** `main` au commit `37ffe44`.
 
 ## Objectif
 
@@ -192,7 +192,7 @@ Pour la location nue relevant du régime réel des revenus fonciers, le BOFiP ra
 - `web/src/app/comptabilite/annual-ledger.tsx`
 - `web/src/app/api/projects/[projectId]/invoices/route.ts`
 - `web/src/app/api/projects/[projectId]/debours/route.ts`
-- `infra/postgres/migrations/0001_initial.sql`, `0005_invoice_line_extraction.sql`, `0007_invoice_search_indexes.sql`, `0017_invoice_payment_accounting.sql`, `0018_global_ocr_search.sql`, `0019_property_archive.sql`, `0020_payment_idempotency.sql`, `0021_invoice_creation_idempotency.sql`
+- `infra/postgres/migrations/0001_initial.sql`, `0005_invoice_line_extraction.sql`, `0007_invoice_search_indexes.sql`, `0017_invoice_payment_accounting.sql`, `0018_global_ocr_search.sql`, `0019_property_archive.sql`, `0020_payment_idempotency.sql`, `0021_invoice_creation_idempotency.sql`, `0022_ledger_entry_archive.sql`, `0023_supplier_refund_accounting.sql`
 - [BOFiP — régime réel des revenus fonciers, conditions et année de paiement](https://bofip.impots.gouv.fr/bofip/3974-PGP.html/identifiant=BOI-RFPI-DECLA-20-20191113)
 - [BOFiP — travaux, acompte et paiement](https://bofip.impots.gouv.fr/bofip/4052-PGP.html/identifiant=BOI-RFPI-BASE-20-30-30-20151228)
 - [Impots.gouv.fr — quels travaux peuvent être déduits](https://www.impots.gouv.fr/particulier/questions/quels-travaux-puis-je-deduire-de-mes-revenus-fonciers)
@@ -201,4 +201,10 @@ Pour la location nue relevant du régime réel des revenus fonciers, le BOFiP ra
 
 La suppression d’une écriture comptable est maintenant conçue comme un archivage logique réversible. La migration `0022_ledger_entry_archive.sql` conserve l’auteur et l’horodatage d’archivage; le registre courant ignore les écritures archivées, tandis que l’interface permet de les afficher et de les restaurer. Les deux transitions sont inscrites dans le journal d’audit avec un instantané de la date, du libellé, du montant et de l’année. Les écritures liées à un paiement de facture restent gérées depuis leur facture et ne peuvent pas être archivées depuis le registre.
 
-Cette évolution couvre la protection contre une suppression accidentelle et le parcours de restauration de la tranche 7. Lint `npm run lint -- src` et build `npm run build` validés avec Node 24.15.0 le 2026-11-30. La migration et l’application doivent encore être déployées sur le CT 106.
+Cette évolution couvre la protection contre une suppression accidentelle et le parcours de restauration de la tranche 7. Lint `npm run lint -- src` et build `npm run build` validés avec Node 24.15.0 le 2026-11-30. Le commit `37ffe44` et la migration `0022` ont été déployés sur le CT 106; le service est `healthy`.
+
+## Progression au 2026-12-01 — remboursements fournisseurs
+
+Le chantier peut maintenant saisir un remboursement effectivement reçu en le reliant à sa facture et à un justificatif. Le montant est plafonné au total des paiements déjà enregistrés, diminué des remboursements antérieurs. Un mouvement crée dans la même transaction une recette annuelle à la date de réception, sans catégorie ni décision fiscale automatique, et les deux vues partagent la même référence. L’audit conserve le destinataire du remboursement; le rapprochement du pot ne compte comme trésorerie du mandataire que les fonds qu’il a réellement reçus. Les paiements directs du propriétaire ne sont plus imputés au pot du mandataire.
+
+Un avoir non remboursé n’est pas enregistré comme une recette. Son rapprochement avec une facture future, les remboursements historiques non liés et leur réconciliation, ainsi que l’examen fiscal des recettes restent ouverts. La migration `0023_supplier_refund_accounting.sql` et cette application sont à déployer après validation.

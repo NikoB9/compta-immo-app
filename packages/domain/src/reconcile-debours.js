@@ -8,10 +8,10 @@
  * @param {{
  *   advances: AmountRecord[],
  *   reimbursements: AmountRecord[],
- *   supplierRefunds: AmountRecord[],
+ *   supplierRefunds: (AmountRecord & { receivedBy?: "owner" | "mandatary" | "other" })[],
  *   returns: AmountRecord[],
  *   invoices: { id: string, totalCents: number }[],
- *   supplierPayments: (AmountRecord & { invoiceId: string | null })[],
+ *   supplierPayments: (AmountRecord & { invoiceId: string | null, paidBy?: "owner" | "mandatary" | "other" })[],
  * }} ledger
  */
 export function reconcileDebours(ledger) {
@@ -21,7 +21,7 @@ export function reconcileDebours(ledger) {
 
   const advances = validateAmounts(ledger.advances, "advances");
   const reimbursements = validateAmounts(ledger.reimbursements, "reimbursements");
-  const supplierRefunds = validateAmounts(ledger.supplierRefunds, "supplier refunds");
+  const supplierRefunds = validateRefunds(ledger.supplierRefunds);
   const returns = validateAmounts(ledger.returns, "returns");
   const invoices = validateInvoices(ledger.invoices);
   const supplierPayments = validatePayments(ledger.supplierPayments, invoices);
@@ -32,22 +32,28 @@ export function reconcileDebours(ledger) {
     "Advances and reimbursements",
   );
   const supplierPaymentsCents = sumAmounts(supplierPayments);
+  const supplierPaymentsFromMandataryCents = sumAmounts(
+    supplierPayments.filter(({ paidBy }) => paidBy === "mandatary"),
+  );
   const supplierRefundsCents = sumAmounts(supplierRefunds);
+  const supplierRefundsReceivedByMandataryCents = sumAmounts(
+    supplierRefunds.filter(({ receivedBy }) => receivedBy === "mandatary"),
+  );
   const returnedToOwnerCents = sumAmounts(returns);
   const invoiceSupportedPaymentsCents = supplierPayments
-    .filter(({ invoiceId }) => invoiceId !== null)
+    .filter(({ invoiceId, paidBy }) => invoiceId !== null && paidBy === "mandatary")
     .reduce((total, payment) => total + payment.amountCents, 0);
   const paymentsAwaitingInvoiceCents = supplierPayments
-    .filter(({ invoiceId }) => invoiceId === null)
+    .filter(({ invoiceId, paidBy }) => invoiceId === null && paidBy === "mandatary")
     .reduce((total, payment) => total + payment.amountCents, 0);
 
   const settlementCents = BigInt(advancesAndReimbursementsCents)
-    + BigInt(supplierRefundsCents)
-    - BigInt(supplierPaymentsCents)
+    + BigInt(supplierRefundsReceivedByMandataryCents)
+    - BigInt(supplierPaymentsFromMandataryCents)
     - BigInt(returnedToOwnerCents);
   const advanceAwaitingInvoiceCents = maxZeroAsSafeNumber(
     BigInt(advancesAndReimbursementsCents)
-      + BigInt(supplierRefundsCents)
+      + BigInt(supplierRefundsReceivedByMandataryCents)
       - BigInt(returnedToOwnerCents)
       - BigInt(invoiceSupportedPaymentsCents),
     "Unsubstantiated advance",
@@ -56,7 +62,9 @@ export function reconcileDebours(ledger) {
   return {
     advancesAndReimbursementsCents,
     supplierPaymentsCents,
+    supplierPaymentsFromMandataryCents,
     supplierRefundsCents,
+    supplierRefundsReceivedByMandataryCents,
     returnedToOwnerCents,
     invoiceSupportedPaymentsCents,
     paymentsAwaitingInvoiceCents,
@@ -65,6 +73,17 @@ export function reconcileDebours(ledger) {
     ownerOwesMandataryCents: maxZeroAsSafeNumber(-settlementCents, "Owner balance due"),
     mandataryOwesOwnerCents: maxZeroAsSafeNumber(settlementCents, "Mandatary balance due"),
   };
+}
+
+/** @param {(AmountRecord & { receivedBy?: "owner" | "mandatary" | "other" })[]} records */
+function validateRefunds(records) {
+  const refunds = validateAmounts(records, "supplier refunds");
+  for (const refund of refunds) {
+    if (refund.receivedBy !== undefined && !["owner", "mandatary", "other"].includes(refund.receivedBy)) {
+      throw new TypeError("A supplier refund must identify its recipient.");
+    }
+  }
+  return refunds.map((refund) => ({ ...refund, receivedBy: refund.receivedBy ?? "mandatary" }));
 }
 
 /** @param {AmountRecord[]} records @param {string} label */
@@ -101,11 +120,15 @@ function validateInvoices(records) {
   return invoices;
 }
 
-/** @param {(AmountRecord & { invoiceId: string | null })[]} records @param {Map<string, number>} invoices */
+/** @param {(AmountRecord & { invoiceId: string | null, paidBy?: "owner" | "mandatary" | "other" })[]} records @param {Map<string, number>} invoices */
 function validatePayments(records, invoices) {
   const payments = validateAmounts(records, "supplier payments");
   const allocatedByInvoice = new Map();
   for (const payment of payments) {
+    if (payment.paidBy !== undefined && !["owner", "mandatary", "other"].includes(payment.paidBy)) {
+      throw new TypeError("A supplier payment must identify its payer.");
+    }
+    payment.paidBy ??= "mandatary";
     if (payment.invoiceId === null) continue;
     if (typeof payment.invoiceId !== "string" || !invoices.has(payment.invoiceId)) {
       throw new TypeError("A supplier payment refers to an unknown invoice.");
@@ -116,7 +139,7 @@ function validatePayments(records, invoices) {
     }
     allocatedByInvoice.set(payment.invoiceId, allocated);
   }
-  return payments;
+  return payments.map((payment) => ({ ...payment, paidBy: payment.paidBy ?? "mandatary" }));
 }
 
 /** @param {AmountRecord[]} records */

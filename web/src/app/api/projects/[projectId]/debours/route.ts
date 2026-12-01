@@ -42,12 +42,16 @@ export async function GET(request: Request, { params }: RouteContext) {
         invoice_number: string | null;
         invoice_total_cents: string | null;
         invoice_document_id: string | null;
+        received_by: "owner" | "mandatary" | "other" | null;
+        paid_by: "owner" | "mandatary" | "other" | null;
       }>(
         `SELECT m.id, m.movement_type, m.occurred_on::text, m.amount_cents::text,
                 m.invoice_id, m.evidence_document_id, m.paid_in_cash, m.note,
-                i.supplier_name, i.invoice_number, i.invoice_total_cents::text, i.invoice_document_id
+                i.supplier_name, i.invoice_number, i.invoice_total_cents::text, i.invoice_document_id,
+                m.received_by, ip.paid_by
          FROM app.project_movement m
          LEFT JOIN app.supplier_invoice i ON i.workspace_id = m.workspace_id AND i.id = m.invoice_id
+         LEFT JOIN app.invoice_payment ip ON ip.workspace_id = m.workspace_id AND ip.id = m.invoice_payment_id
          WHERE m.workspace_id = $1 AND m.project_id = $2
          ORDER BY m.occurred_on DESC, m.created_at DESC, m.id`,
         [projectRow.workspace_id, projectId],
@@ -166,16 +170,19 @@ export async function GET(request: Request, { params }: RouteContext) {
           invoiceNumber: movement.invoice_number,
           invoiceTotalCents: movement.invoice_total_cents ? safeCents(movement.invoice_total_cents) : null,
           invoiceDocumentId: movement.invoice_document_id,
+          receivedBy: movement.received_by,
+          paidBy: movement.paid_by ?? "mandatary",
         };
       });
       const summary = reconcileDebours({
         advances: amounts(rows, "advance"),
         reimbursements: amounts(rows, "reimbursement"),
-        supplierRefunds: amounts(rows, "supplier_refund"),
+        supplierRefunds: rows.filter((row) => row.movementType === "supplier_refund")
+          .map(({ amountCents, receivedBy }) => ({ amountCents, receivedBy: receivedBy ?? "mandatary" })),
         returns: amounts(rows, "return"),
         invoices: [...invoiceMap.values()],
         supplierPayments: rows.filter((row) => row.movementType === "supplier_payment")
-          .map((row) => ({ amountCents: row.amountCents, invoiceId: row.invoiceId })),
+          .map((row) => ({ amountCents: row.amountCents, invoiceId: row.invoiceId, paidBy: row.paidBy })),
       });
       return { project: projectRow, invoices, invoiceCount: allProjectInvoices.rows.length, movements: rows, summary };
     });
@@ -253,8 +260,23 @@ export async function POST(request: Request, { params }: RouteContext) {
            )::text AS total`,
           [workspaceId, movement.invoiceId],
         );
-        if (BigInt(allocated.rows[0].total) + BigInt(movement.amountCents) > BigInt(invoice.rows[0].invoice_total_cents)) {
+        if (movement.type === "supplier_payment" && BigInt(allocated.rows[0].total) + BigInt(movement.amountCents) > BigInt(invoice.rows[0].invoice_total_cents)) {
           throw new LedgerRequestError("Le paiement dépasserait le total de la facture.", 409);
+        }
+        if (movement.type === "supplier_refund") {
+          const balances = await client.query<{ paid: string; refunded: string }>(
+            `SELECT (
+               COALESCE((SELECT SUM(amount_cents) FROM app.invoice_payment WHERE workspace_id = $1 AND invoice_id = $2), 0)
+               + COALESCE((SELECT SUM(amount_cents) FROM app.project_movement
+                 WHERE workspace_id = $1 AND invoice_id = $2 AND movement_type = 'supplier_payment' AND invoice_payment_id IS NULL), 0)
+             )::text AS paid,
+             COALESCE((SELECT SUM(amount_cents) FROM app.project_movement
+               WHERE workspace_id = $1 AND invoice_id = $2 AND movement_type = 'supplier_refund'), 0)::text AS refunded`,
+            [workspaceId, movement.invoiceId],
+          );
+          if (BigInt(balances.rows[0].paid) - BigInt(balances.rows[0].refunded) < BigInt(movement.amountCents)) {
+            throw new LedgerRequestError("Le remboursement dépasserait les paiements déjà enregistrés pour cette facture.", 409);
+          }
         }
       }
       if (movement.evidenceDocumentId) {
@@ -265,7 +287,7 @@ export async function POST(request: Request, { params }: RouteContext) {
         if (!document.rows[0]) throw new LedgerRequestError("Justificatif introuvable dans cet espace.", 404);
       }
       let invoicePaymentId: string | null = null;
-      if (movement.invoiceId) {
+      if (movement.type === "supplier_payment") {
         const invoice = await client.query<{ building_id: string | null; unit_id: string | null; supplier_name: string; invoice_number: string | null; invoice_document_id: string }>(
           `SELECT building_id, unit_id, supplier_name, invoice_number, invoice_document_id FROM app.supplier_invoice
            WHERE workspace_id = $1 AND id = $2`, [workspaceId, movement.invoiceId],
@@ -303,14 +325,14 @@ export async function POST(request: Request, { params }: RouteContext) {
       const inserted = await client.query<{ id: string }>(
         `INSERT INTO app.project_movement (
           workspace_id, project_id, movement_type, occurred_on, amount_cents, invoice_id,
-          invoice_payment_id, evidence_document_id, paid_in_cash, note, created_by,
+          invoice_payment_id, evidence_document_id, paid_in_cash, note, created_by, received_by,
           idempotency_key, idempotency_request_hash
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
         ON CONFLICT (workspace_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
         RETURNING id`,
         [workspaceId, projectId, movement.type, movement.occurredOn, movement.amountCents,
           movement.invoiceId, invoicePaymentId, movement.evidenceDocumentId, movement.paidInCash, movement.note, actorId,
-          idempotencyKey, requestHash],
+          movement.receivedBy, idempotencyKey, requestHash],
       );
       if (!inserted.rows[0]) {
         if (invoicePaymentId) throw new LedgerRequestError("Cette opération a déjà été enregistrée; rechargez le chantier.", 409);
@@ -318,10 +340,44 @@ export async function POST(request: Request, { params }: RouteContext) {
         if (previous) return replayMovement(previous, actorId, requestHash);
         throw new LedgerRequestError("Cette clé de reprise a déjà servi à une autre opération.", 409);
       }
+      if (movement.type === "supplier_refund" && movement.invoiceId) {
+        const invoice = await client.query<{ building_id: string | null; unit_id: string | null; supplier_name: string; invoice_number: string | null; invoice_document_id: string }>(
+          `SELECT building_id, unit_id, supplier_name, invoice_number, invoice_document_id
+           FROM app.supplier_invoice WHERE workspace_id = $1 AND id = $2`,
+          [workspaceId, movement.invoiceId],
+        );
+        const details = invoice.rows[0];
+        if (!details?.building_id) throw new LedgerRequestError("Rattachez cette facture à un bien avant d'enregistrer son remboursement.", 409);
+        const entry = await client.query<{ id: string }>(
+          `INSERT INTO app.financial_entry (
+            workspace_id, building_id, unit_id, external_reference, document_reference_snapshot,
+            tax_year, occurred_on, entry_type, description, amount_cents,
+            administrative_amount_cents, internal_only_cents, currency, review_status, created_by
+          ) VALUES ($1, $2, $3, $4, $5, extract(year FROM $6::date)::smallint, $6, 'income', $7,
+            $8, $8, 0, 'EUR', 'needs_review', $9) RETURNING id`,
+          [workspaceId, details.building_id, details.unit_id, `invoice-refund-${inserted.rows[0].id}`, movement.invoiceId,
+            movement.occurredOn, `Remboursement fournisseur ${details.supplier_name}${details.invoice_number ? ` n° ${details.invoice_number}` : ""}`,
+            movement.amountCents, actorId],
+        );
+        await client.query(
+          `INSERT INTO app.entry_document (workspace_id, entry_id, document_id)
+           SELECT $1, $2, document_id FROM unnest($3::uuid[]) AS document_id
+           ON CONFLICT DO NOTHING`,
+          [workspaceId, entry.rows[0].id, [...new Set([details.invoice_document_id, movement.evidenceDocumentId].filter(Boolean))]],
+        );
+        await client.query(
+          "UPDATE app.project_movement SET financial_entry_id = $1 WHERE workspace_id = $2 AND id = $3",
+          [entry.rows[0].id, workspaceId, inserted.rows[0].id],
+        );
+        await appendAuditEvent(client, workspaceId, actorId, "supplier_refund_accounting_entry_created", entry.rows[0].id,
+          { projectId, movementId: inserted.rows[0].id, invoiceId: movement.invoiceId, amountCents: movement.amountCents, receivedBy: movement.receivedBy }, "financial_entry");
+      }
       await appendAuditEvent(client, workspaceId, actorId, "project_movement_created", inserted.rows[0].id, {
         movementType: movement.type,
         amountCents: movement.amountCents,
         invoicePaymentId,
+        invoiceId: movement.invoiceId,
+        receivedBy: movement.receivedBy,
       }, "project_movement");
       return { id: inserted.rows[0].id };
     });
@@ -401,8 +457,9 @@ function parseMovement(body: Record<string, unknown>) {
   }
   const invoiceId = body.invoiceId == null || body.invoiceId === "" ? null : body.invoiceId;
   if (invoiceId !== null && !isUuid(invoiceId)) throw new LedgerRequestError("Référence de facture invalide.", 422);
-  if (invoiceId && type !== "supplier_payment") throw new LedgerRequestError("Seul un paiement fournisseur peut être relié à une facture.", 422);
+  if (invoiceId && type !== "supplier_payment" && type !== "supplier_refund") throw new LedgerRequestError("Seuls un paiement ou un remboursement fournisseur peuvent être reliés à une facture.", 422);
   if (type === "supplier_payment" && !invoiceId) throw new LedgerRequestError("Sélectionnez la facture payée pour enregistrer le paiement au registre annuel.", 422);
+  if (type === "supplier_refund" && !invoiceId) throw new LedgerRequestError("Sélectionnez la facture concernée par le remboursement.", 422);
   if (body.paidBy !== undefined && body.paidBy !== "owner" && body.paidBy !== "mandatary" && body.paidBy !== "other") {
     throw new LedgerRequestError("Payeur de facture invalide.", 422);
   }
@@ -410,8 +467,17 @@ function parseMovement(body: Record<string, unknown>) {
   if (evidenceDocumentId !== null && !isUuid(evidenceDocumentId)) throw new LedgerRequestError("Référence de justificatif invalide.", 422);
   const paidInCash = body.paidInCash === true;
   if (body.paidInCash !== undefined && typeof body.paidInCash !== "boolean") throw new LedgerRequestError("Mode de paiement invalide.", 422);
-  if (paidInCash && evidenceDocumentId) throw new LedgerRequestError("Un paiement liquide n'a pas de preuve de virement.", 422);
+  if (type === "supplier_refund" && !evidenceDocumentId) throw new LedgerRequestError("Joignez le justificatif du remboursement effectivement reçu.", 422);
+  if (paidInCash && evidenceDocumentId && type !== "supplier_refund") throw new LedgerRequestError("Un paiement liquide n'a pas de preuve de virement.", 422);
   const paidBy = body.paidBy === "owner" || body.paidBy === "mandatary" || body.paidBy === "other" ? body.paidBy : "mandatary";
+  if (body.receivedBy !== undefined && body.receivedBy !== "owner" && body.receivedBy !== "mandatary" && body.receivedBy !== "other") {
+    throw new LedgerRequestError("Destinataire du remboursement invalide.", 422);
+  }
+  if (type !== "supplier_refund" && body.receivedBy !== undefined) {
+    throw new LedgerRequestError("Seul un remboursement fournisseur a un destinataire à renseigner.", 422);
+  }
+  const receivedBy = body.receivedBy === "owner" || body.receivedBy === "mandatary" || body.receivedBy === "other" ? body.receivedBy : null;
+  if (type === "supplier_refund" && !receivedBy) throw new LedgerRequestError("Indiquez qui a reçu le remboursement.", 422);
   if (body.note != null && (typeof body.note !== "string" || body.note.length > 1000 || body.note.includes("\0"))) {
     throw new LedgerRequestError("La note est invalide.", 422);
   }
@@ -423,6 +489,7 @@ function parseMovement(body: Record<string, unknown>) {
     evidenceDocumentId: evidenceDocumentId as string | null,
     paidInCash,
     paidBy,
+    receivedBy,
     note: typeof body.note === "string" && body.note.trim() ? body.note.trim() : null,
   };
 }

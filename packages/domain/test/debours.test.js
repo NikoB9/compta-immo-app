@@ -36,7 +36,9 @@ test("reconcileDebours reports an unused advance awaiting supporting invoices", 
   assert.deepEqual(result, {
     advancesAndReimbursementsCents: 50000,
     supplierPaymentsCents: 0,
+    supplierPaymentsFromMandataryCents: 0,
     supplierRefundsCents: 0,
+    supplierRefundsReceivedByMandataryCents: 0,
     returnedToOwnerCents: 0,
     invoiceSupportedPaymentsCents: 0,
     paymentsAwaitingInvoiceCents: 0,
@@ -125,6 +127,29 @@ test("reconcileDebours accounts for supplier refunds and returned funds", () => 
   assert.equal(result.cashHeldCents, 2000);
   assert.equal(result.advanceAwaitingInvoiceCents, 2000);
   assert.equal(result.mandataryOwesOwnerCents, 2000);
+});
+
+test("refunds received by the owner do not increase the mandatary's cash position", () => {
+  const result = reconcileDebours({
+    advances: [{ amountCents: 5000 }],
+    invoices: [{ id: "inv-1", totalCents: 1000 }, { id: "inv-2", totalCents: 1000 }],
+    supplierPayments: [
+      { amountCents: 1000, invoiceId: "inv-1", paidBy: "mandatary" },
+      { amountCents: 500, invoiceId: "inv-2", paidBy: "owner" },
+    ],
+    supplierRefunds: [
+      { amountCents: 500, receivedBy: "owner" },
+      { amountCents: 250, receivedBy: "mandatary" },
+    ],
+    reimbursements: [],
+    returns: [],
+  });
+
+  assert.equal(result.supplierRefundsCents, 750);
+  assert.equal(result.supplierRefundsReceivedByMandataryCents, 250);
+  assert.equal(result.supplierPaymentsCents, 1500);
+  assert.equal(result.supplierPaymentsFromMandataryCents, 1000);
+  assert.equal(result.cashHeldCents, 4250);
 });
 
 test("reconcileDebours rejects invoice over-allocation and totals beyond safe cents", () => {
