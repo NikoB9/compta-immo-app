@@ -1,7 +1,7 @@
 # Plan d’évolution — mandats, factures et recherche documentaire
 
-**Statut :** les tranches 1 et 2, le classement annuel, le premier flux facture/paiement, la première version de recherche globale, la navigation commune, l’édition/archivage logique des biens et l’OCR comptable local sont implémentés. Le commit `37ffe44` a été déployé sur le CT 106 le 2026-11-30; les migrations `0015` à `0022` ont été appliquées, l’image de production construite et le service vérifié `healthy`. Restent partiels : remboursements/avoirs, contrôles d’accessibilité, mapping fiscal, revue des données historiques, indicateurs du tableau de bord et recettes métier sur données réelles. Les créations de factures et les paiements ont des clés de reprise persistées par écran et protégées par empreinte/contrainte unique (`0020`, `0021`). La comptabilité peut lancer le même OCR local et conserver ses propositions à vérifier. Lint de `src` et builds Next validés avec Node 24.15.
-**Base examinée pour cette itération :** `main` au commit `37ffe44`.
+**Statut :** les tranches 1 et 2, le classement annuel, le flux facture/paiement, la recherche globale, la navigation commune, l’édition/archivage logique des biens, l’OCR comptable local et les remboursements fournisseurs liés à la comptabilité sont implémentés. Le commit `722a153` et les migrations `0015` à `0023` ont été déployés sur le CT 106 le 2026-12-01; le service a été vérifié `healthy`. Le correctif de dépendance `cross-spawn` `7.1.2` est validé localement et prêt à déployer. Restent partiels : rapprochement des avoirs non remboursés, réconciliation des remboursements historiques, contrôles d’accessibilité, mapping fiscal, revue des données historiques, indicateurs du tableau de bord et recettes métier sur données réelles.
+**Base examinée pour cette itération :** `main` au commit `722a153`.
 
 ## Objectif
 
@@ -207,4 +207,8 @@ Cette évolution couvre la protection contre une suppression accidentelle et le 
 
 Le chantier peut maintenant saisir un remboursement effectivement reçu en le reliant à sa facture et à un justificatif. Le montant est plafonné au total des paiements déjà enregistrés, diminué des remboursements antérieurs. Un mouvement crée dans la même transaction une recette annuelle à la date de réception, sans catégorie ni décision fiscale automatique, et les deux vues partagent la même référence. L’audit conserve le destinataire du remboursement; le rapprochement du pot ne compte comme trésorerie du mandataire que les fonds qu’il a réellement reçus. Les paiements directs du propriétaire ne sont plus imputés au pot du mandataire.
 
-Un avoir non remboursé n’est pas enregistré comme une recette. Son rapprochement avec une facture future, les remboursements historiques non liés et leur réconciliation, ainsi que l’examen fiscal des recettes restent ouverts. La migration `0023_supplier_refund_accounting.sql` et cette application sont à déployer après validation.
+Un avoir non remboursé n’est pas enregistré comme une recette. Son rapprochement avec une facture future, les remboursements historiques non liés et leur réconciliation, ainsi que l’examen fiscal des recettes restent ouverts. La migration `0023_supplier_refund_accounting.sql` et cette application ont été déployées sur le CT 106 le 2026-12-01; la migration est appliquée et le service est `healthy`.
+
+## Progression au 2026-12-01 — audit des dépendances
+
+L’audit npm a détecté une vulnérabilité critique dans la dépendance de développement transitive `cross-spawn` `7.0.6`. Le verrou a été mis à jour vers `7.1.2`; l’audit complet (`npm audit`) ne signale plus de vulnérabilité. Les 19 tests du domaine, le lint et le build Next passent sous Node 24.15. Le correctif est prêt à être commité et déployé.
