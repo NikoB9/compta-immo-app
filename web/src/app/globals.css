@@ -68,6 +68,15 @@ h1 em { color: var(--green); font-style: normal; }
 .building-front span { width: 38px; height: 41px; background: #aab9aa; }
 .building-front span:nth-child(4) { height: 55px; background: #839b89; }
 .ground-line { position: absolute; bottom: 23px; right: -8%; width: 110%; height: 1px; background: #cfcfc5; }
+.dashboard-overview { padding: 34px 0 4px; }
+.dashboard-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.dashboard-card { min-width: 0; padding: 17px; border: 1px solid var(--line); border-radius: 10px; background: var(--white); }
+.dashboard-label { min-height: 2.5em; margin: 0 0 8px; color: var(--muted); font-size: 12px; }
+.dashboard-card strong { display: block; color: var(--green); font-size: 26px; letter-spacing: -.04em; }
+.dashboard-card > p:not(.dashboard-label) { min-height: 2.8em; margin: 5px 0 14px; color: #69766f; font-size: 11px; line-height: 1.55; }
+.dashboard-card a { color: var(--green); font-size: 11px; font-weight: 700; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.dashboard-card a:focus-visible { outline: 3px solid #c79452; outline-offset: 3px; }
+.dashboard-error, .dashboard-loading { margin: 0; padding: 12px 14px; border-radius: 8px; background: #f4f1e9; color: #53615a; font-size: 13px; }
 .modules { padding: 47px 0 54px; }
 .section-heading { display: flex; align-items: end; justify-content: space-between; margin-bottom: 24px; }
 .section-heading .eyebrow { margin-bottom: 9px; }
@@ -138,6 +147,12 @@ h2 { margin: 0; font-size: 25px; line-height: 1.2; letter-spacing: -.045em; font
   .building-front span { width: 30px; height: 28px; }
   .building-front span:nth-child(4) { height: 39px; }
   .modules { padding: 36px 0 40px; }
+  .dashboard-overview { padding-top: 27px; }
+  .dashboard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+  .dashboard-card { padding: 13px; }
+  .dashboard-card strong { font-size: 23px; }
+  .dashboard-label { min-height: auto; }
+  .dashboard-card > p:not(.dashboard-label) { min-height: 3.5em; }
   .section-heading { align-items: start; flex-direction: column; gap: 8px; }
   h2 { font-size: 23px; }
   .module-grid { grid-template-columns: 1fr; gap: 12px; }

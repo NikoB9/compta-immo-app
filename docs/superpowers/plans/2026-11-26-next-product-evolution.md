@@ -1,6 +1,6 @@
 # Plan d’évolution — mandats, factures et recherche documentaire
 
-**Statut :** les tranches 1 et 2, le classement annuel, le flux facture/paiement, la recherche globale, la navigation commune, l’édition/archivage logique des biens, l’OCR comptable local et les remboursements fournisseurs liés à la comptabilité sont implémentés. Le commit `722a153` et les migrations `0015` à `0023` ont été déployés sur le CT 106 le 2026-12-01; le service a été vérifié `healthy`. Le correctif de dépendance `cross-spawn` `7.1.2` est validé localement et prêt à déployer. Restent partiels : rapprochement des avoirs non remboursés, réconciliation des remboursements historiques, contrôles d’accessibilité, mapping fiscal, revue des données historiques, indicateurs du tableau de bord et recettes métier sur données réelles.
+**Statut :** les tranches 1 et 2, le classement annuel, le flux facture/paiement, la recherche globale, la navigation commune, l’édition/archivage logique des biens, l’OCR comptable local et les remboursements fournisseurs liés à la comptabilité sont implémentés. Le commit `b80ce51` et les migrations `0015` à `0023` ont été déployés sur le CT 106 le 2026-12-01; le service a été vérifié `healthy`. Le tableau de bord affiche maintenant les factures restant dues, les extractions OCR à revoir, les mandats incomplets en signatures et les soldes opérationnels des chantiers. Restent partiels : rapprochement des avoirs non remboursés, réconciliation des remboursements historiques, contrôles d’accessibilité, mapping fiscal, revue des données historiques et recettes métier sur données réelles.
 **Base examinée pour cette itération :** `main` au commit `722a153`.
 
 ## Objectif
@@ -211,4 +211,8 @@ Un avoir non remboursé n’est pas enregistré comme une recette. Son rapproche
 
 ## Progression au 2026-12-01 — audit des dépendances
 
-L’audit npm a détecté une vulnérabilité critique dans la dépendance de développement transitive `cross-spawn` `7.0.6`. Le verrou a été mis à jour vers `7.1.2`; l’audit complet (`npm audit`) ne signale plus de vulnérabilité. Les 19 tests du domaine, le lint et le build Next passent sous Node 24.15. Le correctif est prêt à être commité et déployé.
+L’audit npm a détecté une vulnérabilité critique dans la dépendance de développement transitive `cross-spawn` `7.0.6`. Le verrou a été mis à jour vers `7.1.2`; l’audit complet (`npm audit`) ne signale plus de vulnérabilité. Les 19 tests du domaine, le lint et le build Next passent sous Node 24.15. Le commit `b80ce51` a été poussé sur `main` et déployé sur le CT 106; l’image a été construite sans vulnérabilité signalée par `npm ci`.
+
+## Progression au 2026-12-01 — indicateurs du tableau de bord
+
+La page d’accueil affiche maintenant quatre indicateurs issus d’une route privée sans cache : factures avec un solde restant, extractions ou lignes OCR à revoir, mandats pour lesquels une signature manque, et nombre de chantiers ayant un solde opérationnel à rapprocher. Les soldes sont calculés avec la fonction commune de rapprochement utilisée par le chantier; les totaux propriétaire/mandataire restent des soldes de trésorerie et ne qualifient pas les dépenses fiscalement. Chaque carte ouvre le module où traiter les éléments. Les 19 tests du domaine, le lint et le build Next passent sous Node 24.15; le déploiement de cette évolution reste à effectuer.

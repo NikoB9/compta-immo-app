@@ -1,5 +1,6 @@
 import Link from "next/link";
 import InitialSetupLink from "./initial-setup-link";
+import DashboardOverview from "./dashboard-overview";
 
 const modules = [
   {
@@ -65,6 +66,8 @@ export default function Home() {
           <div className="ground-line" />
         </div>
       </section>
+
+      <DashboardOverview />
 
       <section className="modules" aria-labelledby="modules-title">
         <div className="section-heading">
