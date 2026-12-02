@@ -8,6 +8,7 @@
 ## Node.js sur Windows
 
 - Ce poste utilise **NVM for Windows**, qui est différent du NVM Unix (`nvm-sh`). Lancer NVM for Windows depuis une véritable fenêtre **PowerShell ou CMD**.
+- Dans une commande d’agent, démarrer PowerShell avec son profil chargé (`login: true`). Sans le profil, `nvm` peut ne pas être dans le `PATH` même si NVM for Windows est installé. Exemple : `nvm use 24.15.0`, puis vérifier `node --version` (`v24.15.0`) et `npm --version`.
 - Ne pas utiliser `nvm exec` ni les autres commandes propres au NVM Unix.
 - Dans `web/`, sélectionner la version du projet avec `nvm use 24.15.0`. Si `node` n’est pas reconnu dans cette fenêtre, en ouvrir une nouvelle avant de poursuivre.
 - Avant toute commande npm, vérifier que `node --version` affiche `v24.15.0` et que `npm --version` répond. Exécuter ensuite directement les commandes npm depuis `web/`.
