@@ -207,7 +207,7 @@ Cette évolution couvre la protection contre une suppression accidentelle et le 
 
 Le chantier peut maintenant saisir un remboursement effectivement reçu en le reliant à sa facture et à un justificatif. Le montant est plafonné au total des paiements déjà enregistrés, diminué des remboursements antérieurs. Un mouvement crée dans la même transaction une recette annuelle à la date de réception, sans catégorie ni décision fiscale automatique, et les deux vues partagent la même référence. L’audit conserve le destinataire du remboursement; le rapprochement du pot ne compte comme trésorerie du mandataire que les fonds qu’il a réellement reçus. Les paiements directs du propriétaire ne sont plus imputés au pot du mandataire.
 
-Un avoir non remboursé n’est pas enregistré comme une recette. Son rapprochement avec une facture future, les remboursements historiques non liés et leur réconciliation, ainsi que l’examen fiscal des recettes restent ouverts. La migration `0023_supplier_refund_accounting.sql` et cette application ont été déployées sur le CT 106 le 2026-12-01; la migration est appliquée et le service est `healthy`.
+Un avoir non remboursé n’est pas enregistré comme une recette. Son rapprochement avec une facture future et l’examen fiscal des recettes restent ouverts. Les remboursements historiques sans facture liée restent à associer manuellement. Les mouvements historiques déjà liés à une facture peuvent maintenant créer leur écriture annuelle depuis le chantier, à la demande du propriétaire.
 
 ## Progression au 2026-12-01 — audit des dépendances
 
@@ -216,3 +216,7 @@ L’audit npm a détecté une vulnérabilité critique dans la dépendance de d�
 ## Progression au 2026-12-01 — indicateurs du tableau de bord
 
 La page d’accueil affiche quatre indicateurs issus d’une route privée sans cache : factures avec un solde restant, extractions ou lignes OCR à revoir, mandats pour lesquels une signature manque, et nombre de chantiers ayant un solde opérationnel à rapprocher. Les soldes sont calculés avec la fonction commune de rapprochement utilisée par le chantier; les totaux propriétaire/mandataire restent des soldes de trésorerie et ne qualifient pas les dépenses fiscalement. Chaque carte ouvre le module où traiter les éléments. Les 19 tests du domaine, le lint et le build Next passent sous Node 24.15. Le commit `762cef1` a été déployé sur le CT 106 le 2026-12-01; le service est `healthy` et répond `401` sans identité Cloudflare Access, comme attendu.
+
+## Progression au 2026-12-02 — réconciliation des remboursements historiques
+
+Depuis un chantier, le propriétaire peut créer à la demande l’écriture annuelle d’un remboursement fournisseur historique déjà lié à une facture du même chantier. La transaction rattache l’écriture et les pièces de la facture et du remboursement, conserve l’année de réception, le destinataire et un statut « à vérifier », puis journalise le rapprochement. Le verrouillage du mouvement et la référence stable rendent l’action répétable sans doublon. Aucun traitement fiscal n’est décidé. Un mouvement sans facture liée ou sans bien rattaché reste à résoudre manuellement. Tests du domaine, lint et build Next validés sous Node 24.15; déploiement à faire.

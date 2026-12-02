@@ -42,13 +42,14 @@ export async function GET(request: Request, { params }: RouteContext) {
         invoice_number: string | null;
         invoice_total_cents: string | null;
         invoice_document_id: string | null;
+        financial_entry_id: string | null;
         received_by: "owner" | "mandatary" | "other" | null;
         paid_by: "owner" | "mandatary" | "other" | null;
       }>(
         `SELECT m.id, m.movement_type, m.occurred_on::text, m.amount_cents::text,
                 m.invoice_id, m.evidence_document_id, m.paid_in_cash, m.note,
                 i.supplier_name, i.invoice_number, i.invoice_total_cents::text, i.invoice_document_id,
-                m.received_by, ip.paid_by
+                m.received_by, m.financial_entry_id, ip.paid_by
          FROM app.project_movement m
          LEFT JOIN app.supplier_invoice i ON i.workspace_id = m.workspace_id AND i.id = m.invoice_id
          LEFT JOIN app.invoice_payment ip ON ip.workspace_id = m.workspace_id AND ip.id = m.invoice_payment_id
@@ -170,6 +171,7 @@ export async function GET(request: Request, { params }: RouteContext) {
           invoiceNumber: movement.invoice_number,
           invoiceTotalCents: movement.invoice_total_cents ? safeCents(movement.invoice_total_cents) : null,
           invoiceDocumentId: movement.invoice_document_id,
+          financialEntryId: movement.financial_entry_id,
           receivedBy: movement.received_by,
           paidBy: movement.paid_by ?? "mandatary",
         };
