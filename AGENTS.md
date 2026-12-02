@@ -1,5 +1,10 @@
 # Instructions générales du dépôt
 
+## Vérification de l’interface
+
+- Pour vérifier une évolution en la pilotant comme un utilisateur, lire et suivre `.agents/skills/verify-compta-immo/SKILL.md`.
+- Distinguer une vérification navigateur manuelle d’un test Playwright automatisé. Le dépôt ne fournit pas encore de configuration Playwright ni de parcours e2e dédiés; ne pas annoncer un test e2e réussi sans cette infrastructure.
+
 ## Node.js sur Windows
 
 - Ce poste utilise **NVM for Windows**, qui est différent du NVM Unix (`nvm-sh`). Lancer NVM for Windows depuis une véritable fenêtre **PowerShell ou CMD**.
