@@ -1,5 +1,10 @@
 # Instructions générales du dépôt
 
+## Orchestration
+
+- Pour un changement multi-étape, utiliser pstack (`$poteto-mode`) comme orchestrateur unique; ne pas lancer en parallèle un workflow ECC ou Superpowers.
+- Pour Arena, préférer un juge d’un autre fournisseur s’il est disponible. Sinon, un modèle distinct peut faire la revue croisée; l’indiquer comme revue entre modèles du même fournisseur, sans la présenter comme indépendante.
+
 ## Vérification de l’interface
 
 - Pour vérifier une évolution en la pilotant comme un utilisateur, lire et suivre `.agents/skills/verify-compta-immo/SKILL.md`.
