@@ -27,6 +27,12 @@ npm run build
 
 `nvm exec` appartient au NVM Unix et ne doit pas être utilisé avec NVM for Windows.
 
+## Tests navigateur
+
+Les parcours Playwright utilisent Chromium et des réponses API fictives. Ils démarrent le serveur Next.js local sur le port 3100 et ne se connectent pas à PostgreSQL. Le contournement Cloudflare Access est activé uniquement pour ce serveur de développement.
+
+Après `npm ci`, installez Chromium une fois avec `npx playwright install chromium`, puis lancez `npm run test:e2e`. Les rapports et traces restent dans des dossiers ignorés par Git.
+
 ## Fonctionnalités disponibles
 
 - Authentification via Cloudflare Access et résolution d’un compte applicatif à partir de l’identité vérifiée.

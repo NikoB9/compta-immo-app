@@ -25,6 +25,7 @@ a { color: inherit; text-decoration: none; }
 .ledger label { display: grid; gap: .35rem; max-width: 100%; font-weight: 600; }
 .ledger input, .ledger select, .ledger button { max-width: 100%; min-height: 2.75rem; border: 1px solid #858f87; border-radius: .4rem; padding: .4rem .65rem; font: inherit; }
 .ledger input, .ledger select { color: var(--ink); background: white; }
+.ledger input:not([type="checkbox"]):not([type="range"]), .ledger select { width: 100%; min-width: 0; }
 .ledger button { background: var(--green); border-color: var(--green); color: white; cursor: pointer; }
 .ledger button:disabled { opacity: .65; cursor: default; }
 .ledger-table { overflow-x: auto; margin: .75rem 0; }

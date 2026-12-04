@@ -12,7 +12,8 @@
     "prebuild": "node scripts/copy-ocr-assets.mjs",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --test \"../packages/domain/test/*.test.js\""
+    "test": "node --test \"../packages/domain/test/*.test.js\"",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@tesseract.js-data/fra": "1.0.0",
@@ -25,6 +26,7 @@
     "tesseract.js": "7.0.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@types/node": "^20",
     "@types/pg": "^8.23.1",
     "@types/react": "^19",
