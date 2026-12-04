@@ -29,7 +29,7 @@ npm run build
 
 ## Tests navigateur
 
-Les parcours Playwright utilisent Chromium et des réponses API fictives. Ils démarrent le serveur Next.js local sur le port 3100 et ne se connectent pas à PostgreSQL. Le contournement Cloudflare Access est activé uniquement pour ce serveur de développement.
+Les parcours Playwright utilisent Chromium, des réponses API fictives et des audits axe ciblés sur WCAG 2.2 A/AA. Ils démarrent le serveur Next.js local sur le port 3100 et ne se connectent pas à PostgreSQL. Le contournement Cloudflare Access est activé uniquement pour ce serveur de développement.
 
 Après `npm ci`, installez Chromium une fois avec `npx playwright install chromium`, puis lancez `npm run test:e2e`. Les rapports et traces restent dans des dossiers ignorés par Git.
 

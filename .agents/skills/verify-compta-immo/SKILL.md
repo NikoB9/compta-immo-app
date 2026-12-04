@@ -11,8 +11,8 @@ Utilise ce guide pour vérifier ce qu’un utilisateur peut réellement faire da
 
 1. Lis les `AGENTS.md` applicables et le statut Git. Ne modifie ni ne nettoie le travail déjà présent.
 2. Identifie l’environnement visé et l’URL. Privilégie une instance locale ou de recette avec des données fictives. L’instance de production est protégée par Cloudflare Access et contient des données privées : ne l’utilise pas pour des essais sans demande explicite.
-3. Vérifie les outils réellement présents. `web/package.json` ne déclare actuellement ni Playwright ni script e2e. N’affirme pas qu’un parcours automatisé a été exécuté si l’outil et le test n’existent pas.
-4. Si un navigateur contrôlable est disponible, pilote l’interface visible et utilise les libellés accessibles, rôles et noms de liens/boutons. Sinon, indique le prérequis manquant; ne remplace pas un parcours utilisateur par une simple requête HTTP.
+3. Vérifie les outils réellement présents. Le dépôt contient maintenant Playwright, axe et `npm run test:e2e`; vérifie que le parcours concerné est bien couvert avant de l’exécuter.
+4. Si un navigateur contrôlable est disponible, pilote l’interface visible et utilise les libellés accessibles, rôles et noms de liens/boutons. Si tu utilises Playwright, rapporte-le comme vérification automatisée locale, jamais comme navigation manuelle observée.
 5. Si un démarrage local est nécessaire, suis `AGENTS.md` pour NVM for Windows. Ne lance pas un second serveur si un processus du projet est déjà actif et ne l’arrête pas sans avoir identifié qu’il a été démarré pour cette vérification.
 
 ## Choisir un parcours
@@ -36,4 +36,4 @@ Ne parcours que les modules concernés par le changement, ainsi que les vues li�
 
 ## Limite actuelle de l’automatisation
 
-Le dépôt ne possède pas encore de configuration Playwright ni de parcours e2e. Ce skill encadre les vérifications navigateur possibles avec un outil de pilotage déjà disponible; il ne prétend pas ajouter cette infrastructure. Si une vérification reproductible en CI est nécessaire, proposer séparément l’ajout de Playwright, des fixtures isolées et des parcours e2e, puis les mettre en place avant de qualifier ces parcours d’automatisés.
+Playwright utilise Chromium local, des réponses API fictives et un serveur Next de développement; il ne valide ni PostgreSQL, ni l’authentification protégée, ni les permissions réelles. Les tests axe couvrent seulement les routes et états explicitement présents dans `web/e2e/`. Une passe automatisée ne remplace ni les essais avec lecteur d’écran ni les vérifications visuelles de zoom/impression, et ne suffit pas à déclarer la conformité WCAG globale.

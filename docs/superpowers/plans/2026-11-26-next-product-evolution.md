@@ -224,3 +224,7 @@ Depuis un chantier, le propriétaire peut créer à la demande l’écriture ann
 ## Progression au 2026-12-02 — lisibilité et actions tactiles
 
 Les textes secondaires pâles du tableau de bord, de la page d’accueil et du pied de page utilisent maintenant une couleur plus sombre. Les liens d’action des cartes du tableau de bord ont une taille de texte de 12 px et une hauteur minimale de 44 px pour faciliter l’activation au toucher. Le build de production Next.js a réussi et le commit `48d8721` est déployé sur le CT 106; l’application est `healthy`. La revue complète du contraste, du zoom à 400 %, de la navigation clavier et des pages métier sur mobile reste à faire; aucune conformité WCAG globale n’est revendiquée.
+
+## Progression au 2026-12-04 — revue mobile automatisée ciblée
+
+Playwright et axe couvrent maintenant sept parcours Chromium à 320 × 740 px avec réponses API fictives. Les audits WCAG 2.2 A/AA ne signalent aucune violation sur la comptabilité, les résultats OCR/recherche, le profil et les formulaires de biens. Les parcours vérifient aussi les cibles de 44 px, le reflow sans débordement avec des noms longs, le défilement horizontal du tableau au clavier et le lien d’évitement jusqu’au contenu principal. Cette passe reste automatisée et ciblée : elle ne remplace pas les essais avec lecteur d’écran, la vérification visuelle du zoom/impression, ni la revue des formulaires OCR et mandat sur données de test.
