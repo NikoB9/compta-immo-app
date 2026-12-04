@@ -14,7 +14,7 @@ a { color: inherit; text-decoration: none; }
 :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible { outline: 3px solid #174c3b; outline-offset: 3px; }
 .skip-link { position: absolute; z-index: 20; top: .5rem; left: .5rem; transform: translateY(-180%); padding: .65rem .9rem; border-radius: .4rem; background: #fffefa; color: #203631; box-shadow: 0 0 0 2px #174c3b; }
 .skip-link:focus { transform: translateY(0); }
-.ledger-link { color: var(--green); font-size: 0.875rem; text-decoration: underline; text-underline-offset: 0.2em; }
+.ledger-link { display: inline-flex; align-items: center; min-height: 2.75rem; max-width: 100%; overflow-wrap: anywhere; color: var(--green); font-size: 0.875rem; text-decoration: underline; text-underline-offset: 0.2em; }
 .ledger { padding-bottom: 3rem; }
 .ledger h1 { margin: 2rem 0 1rem; font-size: clamp(2rem, 6vw, 3.25rem); }
 .ledger > p[role="note"] { max-width: 46rem; }
@@ -23,7 +23,7 @@ a { color: inherit; text-decoration: none; }
 .ledger-bar { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; margin: .75rem 0; min-width: 0; }
 .ledger-bar > label { flex: 1 1 14rem; min-width: 0; }
 .ledger label { display: grid; gap: .35rem; max-width: 100%; font-weight: 600; }
-.ledger input, .ledger select, .ledger button { max-width: 100%; min-height: 2.5rem; border: 1px solid #858f87; border-radius: .4rem; padding: .4rem .65rem; font: inherit; }
+.ledger input, .ledger select, .ledger button { max-width: 100%; min-height: 2.75rem; border: 1px solid #858f87; border-radius: .4rem; padding: .4rem .65rem; font: inherit; }
 .ledger input, .ledger select { color: var(--ink); background: white; }
 .ledger button { background: var(--green); border-color: var(--green); color: white; cursor: pointer; }
 .ledger button:disabled { opacity: .65; cursor: default; }
@@ -45,7 +45,7 @@ a { color: inherit; text-decoration: none; }
 .app-navigation { display: flex; align-items: center; gap: .25rem; overflow-x: auto; padding: .55rem 0; border-bottom: 1px solid var(--line); }
 .app-navigation a { flex: 0 0 auto; padding: .45rem .7rem; color: #52625a; border-radius: .4rem; font-size: .88rem; }
 .app-navigation a[aria-current="page"] { color: var(--green); background: #e9eee8; font-weight: 700; }
-.app-navigation a { min-height: 2.5rem; display: inline-flex; align-items: center; }
+.app-navigation a { min-height: 2.75rem; display: inline-flex; align-items: center; }
 .brand { display: inline-flex; align-items: center; gap: 11px; font-size: 16px; letter-spacing: -.045em; }
 .brand strong { font-weight: 700; }
 .brand-mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 11px; background: var(--green); color: white; font-family: "Segoe UI", sans-serif; font-size: 11px; font-weight: 800; letter-spacing: -.05em; }
@@ -124,6 +124,7 @@ h2 { margin: 0; font-size: 25px; line-height: 1.2; letter-spacing: -.045em; font
 .property-unit-list { display: grid; gap: .4rem; padding-left: 1.25rem; }
 .property-edit { margin: .65rem 0; }
 .property-edit summary { color: var(--green); cursor: pointer; text-decoration: underline; text-underline-offset: .2em; }
+.ledger summary { min-height: 2.75rem; padding-block: .5rem; }
 .status-badge { display: inline-block; padding: .18rem .45rem; border-radius: 999px; background: #ede9df; color: #786443; font-size: .72rem; font-weight: 600; }
 .ledger .secondary-button { background: #f0f1eb; border-color: #aeb6ae; color: var(--ink); }
 .property-unit-form { padding-top: 1rem; border-top: 1px solid var(--line); }
