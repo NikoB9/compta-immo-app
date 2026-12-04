@@ -817,7 +817,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
           {invoiceOcr.lines.length ? <ul>{invoiceOcr.lines.slice(0, 40).map((line, index) => <li key={`${line.sourcePage}-${index}`}>Page {line.sourcePage} · {line.description} · {formatEuroCents(line.lineTotalCents)}</li>)}</ul> : <p>Aucune ligne de montant détectée; le texte intégral restera indexé pour la recherche.</p>}
         </details>}
         {invoiceBusy && <p role="status">Enregistrement du document et de la facture…</p>}
-        {invoices.length ? <div className="ledger-table"><table><thead><tr><th>Facture</th><th>Bien / chantier</th><th>Total</th><th>Payé / reste</th><th>OCR / revue</th><th>Paiement à enregistrer</th></tr></thead><tbody>{invoices.map((invoice) => {
+        {invoices.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="accounting-invoices-title"><table><thead><tr><th>Facture</th><th>Bien / chantier</th><th>Total</th><th>Payé / reste</th><th>OCR / revue</th><th>Paiement à enregistrer</th></tr></thead><tbody>{invoices.map((invoice) => {
           const remaining = Math.max(0, invoice.totalCents - invoice.paidCents);
           return <tr key={invoice.id}>
             <td>{invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""}<br />{invoice.invoiceDate || "Date à préciser"} · {reviewStatusLabel(invoice.reviewStatus)}<br /><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a></td>
