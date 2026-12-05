@@ -59,11 +59,11 @@ Faire des biens, factures et chantiers une chaîne cohérente : les informations
 - Utiliser un moteur de génération et une police qui gèrent correctement les accents, retours de ligne, listes et paragraphes longs. Garder le PDF serveur comme document de référence; faire pointer l’impression navigateur vers le même rendu.
 - Incrémenter la version du modèle. Ne pas modifier le PDF ou les données des mandats déjà signés; vérifier le nouveau contenu avec le modèle de référence disponible.
 
-**Avancement :** le générateur produit maintenant un PDF A4 structuré en `mandat-debours-v1.1` pour le schéma de mandat version 2. Les mandats version 1 restent servis par leur rendu `mandat-debours-v1.0`; le bouton d’impression ouvre le même PDF serveur versionné. La recette visuelle complète reste à faire.
+**Avancement :** le générateur produit maintenant un PDF A4 structuré en `mandat-debours-v1.1` pour le schéma de mandat version 2. Les mandats version 1 restent servis par leur rendu `mandat-debours-v1.0`; le bouton d’impression ouvre le même PDF serveur versionné. Un jeu de données fictif est maintenant généré, rendu page par page par PDF.js dans Chromium, vérifié pour ses champs/pagination puis inspecté visuellement : aucun texte coupé ou chevauchement n’a été observé. La comparaison manuelle entre téléchargement et impression navigateur reste à faire.
 
 ### Critères d’acceptation
 
-- Le PDF s’imprime en A4, conserve les accents et n’a ni texte coupé ni champs séparés de leur valeur; les mandats longs passent proprement sur plusieurs pages.
+- Le PDF s’imprime en A4, conserve les accents et n’a ni texte coupé ni champs séparés de leur valeur; les mandats longs passent proprement sur plusieurs pages. Le rendu serveur avec un mandat fictif a été contrôlé en deux pages; l’impression navigateur et les cas réels restent à vérifier.
 - Les deux parties, le SIRET professionnel lorsqu’applicable, l’adresse complète du chantier, les conditions, les dates, les signatures et l’empreinte sont présents.
 - Le PDF téléchargé et l’option imprimer/enregistrer produisent le même contenu versionné.
 
@@ -234,3 +234,7 @@ Le commit `68a9453` a été déployé sur le CT 106 le 2026-12-04. La migration 
 ## Progression au 2026-12-05 — formulaires chantier sur mobile
 
 Les parcours Playwright sur données API fictives couvrent maintenant le formulaire d’ajout de facture, l’édition clavier d’une ligne OCR à vérifier, le préremplissage du brouillon de mandat et ses liens PDF à 320 × 740 px. Axe ne relève aucune violation WCAG 2.2 A/AA sur la revue OCR ni sur le mandat. Cette passe a révélé puis corrigé le débordement horizontal du tableau facture et la cible de téléchargement PDF trop petite; le texte de l’empreinte SHA-256 se replie aussi dans le mandat. Les neuf parcours Chromium, les 19 tests du domaine, le lint et le build de production passent via `scripts/web.ps1 all`. Il s’agit de tests navigateur automatisés; aucune revue visuelle manuelle ni recette sur pièces réelles n’est déclarée.
+
+## Progression au 2026-12-05 — revue PDF de mandat fictif
+
+La procédure `scripts/web.ps1 pdf-review` appelle le générateur PDF serveur réel avec un jeu de données fictif, vérifie les champs obligatoires et la pagination par PDF.js, puis rend chaque page en PNG avec Chromium pour inspection. Le 5 décembre, le document s’est rendu en deux pages avec les accents, les parties, l’objet, le plafond, les conditions, les signatures et l’empreinte visibles; aucun débordement, chevauchement ou texte coupé n’a été observé. Les artefacts sont temporaires et n’utilisent aucune donnée réelle. Cette vérification automatisée du rendu suivie d’une inspection des images ne constitue pas un essai manuel dans le navigateur; l’impression depuis le navigateur, le zoom à 400 % et le lecteur d’écran restent à valider.

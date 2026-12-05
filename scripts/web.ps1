@@ -1,14 +1,14 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory, Position = 0)]
-    [ValidateSet('e2e', 'lint', 'build', 'all', 'dev', 'status', 'stop', 'worker')]
+    [ValidateSet('e2e', 'lint', 'build', 'all', 'dev', 'pdf-review', 'status', 'stop', 'worker')]
     [string]$Action,
 
     [ValidatePattern('^[0-9a-f]{32}$')]
     [string]$RunId
 )
 
-$launchActions = @('e2e', 'lint', 'build', 'all', 'dev')
+$launchActions = @('e2e', 'lint', 'build', 'all', 'dev', 'pdf-review')
 if ($Action -in $launchActions) {
     $RunId = [guid]::NewGuid().ToString('N')
 } elseif (-not $RunId) {
@@ -153,6 +153,19 @@ try {
         default { $run.task }
     }
     foreach ($step in $steps) {
+        if ($step -eq 'pdf-review') {
+            $nodeHelp = & $node.Source --help 2>&1
+            if ($LASTEXITCODE -ne 0 -or ($nodeHelp -join "`n") -notmatch '--experimental-strip-types') {
+                throw 'Node type stripping is unavailable. Use the configured Node 24.15.0.'
+            }
+            $reviewScript = Join-Path $PSScriptRoot 'review-mandate-pdf.mjs'
+            Write-RunLog "node --conditions=react-server --experimental-strip-types `"$reviewScript`" $RunId"
+            & $node.Source --conditions=react-server --experimental-strip-types $reviewScript $RunId 2>&1 | ForEach-Object { $_.ToString() }
+            $exitCode = $LASTEXITCODE
+            Write-RunLog "pdf-review exited with code $exitCode"
+            if ($exitCode -ne 0) { break }
+            continue
+        }
         [string[]]$npmArgs = switch ($step) {
             'test' { 'test' }
             'dev' { 'run', 'dev', '--', '--hostname', '127.0.0.1', '--port', '3000' }
