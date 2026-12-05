@@ -7,6 +7,7 @@
 
 ## Vérification de l’interface
 
+- Pour démarrer le serveur de développement ou lancer les vérifications web, utiliser `scripts/web.ps1` et suivre `scripts/README.md`; ne pas recomposer les commandes PowerShell de lancement à la main.
 - Pour vérifier une évolution en la pilotant comme un utilisateur, lire et suivre `.agents/skills/verify-compta-immo/SKILL.md`.
 - Distinguer une vérification navigateur manuelle d’un test Playwright automatisé. Le dépôt fournit maintenant `web/playwright.config.ts`, le script `npm run test:e2e` et des parcours avec API fictives; ne pas annoncer un essai manuel à partir de ces tests.
 - Pour les commandes longues (lint, tests, build), éviter de garder le terminal utilisateur au premier plan. Les exécuter dans un worker PowerShell caché (`Start-Process -WindowStyle Hidden`), écrire des jalons horodatés dans un journal temporaire et un fichier de code de sortie, puis consulter ces fichiers par commandes courtes. Ne pas traiter une interruption de l’interface comme une annulation volontaire de l’utilisateur.

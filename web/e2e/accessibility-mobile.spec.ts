@@ -268,3 +268,208 @@ test("mobile action links remain easy to tap and stay within the viewport", asyn
   expect(box?.height).toBeGreaterThanOrEqual(44);
   expect(await link.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 });
+
+async function openMobileProject(page: Page) {
+  const project = {
+    id: "project-test",
+    workspace_id: "workspace-test",
+    building_id: "building-test",
+    name: "Rénovation d’un appartement fictif",
+    status: "active",
+    can_edit: true,
+  };
+  const profile = {
+    displayName: "Propriétaire fictif",
+    email: session.email,
+    addressLine1: "2 rue de test",
+    addressLine2: null,
+    postalCode: "00000",
+    locality: "Commune fictive",
+    countryCode: "FR",
+    partyStatus: "individual",
+    companyName: null,
+    siret: null,
+  };
+  const line = {
+    id: "line-test",
+    lineNumber: 1,
+    description: "Peinture intérieure finition satinée",
+    quantity: "2",
+    unit: "L",
+    unitPriceCents: 6250,
+    amountBasis: "after_tax",
+    taxRateBasisPoints: null,
+    taxAmountCents: null,
+    lineTotalCents: 12500,
+    sourcePage: 1,
+    confidence: "0.91",
+    source: "local_ocr",
+    reviewStatus: "needs_review",
+  };
+  const mandate = {
+    id: "mandate-test",
+    title: "Mandat fictif pour la rénovation",
+    mandateData: {
+      parties: {
+        mandant: { name: profile.displayName, email: profile.email, address: profile.addressLine1 },
+        mandataire: {
+          name: "Mandataire fictif",
+          email: "mandataire.renovation.appartement@example.invalid",
+          address: "3 rue de test",
+        },
+      },
+      project: { purpose: "Réfection des murs", address: "1 rue de test, 00000 Commune fictive" },
+      amountLimitCents: 50000,
+      authorizedMaterials: ["Peinture", "Enduit"],
+      terms: "Conserver les justificatifs d’achat.",
+      effectiveOn: "2026-12-01",
+      expiresOn: "2026-12-31",
+    },
+    contentSha256: "abcdef0123456789".repeat(4),
+    yourPartyRole: "mandant",
+    signatures: [],
+  };
+  const projectPath = `/api/projects/${project.id}`;
+
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const { pathname } = new URL(request.url());
+    if (pathname === "/api/auth/session") return route.fulfill({ json: session });
+    if (pathname === "/api/profile") return route.fulfill({ json: profile });
+    if (pathname === "/api/projects") return route.fulfill({ json: [project] });
+    if (pathname === `${projectPath}/invitations`) return route.fulfill({ json: { invitations: [] } });
+    if (pathname === `${projectPath}/mandates`) return route.fulfill({ json: [mandate] });
+    if (pathname === `${projectPath}/invoices/${invoice.id}/lines/${line.id}` && request.method() === "PATCH") {
+      const { description, reviewStatus } = request.postDataJSON();
+      Object.assign(line, { description, reviewStatus });
+      return route.fulfill({ json: line });
+    }
+    if (pathname === `${projectPath}/debours`) return route.fulfill({ json: {
+      project,
+      invoices: [{
+        id: invoice.id,
+        supplierName: invoice.supplierName,
+        invoiceNumber: invoice.invoiceNumber,
+        invoiceDate: invoice.invoiceDate,
+        totalCents: invoice.totalCents,
+        documentId: invoice.documentId,
+        extractionStatus: "needs_review",
+        lineItems: [line],
+      }],
+      invoiceCount: 1,
+      movements: [],
+      summary: {
+        mandataryOwesOwnerCents: 0,
+        ownerOwesMandataryCents: 0,
+        advanceAwaitingInvoiceCents: 0,
+        paymentsAwaitingInvoiceCents: 0,
+        cashHeldCents: 0,
+      },
+    } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto("/chantiers");
+}
+
+async function expectAccessibleMobileProject(page: Page) {
+  const { horizontalOverflow, layout, overflowingElements } = await page.evaluate(() => {
+    const viewportWidth = document.documentElement.clientWidth;
+    const overflowingElements = [...document.querySelectorAll("body *")]
+      .map((element) => {
+        const bounds = element.getBoundingClientRect();
+        const style = window.getComputedStyle(element);
+        let ancestor = element.parentElement;
+        let clipped = false;
+        while (ancestor && ancestor !== document.body) {
+          const ancestorStyle = window.getComputedStyle(ancestor);
+          const ancestorBounds = ancestor.getBoundingClientRect();
+          if (["auto", "scroll", "hidden", "clip"].includes(ancestorStyle.overflowX) && bounds.right > ancestorBounds.right + 1) {
+            clipped = true;
+            break;
+          }
+          ancestor = ancestor.parentElement;
+        }
+        return {
+          element: `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ""}${typeof element.className === "string" && element.className ? `.${element.className.trim().replace(/\s+/g, ".")}` : ""}`,
+          right: Math.round(bounds.right),
+          width: Math.round(bounds.width),
+          visible: element.checkVisibility({ checkOpacity: true, visibilityProperty: true }),
+          clipped,
+          display: style.display,
+          text: element.textContent?.trim().slice(0, 100),
+        };
+      })
+      .filter((element) => element.visible && !element.clipped && element.right > viewportWidth + 1)
+      .sort((left, right) => right.right - left.right)
+      .slice(0, 12);
+    return {
+      horizontalOverflow: document.documentElement.scrollWidth - viewportWidth,
+      layout: {
+        viewportWidth,
+        innerWidth: window.innerWidth,
+        documentWidth: document.documentElement.scrollWidth,
+        scrollX: window.scrollX,
+      },
+      overflowingElements,
+    };
+  });
+  expect(horizontalOverflow, JSON.stringify({ layout, overflowingElements })).toBe(0);
+
+  const results = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+    .analyze();
+  expect(results.violations.map(({ id, impact, description, nodes }) => ({
+    id,
+    impact,
+    description,
+    elements: nodes.map(({ target, failureSummary }) => ({ target, failureSummary })),
+  }))).toEqual([]);
+}
+
+test("mobile project invoice and OCR review controls stay accessible", async ({ page }) => {
+  await openMobileProject(page);
+
+  const invoiceForm = page.getByRole("region", { name: "Ajouter une facture au chantier" });
+  await expect(invoiceForm.getByLabel("Fournisseur")).toBeEditable();
+  await expect(invoiceForm.getByLabel("Fichier facture")).toBeVisible();
+  await expect(invoiceForm.getByRole("button", { name: "Enregistrer la facture" })).toBeVisible();
+
+  const disclosure = page.getByText("1 ligne(s)", { exact: true });
+  await disclosure.focus();
+  await disclosure.press("Enter");
+  const lines = page.getByRole("region", { name: "Lignes reconnues de la facture" });
+  await expect(lines.getByRole("cell", { name: "À vérifier", exact: true })).toBeVisible();
+  await lines.getByText("Corriger", { exact: true }).press("Enter");
+
+  const description = lines.getByRole("textbox", { name: "Désignation" });
+  await expect(description).toHaveValue("Peinture intérieure finition satinée");
+  await expect(lines.getByRole("combobox", { name: "Revue" })).toHaveValue("needs_review");
+  await expectAccessibleMobileProject(page);
+
+  await description.fill("Peinture intérieure satinée blanche");
+  await lines.getByRole("button", { name: "Enregistrer", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("Ligne mise à jour");
+  await expect(lines.getByRole("cell", { name: "Peinture intérieure satinée blanche" })).toBeVisible();
+});
+
+test("mobile project mandate draft and PDF actions stay accessible", async ({ page }) => {
+  await openMobileProject(page);
+
+  const mandates = page.getByRole("region", { name: "Mandats de débours" });
+  await mandates.getByText("Créer un brouillon de mandat", { exact: true }).press("Enter");
+  await expect(mandates.getByRole("textbox", { name: "Nom du mandant" })).toHaveValue("Propriétaire fictif");
+  await expect(mandates.getByRole("textbox", { name: "Adresse du chantier" })).toHaveValue(/1 rue de test/);
+  await expect(mandates.getByRole("button", { name: "Enregistrer le brouillon" })).toBeVisible();
+
+  await mandates.getByText("Mandat fictif pour la rénovation · 0/2 signatures", { exact: true }).press("Enter");
+  await expect(mandates.getByRole("heading", { name: "Mandat spécial de débours" })).toBeVisible();
+  await expect(mandates.getByRole("checkbox", { name: /J’ai lu le mandat/ })).not.toBeChecked();
+  await expect(mandates.getByRole("link", { name: "Ouvrir / imprimer le PDF versionné" })).toHaveAttribute(
+    "href", "/api/projects/project-test/mandates/mandate-test/pdf?inline=1",
+  );
+  await expect(mandates.getByRole("link", { name: "Télécharger le PDF versionné" })).toHaveAttribute(
+    "href", "/api/projects/project-test/mandates/mandate-test/pdf",
+  );
+  await expectAccessibleMobileProject(page);
+});
