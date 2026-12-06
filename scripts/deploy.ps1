@@ -101,7 +101,7 @@ $ErrorActionPreference = 'Continue'
 $exitCode = 1
 try {
     $ssh = Get-Command ssh.exe -CommandType Application -ErrorAction Stop
-    $remoteCommand = 'cd /opt/compta-immo-app && bash scripts/deploy-host.sh'
+    $remoteCommand = 'cd /opt/compta-immo-app && test "$(git branch --show-current)" = main && test -z "$(git status --porcelain)" && git pull --ff-only origin main && bash scripts/deploy-host.sh'
     '[{0:yyyy-MM-dd HH:mm:ss zzz}] Starting deployment on CT 106 through compta-immo.elf-achernar.ts.net' -f [datetimeoffset]::Now
     & $ssh.Source -o BatchMode=yes -o ConnectTimeout=8 root@compta-immo.elf-achernar.ts.net $remoteCommand 2>&1 |
         ForEach-Object { $_.ToString() }

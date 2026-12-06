@@ -14,7 +14,6 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 
 compose=(docker compose --env-file infra/deploy/.env)
-git pull --ff-only origin main
 "${compose[@]}" build app
 "${compose[@]}" --profile ops run --rm migrate
 "${compose[@]}" up -d app

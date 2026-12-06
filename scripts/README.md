@@ -9,7 +9,7 @@ $deploy = .\scripts\deploy.ps1 deploy
 $deploy
 ```
 
-Le lancement rend immédiatement la main avec un `runId`. La tâche distante n'est exécutée qu'après un commit publié sur `main`. Le worker SSH appelle `scripts/deploy-host.sh` sur `compta-immo.elf-achernar.ts.net`; le script refuse toute branche différente de `main` ou tout checkout distant sale, puis effectue `git pull --ff-only`, build l'image, applique les migrations, redémarre l'application et contrôle l'état `healthy` ainsi que le HTTP `401` local sans identité Access. Il ne supprime ni conteneur de données, ni volume.
+Le lancement rend immédiatement la main avec un `runId`. La tâche distante n'est exécutée qu'après un commit publié sur `main`. Le worker SSH vérifie que le checkout distant est propre et sur `main`, le met à jour avec `git pull --ff-only`, puis appelle `scripts/deploy-host.sh` sur `compta-immo.elf-achernar.ts.net`. Ce dernier reconfirme les préconditions, construit l'image, applique les migrations, redémarre l'application et contrôle l'état `healthy` ainsi que le HTTP `401` local sans identité Access. Il ne supprime ni conteneur de données, ni volume.
 
 Consulte une seule fois l'état et le journal après un délai raisonnable :
 
