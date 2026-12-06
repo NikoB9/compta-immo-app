@@ -21,4 +21,5 @@
 - Si le worker signale que NVM est introuvable alors que `NVM_HOME` est défini, le lanceur ajoute ce dossier à son `PATH`. Consulter `worker-error.log` et le journal avant toute nouvelle tentative; ne pas lancer un second worker concurrent ni basculer vers Docker silencieusement.
 - Ne pas utiliser `nvm exec` ni les autres commandes propres au NVM Unix.
 - Les validations web passent par les actions de `scripts/web.ps1` depuis la racine du dépôt; ne pas recomposer les commandes npm dans un terminal utilisateur.
+- Pour déployer sur le CT 106, vérifier d'abord l'accès SSH direct avec la commande de contrôle documentée, puis utiliser exclusivement `scripts/deploy.ps1 deploy` et suivre `scripts/README.md`. Ne pas exécuter les commandes SSH, Compose ou migrations à la main dans le shell utilisateur; le script suit les journaux et attend le contrôle de santé dans un worker caché.
 - Si le terminal d’automatisation ne voit pas NVM/Node ou ne peut pas accéder au service NVM, ne pas annoncer une validation à partir d’une commande silencieuse et ne pas remplacer NVM par Docker sans le signaler. Utiliser le terminal Windows approprié ou expliciter le blocage.

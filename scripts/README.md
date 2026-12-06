@@ -1,5 +1,25 @@
 # Lancer les validations sur Windows
 
+## Déployer sur le CT 106
+
+Depuis la racine du dépôt, sur PowerShell avec son profil chargé, lance le worker caché :
+
+```powershell
+$deploy = .\scripts\deploy.ps1 deploy
+$deploy
+```
+
+Le lancement rend immédiatement la main avec un `runId`. La tâche distante n'est exécutée qu'après un commit publié sur `main`. Le worker SSH appelle `scripts/deploy-host.sh` sur `compta-immo.elf-achernar.ts.net`; le script refuse toute branche différente de `main` ou tout checkout distant sale, puis effectue `git pull --ff-only`, build l'image, applique les migrations, redémarre l'application et contrôle l'état `healthy` ainsi que le HTTP `401` local sans identité Access. Il ne supprime ni conteneur de données, ni volume.
+
+Consulte une seule fois l'état et le journal après un délai raisonnable :
+
+```powershell
+.\scripts\deploy.ps1 status -RunId $deploy.runId
+Get-Content -LiteralPath $deploy.outputPath -Tail 40
+```
+
+Le journal complet et `run.json` sont conservés dans `%TEMP%\compta-immo-deploy\<runId>\`. Si l'état est `running`, ne lance pas un autre déploiement. Lis le journal jusqu'au dernier jalon avant toute nouvelle tentative.
+
 Depuis la racine du dépôt, dans PowerShell avec son profil chargé :
 
 ```powershell
