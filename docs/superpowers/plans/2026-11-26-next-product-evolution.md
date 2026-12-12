@@ -250,3 +250,25 @@ Le lancement a révélé un défaut de séquencement : le CT ne possédait pas e
 La revue interactive clavier/zoom n’a pas pu être faite dans cet environnement : le pont Windows Computer Use et l’hôte navigateur intégré étaient tous deux indisponibles. Les tests Playwright existants sont automatisés et utilisent Chromium avec API fictives; ils ne remplacent pas le contrôle manuel, ne testent pas une véritable mise à l’échelle navigateur à 400 % et ne valident pas un lecteur d’écran. Le worker `0d0601025b3b47779be265b41f0dd83a` s’est terminé avec succès : lint et build OK, 19/19 tests de domaine, 9/9 parcours Playwright, avec Node 24.15.0. Ce résultat reste une vérification automatisée, pas une navigation manuelle observée.
 
 L’architecture décrit maintenant le déploiement observé, les remboursements déjà reliés au registre, l’analyse antivirus configurée, le rendu PDF fictif inspecté et les validations encore ouvertes. Aucune classification fiscale automatique n’a été ajoutée. Le mode pstack/`$poteto-mode` demandé n’était pas exposé dans les outils de cette session; le travail a donc été séquentiel, sans agents ni commandes concurrentes.
+
+## Progression au 2026-12-12 — navigation au clavier sur écran étroit
+
+Sur la page Profil à 320 × 740 px, Chromium affichait seulement 59 % du lien « Chantiers » avant sa prise de focus. Le menu passe désormais sur plusieurs lignes. Le parcours Playwright vérifie que chacun des six liens est entièrement visible avant de recevoir le focus avec Tab, puis que Maj+Tab ramène au lien « Passer au contenu principal » et qu’Entrée place le focus sur le contenu.
+
+Le lanceur Windows sélectionne la première occurrence de chaque exécutable dans le PATH après avoir donné la priorité aux chemins NVM. Cela corrige l’échec observé avec deux installations de `npm.cmd`.
+
+Dans une copie temporaire des sources, `scripts/web.ps1 all` a validé le lint, les 19 tests du domaine, les 9 parcours Chromium avec API fictives et le build de production. Le pilotage de Brave et Firefox a été refusé sur ce poste. La revue interactive à 400 %, le lecteur d’écran et l’impression restent à vérifier.
+
+## Progression au 2026-12-12 — zoom Chromium à 400 % sur le profil
+
+Un essai Playwright ponctuel a réglé le zoom natif à 400 % avec `chrome.tabs.setZoom` dans un profil Chromium temporaire. Sur une fenêtre de 1 280 × 800 px, la zone de contenu mesurait 320 × 200 px CSS. La page Profil avec données fictives tenait sur 320 px de large. À la tabulation, plusieurs champs arrivaient au bord inférieur de la fenêtre et leur contour de focus de 6 px était coupé.
+
+La page réserve désormais 8 px en haut et en bas lors du défilement. Le même essai à 400 % a confirmé que les onze contrôles du formulaire laissent assez de place pour leur contour. Le test permanent reproduit la surface disponible à 320 × 200 px et compare la place autour de chaque contrôle au contour calculé par le navigateur. La revue manuelle, le lecteur d’écran et l’impression restent ouverts.
+
+## Progression au 2026-12-12 — rattachement depuis la comptabilité et restauration
+
+La migration `0024` ajoute le rattachement après import. Dans Comptabilité, ouvrir « Rattacher au chantier » sur la facture ou la pièce du registre, choisir un chantier actif du même bien puis confirmer le partage avec ses membres. Le nom du chantier devient un lien. La même pièce reste stockée une seule fois.
+
+La facture conserve son identifiant, ses lignes OCR et ses paiements. Les paiements existants alimentent les mouvements du chantier sans créer de nouvelle écriture. Un justificatif autonome reste une pièce sans mouvement. La base refuse le rattachement à un autre chantier si le document est déjà affecté. Le retour sur un onglet recharge les données. Deux vues ouvertes simultanément ne reçoivent pas de notification en temps réel.
+
+La CI exécute la sauvegarde et la restauration sur un PostgreSQL 18 isolé avec une pièce fictive. Elle vérifie le rejet d’une archive corrompue, la reprise du service de test, la séparation des données, les droits SQL et la lecture par le compte 1001. Le contrôle sur le CT 106 reste ouvert.

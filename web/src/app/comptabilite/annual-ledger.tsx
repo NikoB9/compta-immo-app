@@ -155,6 +155,7 @@ function reviewStatusLabel(status: string) {
 
 export default function AnnualLedger({ initialYear }: { initialYear: number }) {
   const revision = useRefreshOnReturn();
+  const initialized = useRef(false);
   const [year, setYear] = useState(String(initialYear));
   const [entries, setEntries] = useState<Entry[]>([]);
   const [archivedEntries, setArchivedEntries] = useState<Entry[]>([]);
@@ -217,6 +218,8 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       .then((data) => {
         if (!active) return;
         setSession(data);
+        if (initialized.current) return;
+        initialized.current = true;
         const initialWorkspace = data.workspaces[0]?.workspace_id ?? "";
         setWorkspaceId(initialWorkspace);
         setLoadingEntries(Boolean(initialWorkspace));
@@ -227,7 +230,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       })
       .finally(() => { if (active) setSessionReady(true); });
     return () => { active = false; };
-  }, []);
+  }, [revision]);
 
   useEffect(() => {
     if (!sessionReady || !workspaceId || !validYear) return;
@@ -856,7 +859,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
           <label>Date de facture<input name="invoiceDate" type="date" value={invoiceFields.invoiceDate} onChange={(event) => setInvoiceFields((current) => ({ ...current, invoiceDate: event.target.value }))} /></label>
           <label>Total TTC (€)<input name="invoiceTotal" inputMode="decimal" value={invoiceFields.total} onChange={(event) => setInvoiceFields((current) => ({ ...current, total: event.target.value }))} required maxLength={32} /></label>
           <label>Lot<select name="unitId" defaultValue=""><option value="">Adresse entière</option>{selectedBuilding.units.filter((unit) => unit.active).map((unit) => <option key={unit.id} value={unit.id}>{unit.reference}</option>)}</select></label>
-          <label>Chantier lié<select name="projectId" defaultValue=""><option value="">Aucun chantier</option>{(session?.projects ?? []).filter((project) => project.workspace_id === workspaceId && project.building_id === buildingId).map((project) => <option key={project.project_id} value={project.project_id}>{project.project_name}</option>)}</select></label>
+          <label>Chantier lié<select name="projectId" defaultValue=""><option value="">Aucun chantier</option>{links.projects.filter((project) => project.building_id === buildingId && project.status === "active").map((project) => <option key={project.project_id} value={project.project_id}>{project.project_name}</option>)}</select></label>
           <label>Facture PDF ou image<input name="invoiceFile" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required onChange={(event) => {
             setInvoiceFields({ supplierName: "", invoiceNumber: "", invoiceDate: "", total: "" });
             void readAccountingInvoice(event.currentTarget.files?.[0] ?? null);

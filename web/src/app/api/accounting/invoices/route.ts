@@ -155,7 +155,7 @@ export async function POST(request: Request) {
       if (!building.rows[0]) throw new LedgerRequestError("Adresse inconnue dans cet espace.", 422);
       if (projectId) {
         const project = await client.query<{ building_id: string }>(
-          "SELECT building_id FROM app.construction_project WHERE workspace_id = $1 AND id = $2", [ownerWorkspaceId, projectId],
+          "SELECT building_id FROM app.construction_project WHERE workspace_id = $1 AND id = $2 AND status = 'active'", [ownerWorkspaceId, projectId],
         );
         if (!project.rows[0] || project.rows[0].building_id !== buildingId) throw new LedgerRequestError("Le chantier ne correspond pas à cette adresse.", 422);
       }

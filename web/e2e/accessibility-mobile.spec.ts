@@ -80,6 +80,38 @@ test("link a previously imported invoice to an active project without uploading 
   await expect(page.getByText("Rattacher au chantier", { exact: true })).toHaveCount(0);
 });
 
+test("share a ledger attachment without creating a payment and refresh on return", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await mockAccountingApi(page);
+  const project = { workspace_id: "workspace-test", building_id: invoice.buildingId, project_id: "work", project_name: "Cuisine", status: "active" };
+  await page.route("**/api/auth/session", (route) => route.fulfill({ json: { ...session, projects: [project] } }));
+  await page.route("**/api/accounting/invoices?*", (route) => route.fulfill({ json: [] }));
+  let projectId: string | null = null;
+  let filename = "ticket.pdf";
+  await page.route("**/api/accounting/entries?*", (route) => {
+    const year = Number(new URL(route.request().url()).searchParams.get("year"));
+    return route.fulfill({ json: [{
+      id: "receipt", buildingRef: invoice.buildingId, taxYear: year, occurredOn: `${year}-02-01`,
+      description: "Ticket fictif", entryType: "expense", amountCents: 500, reviewStatus: "needs_review",
+      documents: [{ id: "receipt-doc", originalFilename: filename, projectId }],
+    }] });
+  });
+  await page.route("**/api/documents/receipt-doc/project", (route) => {
+    expect(route.request().postDataJSON()).toEqual({ workspaceId: "workspace-test", projectId: "work", entryRef: "receipt" });
+    projectId = "work";
+    return route.fulfill({ json: { payments: 0 } });
+  });
+  await page.goto("/comptabilite");
+  await page.getByText("Rattacher au chantier", { exact: true }).click();
+  await expect(page.getByText(/Aucun mouvement ne sera créé/)).toBeVisible();
+  await page.getByLabel("Chantier destinataire").selectOption("work");
+  await page.getByRole("button", { name: "Confirmer le partage" }).click();
+  await expect(page.getByRole("link", { name: "Cuisine" })).toHaveAttribute("href", "/chantiers?projectId=work");
+  filename = "ticket-actualise.pdf";
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.getByRole("link", { name: filename })).toBeVisible();
+});
+
 test("mobile accounting controls and disclosures meet the 44 px target", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await mockAccountingApi(page);
