@@ -86,7 +86,7 @@ tar -C "$temporary_dir/documents" -cpf "$temporary_dir/documents.tar" .
 rm -rf "$temporary_dir/documents"
 
 # Confirm both archive formats can be read before publishing the backup directory.
-compose exec -T database pg_restore --list - < "$temporary_dir/database.dump" >/dev/null
+compose exec -T database pg_restore --list < "$temporary_dir/database.dump" >/dev/null
 tar -tf "$temporary_dir/documents.tar" >/dev/null
 {
   printf 'format=1\n'

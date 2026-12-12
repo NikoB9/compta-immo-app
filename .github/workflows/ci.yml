@@ -12,6 +12,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  restore:
+    name: Backup and staging restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash infra/deploy/test-restore.sh
+
   database:
     name: PostgreSQL migration and access checks
     runs-on: ubuntu-latest

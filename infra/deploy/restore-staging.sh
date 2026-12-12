@@ -97,7 +97,7 @@ if ! compose exec -T database pg_isready >/dev/null 2>&1; then
   printf 'The database service must be running before a staging restore.\n' >&2
   exit 1
 fi
-compose exec -T database pg_restore --list - < "$backup_dir/database.dump" >/dev/null
+compose exec -T database pg_restore --list < "$backup_dir/database.dump" >/dev/null
 
 timestamp=$(date -u +%Y%m%d%H%M%S)
 target_database="restore_${timestamp}_$$"
@@ -125,20 +125,26 @@ trap cleanup EXIT
 # Names are generated here. Never clean or reuse an operator's database or volume.
 compose exec -T database sh -ec 'createdb --username="$POSTGRES_USER" "$1"' sh "$target_database"
 database_created=true
+if docker volume inspect "$target_volume" >/dev/null 2>&1; then
+  printf 'Staging volume already exists.\n' >&2
+  exit 1
+fi
 docker volume create "$target_volume" >/dev/null
 volume_created=true
 compose exec -T database sh -ec \
-  'pg_restore --exit-on-error --username="$POSTGRES_USER" --dbname="$1" --no-owner --no-privileges' \
+  'pg_restore --exit-on-error --username="$POSTGRES_USER" --dbname="$1" --no-owner' \
   sh "$target_database" < "$backup_dir/database.dump"
-compose exec -T database sh -ec \
-  'psql --set=ON_ERROR_STOP=1 --username="$POSTGRES_USER" --dbname="$1" --file=/infra/postgres/ops/grant_runtime_session_access.sql --file=/infra/postgres/ops/grant_runtime_ledger_access.sql' \
-  sh "$target_database"
 docker run --rm \
   --user 0:0 \
-  --entrypoint tar \
+  --entrypoint sh \
   --volume "$target_volume:/restore" \
   --volume "$backup_dir/documents.tar:/backup/documents.tar:ro" \
-  postgres:18 -xpf /backup/documents.tar -C /restore
+  postgres:18 -ec '
+    tar --no-same-owner -xf /backup/documents.tar -C /restore
+    find /restore -type d -exec chmod 700 {} +
+    find /restore -type f -exec chmod 600 {} +
+    chown -R 1001:1001 /restore
+  '
 
 restore_complete=true
 printf 'Staging restore created. Database: %s\nDocument volume: %s\n' "$target_database" "$target_volume"
