@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 
-export const MANDATE_TEMPLATE_VERSION = "mandat-debours-v1.1";
+export const MANDATE_TEMPLATE_VERSION = "mandat-debours-v1.2";
 export function mandateTemplateVersion(data: MandatePdfData["mandateData"]) {
   return data.version === 1 ? "mandat-debours-v1.0" : MANDATE_TEMPLATE_VERSION;
 }
@@ -118,6 +118,7 @@ const CONTENT_WIDTH = A4_WIDTH - PAGE_LEFT * 2;
 function renderStructuredMandatePdf(mandate: MandatePdfData) {
   const data = mandate.mandateData;
   const pages: PdfPage[] = [];
+  const title = mandate.title.replace(/\s+/gu, " ").trim();
   let page: PdfPage = { commands: [] };
   let cursor = 0;
 
@@ -125,14 +126,20 @@ function renderStructuredMandatePdf(mandate: MandatePdfData) {
     page = { commands: [] };
     pages.push(page);
     if (first) {
-      drawRect(page, PAGE_LEFT, 30, CONTENT_WIDTH, 96, [0.13, 0.29, 0.24]);
+      const heading = `${title} · ${mandateTemplateVersion(data)}`;
+      const lines = wrapTextToWidth(heading, 8, CONTENT_WIDTH - 40, (line, size) => line.length * size * 1.02);
+      const extraHeight = (lines.length - 1) * 12;
+      drawRect(page, PAGE_LEFT, 30, CONTENT_WIDTH, 96 + extraHeight, [0.13, 0.29, 0.24]);
       drawText(page, PAGE_LEFT + 20, 67, "MANDAT SPÉCIAL DE DÉBOURS", { font: "F2", size: 19, color: [1, 1, 1] });
       drawText(page, PAGE_LEFT + 20, 96, "Autorisation d’achats au nom et pour le compte du mandant", { size: 9.5, color: [0.91, 0.95, 0.91] });
-      drawText(page, PAGE_LEFT + 20, 113, `${mandate.title}  ·  ${mandateTemplateVersion(data)}`, { size: 8, color: [0.83, 0.89, 0.84] });
-      cursor = 155;
+      lines.forEach((line, index) => {
+        drawText(page, PAGE_LEFT + 20, 113 + 12 * index, line, { size: 8, color: [0.83, 0.89, 0.84] });
+      });
+      cursor = 155 + extraHeight;
     } else {
       drawText(page, PAGE_LEFT, 39, "MANDAT SPÉCIAL DE DÉBOURS", { font: "F2", size: 8.5, color: [0.13, 0.29, 0.24] });
-      drawText(page, PAGE_LEFT + CONTENT_WIDTH, 39, mandate.title.slice(0, 62), { size: 8, color: [0.38, 0.43, 0.39], width: CONTENT_WIDTH, align: "right" });
+      const shortTitle = title.length > 40 ? `${title.slice(0, 39)}…` : title;
+      drawText(page, PAGE_LEFT + 170, 39, shortTitle, { size: 8, color: [0.38, 0.43, 0.39] });
       drawLine(page, PAGE_LEFT, 52, CONTENT_WIDTH, [0.79, 0.83, 0.79]);
       cursor = 76;
     }
@@ -359,7 +366,7 @@ function drawLine(page: PdfPage, x: number, top: number, width: number, color: [
   page.commands.push(`q ${colorOperator(color)} RG 0.6 w ${pdfNumber(x)} ${pdfNumber(y)} m ${pdfNumber(x + width)} ${pdfNumber(y)} l S Q`);
 }
 
-function wrapTextToWidth(value: string, fontSize: number, maxWidth: number) {
+function wrapTextToWidth(value: string, fontSize: number, maxWidth: number, measure = estimateTextWidth) {
   const output: string[] = [];
   for (const paragraph of value.split(/\r?\n/)) {
     const words = paragraph.trim().split(/\s+/).filter(Boolean);
@@ -367,15 +374,15 @@ function wrapTextToWidth(value: string, fontSize: number, maxWidth: number) {
     let current = "";
     for (const word of words) {
       const candidate = current ? `${current} ${word}` : word;
-      if (current && estimateTextWidth(candidate, fontSize) > maxWidth) {
+      if (current && measure(candidate, fontSize) > maxWidth) {
         output.push(current);
         current = word;
       } else {
         current = candidate;
       }
-      while (estimateTextWidth(current, fontSize) > maxWidth && current.length > 1) {
+      while (measure(current, fontSize) > maxWidth && current.length > 1) {
         let splitAt = current.length - 1;
-        while (splitAt > 1 && estimateTextWidth(current.slice(0, splitAt), fontSize) > maxWidth) splitAt -= 1;
+        while (splitAt > 1 && measure(current.slice(0, splitAt), fontSize) > maxWidth) splitAt -= 1;
         output.push(current.slice(0, splitAt));
         current = current.slice(splitAt);
       }

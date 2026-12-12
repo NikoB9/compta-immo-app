@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { createServer } from "node:http";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -80,7 +79,7 @@ const mandateData = {
 };
 const contentSha256 = createHash("sha256").update(JSON.stringify(mandateData)).digest("hex");
 const input = {
-  title: "Revue visuelle fictive du mandat",
+  title: "Revue visuelle fictive du mandat ".padEnd(196, "W") + " FIN",
   createdAt: "2026-12-05T12:00:00.000Z",
   contentSha256,
   mandateData,
@@ -105,14 +104,13 @@ if (executableMandateSource === mandateSource) {
 // temporary source copy alongside the review artifacts and import that file.
 const executableSourcePath = path.join(artifactDir, "mandate-pdf-review.ts");
 await writeFile(executableSourcePath, executableMandateSource, "utf8");
-const { renderMandatePdf } = await import(pathToFileURL(executableSourcePath).href);
+const { renderMandatePdf, mandateTemplateVersion } = await import(pathToFileURL(executableSourcePath).href);
 await unlink(executableSourcePath);
 const pdf = renderMandatePdf(input);
 const pdfPath = path.join(artifactDir, "mandat-fictif.pdf");
 await writeFile(pdfPath, pdf);
 
 let browser;
-let server;
 try {
   try {
     browser = await chromium.launch({ headless: true });
@@ -120,38 +118,19 @@ try {
     throw new Error(`Chromium is unavailable for Playwright. Install the browser matching the project Playwright version. ${error.message}`);
   }
 
-  server = createServer(async (request, response) => {
-    try {
-      const requestPath = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
-      if (requestPath === "/") {
-        response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-        response.end("<!doctype html><meta charset=utf-8><title>Local mandate PDF review</title><body>Local PDF review</body>");
-        return;
-      }
-      const target = requestPath === "/mandat-fictif.pdf"
-        ? pdfPath
-        : requestPath.startsWith("/pdfjs/")
-          ? path.resolve(pdfjsRoot, `.${requestPath.slice("/pdfjs".length)}`)
-          : null;
-      if (!target || (target !== pdfPath && !target.startsWith(`${pdfjsRoot}${path.sep}`))) {
-        response.writeHead(404).end("Not found");
-        return;
-      }
-      const body = await readFile(target);
-      const type = target.endsWith(".mjs") ? "text/javascript" : target.endsWith(".wasm") ? "application/wasm" : "application/octet-stream";
-      response.writeHead(200, { "content-type": type });
-      response.end(body);
-    } catch (error) {
-      response.writeHead(500).end(error.message);
-    }
-  });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
   const page = await browser.newPage();
-  await page.goto(`http://127.0.0.1:${address.port}/`);
+  const origin = "https://mandate.invalid";
+  const assets = new Map([
+    [origin + "/", { contentType: "text/html", body: "<!doctype html><title>Mandat fictif</title>" }],
+    [origin + "/mandat-fictif.pdf", { contentType: "application/pdf", body: pdf }],
+    [origin + "/pdfjs/build/pdf.mjs", { contentType: "text/javascript", path: pdfjsModule }],
+    [origin + "/pdfjs/build/pdf.worker.mjs", { contentType: "text/javascript", path: path.join(pdfjsRoot, "build/pdf.worker.mjs") }],
+  ]);
+  await page.route("**/*", (route) => {
+    const asset = assets.get(route.request().url());
+    return asset ? route.fulfill(asset) : route.abort();
+  });
+  await page.goto(origin);
   const result = await page.evaluate(async () => {
     const pdfjs = await import("/pdfjs/build/pdf.mjs");
     pdfjs.GlobalWorkerOptions.workerSrc = "/pdfjs/build/pdf.worker.mjs";
@@ -168,6 +147,17 @@ try {
       const context = canvas.getContext("2d");
       await pdfPage.render({ canvasContext: context, viewport }).promise;
       const text = await pdfPage.getTextContent();
+      const sheet = pdfPage.getViewport({ scale: 1 });
+      if (Math.abs(sheet.width - 595) > 1 || Math.abs(sheet.height - 842) > 1) {
+        throw new Error(`Page ${pageNumber} is not A4 portrait.`);
+      }
+      for (const item of text.items) {
+        if (!item.str?.trim()) continue;
+        const [x, y] = sheet.convertToViewportPoint(item.transform[4], item.transform[5]);
+        if (x < 20 || x + item.width > sheet.width - 20 || y - item.height < 20 || y > sheet.height - 20) {
+          throw new Error(`Page ${pageNumber}: text outside print margins at ${x},${y}, width ${item.width}: ${item.str.slice(0, 40)}`);
+        }
+      }
       pages.push({
         number: pageNumber,
         png: canvas.toDataURL("image/png").slice("data:image/png;base64,".length),
@@ -186,6 +176,11 @@ try {
   if (contentSha256.length !== 64) throw new Error("Fixture SHA-256 did not contain 64 hexadecimal characters.");
 
   for (const page of result.pages) {
+    if (!page.text.includes(`Page ${page.number} / ${result.pageCount}`)) throw new Error(`Invalid footer on page ${page.number}`);
+    if (page.number === 1 && (!page.text.replace(/\s/g, "").includes(input.title.replace(/\s/g, "")) ||
+        !page.text.includes(mandateTemplateVersion(mandateData)))) {
+      throw new Error("Incomplete mandate title or template version on first page.");
+    }
     await writeFile(path.join(artifactDir, `page-${String(page.number).padStart(2, "0")}.png`), Buffer.from(page.png, "base64"));
   }
   await writeFile(path.join(artifactDir, "extracted-text.txt"), extracted, "utf8");
@@ -200,6 +195,5 @@ try {
   console.log(`PDF review passed: ${result.pageCount} pages; required fields and pagination confirmed.`);
   console.log(`Artifacts: ${artifactDir}`);
 } finally {
-  if (server) await new Promise((resolve) => server.close(resolve));
   if (browser) await browser.close();
 }

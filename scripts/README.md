@@ -68,7 +68,9 @@ $review
 Get-Content -LiteralPath $review.outputPath -Tail 30
 ```
 
-Le worker appelle `renderMandatePdf` avec un jeu de données entièrement fictif (mandant professionnel et SIRET factice de 14 chiffres, conditions longues, accents français, empreinte SHA-256 et un état de signature signé/en attente). Il n’accède ni à la base de données ni à une API. PDF.js extrait le texte et vérifie les champs requis ainsi qu’une pagination sur au moins deux pages ; Playwright lance Chromium pour produire une image PNG par page.
+Le worker appelle `renderMandatePdf` avec un mandat fictif dont le titre atteint la limite de 200 caractères. Playwright fournit le PDF et les modules PDF.js directement à Chromium, sans serveur local. Les autres requêtes sont bloquées.
+
+Le contrôle vérifie le titre complet et la version du modèle en première page, les champs requis, le format A4 portrait, les numéros de page et une marge de 20 points autour du texte détecté. Il attend au moins deux pages. Examiner les PNG pour repérer les chevauchements. L’impression sur papier reste à vérifier séparément.
 
 Les artefacts sont créés dans `%TEMP%\compta-immo-web\pdf-review-<runId>\` : `mandat-fictif.pdf`, `page-01.png` et pages suivantes, `extracted-text.txt` et `review.json`. Ouvrir les PNG pour l’inspection visuelle. Chaque lancement reçoit un identifiant unique ; relancer la commande pour obtenir un nouveau dossier. Le script refuse d’écraser un dossier existant.
 
