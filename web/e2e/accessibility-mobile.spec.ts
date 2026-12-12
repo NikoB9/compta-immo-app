@@ -171,8 +171,7 @@ test("document search stays accessible and reflows with long OCR results", async
   }))).toEqual([]);
 });
 
-test("profile fields have programmatic labels and pass the WCAG 2.2 A/AA audit", async ({ page }) => {
-  await page.setViewportSize({ width: 320, height: 740 });
+async function openProfile(page: Page) {
   await page.route("**/api/profile", (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
@@ -191,12 +190,48 @@ test("profile fields have programmatic labels and pass the WCAG 2.2 A/AA audit",
   }));
   await page.goto("/profil");
   await expect(page.getByRole("heading", { name: "Identité et coordonnées" })).toBeVisible();
+}
+
+test("keyboard focus outlines fit in a short profile viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 200 });
+  await openProfile(page);
+  await page.getByRole("link", { name: "Profil", exact: true }).focus();
+  const controls = await page.locator("main form :is(input, select, button)").all();
+  expect(controls.length).toBeGreaterThan(0);
+  for (const control of controls) {
+    await page.keyboard.press("Tab");
+    await expect(control).toBeFocused();
+    const clearance = await control.evaluate((element) => {
+      const { top, bottom } = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      const outline = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      return Math.min(top, window.innerHeight - bottom) - outline;
+    });
+    expect(clearance).toBeGreaterThanOrEqual(0);
+  }
+});
+
+test("profile fields have programmatic labels and pass the WCAG 2.2 A/AA audit", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await openProfile(page);
   await expect(page.getByLabel("SIRET")).toHaveAttribute("inputmode", "numeric");
 
   await page.keyboard.press("Tab");
   const skipLink = page.getByRole("link", { name: "Passer au contenu principal" });
   await expect(skipLink).toBeFocused();
   await expect(skipLink).toBeVisible();
+  const navigation = page.getByRole("navigation", { name: "Navigation principale" });
+  const links = await navigation.getByRole("link").all();
+  expect(links).toHaveLength(6);
+  for (const link of links) {
+    await expect(link).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Tab");
+    await expect(link).toBeFocused();
+  }
+  for (let index = links.length; index > 0; index--) {
+    await page.keyboard.press("Shift+Tab");
+  }
+  await expect(skipLink).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.locator("#main-content")).toBeFocused();
 

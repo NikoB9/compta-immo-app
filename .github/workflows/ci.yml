@@ -85,3 +85,18 @@ jobs:
         run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: "1"
+
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Check mandate PDF layout
+        env:
+          TEMP: ${{ runner.temp }}
+        run: |
+          mkdir -p "$TEMP/compta-immo-web"
+          node ../scripts/review-mandate-pdf.mjs "$(node -p "require('node:crypto').randomBytes(16).toString('hex')")"
+
+      - name: Test mobile navigation and accessibility
+        run: npm run test:e2e
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
