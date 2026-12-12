@@ -54,6 +54,32 @@ async function mockAccountingApi(page: Page) {
   });
 }
 
+test("link a previously imported invoice to an active project without uploading it again", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await mockAccountingApi(page);
+  const project = { workspace_id: "workspace-test", building_id: invoice.buildingId, project_id: "work", project_name: "Cuisine", status: "active" };
+  await page.route("**/api/auth/session", (route) => route.fulfill({ json: { ...session, projects: [
+    project, { ...project, project_id: "other", building_id: "elsewhere" }, { ...project, project_id: "old", status: "closed" },
+  ] } }));
+  let linked = false;
+  await page.route("**/api/accounting/invoices?*", (route) => route.fulfill({ json: [
+    linked ? { ...invoice, projectId: "work", projectName: "Cuisine" } : invoice,
+  ] }));
+  await page.route("**/api/documents/document-test/project", (route) => {
+    expect(route.request().postDataJSON()).toEqual({ workspaceId: "workspace-test", projectId: "work", invoiceId: invoice.id });
+    linked = true;
+    return route.fulfill({ json: { payments: 1 } });
+  });
+  await page.goto("/comptabilite");
+  await page.getByText("Rattacher au chantier", { exact: true }).click();
+  const select = page.getByLabel("Chantier destinataire");
+  await expect(select.locator("option")).toHaveCount(2);
+  await select.selectOption("work");
+  await page.getByRole("button", { name: "Confirmer le partage" }).click();
+  await expect(page.getByRole("link", { name: "Cuisine", exact: true })).toHaveAttribute("href", "/chantiers?projectId=work");
+  await expect(page.getByText("Rattacher au chantier", { exact: true })).toHaveCount(0);
+});
+
 test("mobile accounting controls and disclosures meet the 44 px target", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await mockAccountingApi(page);

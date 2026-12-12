@@ -106,6 +106,55 @@ BEGIN
 END $$;
 RESET ROLE;
 
+-- Reuse an invoice and a standalone proof without duplicating any ledger row.
+BEGIN;
+UPDATE app.supplier_invoice SET building_id = '30000000-0000-4000-8000-000000000001';
+INSERT INTO app.entry_document (workspace_id, entry_id, document_id)
+SELECT workspace_id, id, '40000000-0000-4000-8000-000000000001' FROM app.financial_entry;
+INSERT INTO app.building_address (id, workspace_id, label, address_line1, postal_code, locality)
+VALUES ('30000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000001', 'Unrelated', 'Test', '00000', 'Test');
+INSERT INTO app.construction_project (id, workspace_id, building_id, name) VALUES
+  ('50000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000003', 'Other building'),
+  ('50000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', 'Other project');
+SET LOCAL ROLE app_runtime;
+DO $$
+DECLARE
+  ws uuid := '20000000-0000-4000-8000-000000000001';
+  project uuid := '50000000-0000-4000-8000-000000000001';
+  doc uuid := '40000000-0000-4000-8000-000000000003';
+  invoice uuid := '70000000-0000-4000-8000-000000000001';
+BEGIN
+  PERFORM set_config('app.actor_user_id','10000000-0000-4000-8000-000000000002',true);
+  BEGIN
+    PERFORM app_private.link_accounting_document(ws,doc,project,invoice,NULL);
+    RAISE EXCEPTION 'guest shared an invoice';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  PERFORM set_config('app.actor_user_id','10000000-0000-4000-8000-000000000001',true);
+  BEGIN
+    PERFORM app_private.link_accounting_document(ws,doc,'50000000-0000-4000-8000-000000000002',invoice,NULL);
+    RAISE EXCEPTION 'wrong building accepted';
+  EXCEPTION WHEN no_data_found THEN NULL; END;
+  IF app_private.link_accounting_document(ws,doc,project,invoice,NULL) <> 1 THEN
+    RAISE EXCEPTION 'payment missing';
+  END IF;
+  IF app_private.link_accounting_document(ws,doc,project,invoice,NULL) <> 0 THEN
+    RAISE EXCEPTION 'payment duplicated';
+  END IF;
+  BEGIN
+    PERFORM app_private.link_accounting_document(ws,doc,'50000000-0000-4000-8000-000000000003',invoice,NULL);
+    RAISE EXCEPTION 'second project accepted';
+  EXCEPTION WHEN unique_violation THEN NULL; END;
+  PERFORM app_private.link_accounting_document(ws,'40000000-0000-4000-8000-000000000001',project,NULL,'fixture-tax-record');
+  IF (SELECT count(*) FROM app.project_document) <> 2
+     OR (SELECT count(*) FROM app.project_document WHERE accounting_attachment) <> 1
+     OR (SELECT count(*) FROM app.financial_entry) <> 1 OR (SELECT count(*) FROM app.invoice_payment) <> 1
+     OR (SELECT count(*) FROM app.project_movement) <> 2
+     OR (SELECT sum(amount_cents) FROM app.project_movement) <> 5000 THEN
+    RAISE EXCEPTION 'unexpected accounting or project totals';
+  END IF;
+END $$;
+ROLLBACK;
+
 -- A second project in the same workspace is not shared with the guest.
 BEGIN;
 INSERT INTO app.construction_project (id, workspace_id, building_id, name) VALUES

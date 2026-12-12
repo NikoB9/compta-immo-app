@@ -186,7 +186,14 @@ export async function GET(request: Request, { params }: RouteContext) {
         supplierPayments: rows.filter((row) => row.movementType === "supplier_payment")
           .map((row) => ({ amountCents: row.amountCents, invoiceId: row.invoiceId, paidBy: row.paidBy })),
       });
-      return { project: projectRow, invoices, invoiceCount: allProjectInvoices.rows.length, movements: rows, summary };
+      const attachments = await client.query(
+        `SELECT d.id, d.original_filename AS "filename"
+         FROM app.project_document pd JOIN app.stored_document d
+           ON d.workspace_id = pd.workspace_id AND d.id = pd.document_id
+         WHERE pd.workspace_id = $1 AND pd.project_id = $2 AND pd.accounting_attachment
+         ORDER BY pd.created_at DESC`, [projectRow.workspace_id, projectId],
+      );
+      return { project: projectRow, attachments: attachments.rows, invoices, invoiceCount: allProjectInvoices.rows.length, movements: rows, summary };
     });
     return json(data);
   } catch (error) {

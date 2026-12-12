@@ -43,6 +43,7 @@ type Mandate = {
 type Detail = {
   project: Project;
   invoices: Invoice[];
+  attachments?: Array<{ id: string; filename: string }>;
   invoiceCount: number;
   movements: Movement[];
   summary: Record<string, number>;
@@ -165,7 +166,9 @@ export default function ProjectWorkspace() {
     jsonRequest(projectsUrl).then((result: Project[]) => {
       if (!active) return;
       setProjects(result);
-      setProjectId((current) => result.some((project) => project.id === current) ? current : result[0]?.id ?? "");
+      const requested = new URLSearchParams(window.location.search).get("projectId");
+      setProjectId((current) => result.some((project) => project.id === current) ? current
+        : result.find((project) => project.id === requested)?.id ?? result[0]?.id ?? "");
     }).catch((cause: unknown) => {
       if (active) setError(cause instanceof Error ? cause.message : "Chantiers indisponibles.");
     }).finally(() => { if (active) setLoading(false); });
@@ -799,6 +802,12 @@ export default function ProjectWorkspace() {
           </tr>)}</tbody></table></div> : <p>{detail.invoices.length ? "Aucune facture ne correspond à ces filtres." : "Aucune facture enregistrée pour ce chantier."}</p>}
         </section>
         <section className="ledger-panel" aria-labelledby="movements-title">
+          {!!detail.attachments?.length && <>
+            <h3>Justificatifs de la comptabilité</h3>
+            <ul>{detail.attachments.map((file) => <li key={file.id}>
+              <a href={`/api/documents/${encodeURIComponent(file.id)}`} target="_blank" rel="noreferrer">{file.filename}</a>
+            </li>)}</ul>
+          </>}
           <h2 id="movements-title">Mouvements ({detail.movements.length})</h2>
           {detail.movements.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="movements-title"><table><thead><tr><th>Date</th><th>Mouvement</th><th>Montant</th><th>Facture / justificatif</th><th>Note</th></tr></thead><tbody>{detail.movements.map((movement) => <tr key={movement.id}>
             <td>{movement.occurredOn}</td><td>{movementLabel(movement.movementType)}{movement.paidInCash ? " · liquide" : ""}{movement.movementType === "supplier_payment" ? ` · payé par ${movement.paidBy === "owner" ? "le propriétaire" : movement.paidBy === "mandatary" ? "le mandataire" : "un tiers"}` : ""}{movement.receivedBy ? ` · reçu par ${movement.receivedBy === "owner" ? "le propriétaire" : movement.receivedBy === "mandatary" ? "le mandataire" : "un tiers"}` : ""}{movement.movementType === "supplier_refund" && (movement.financialEntryId ? <span> · Inscrit au registre</span> : movement.invoiceId && selectedProject.can_edit ? <><span> · </span><button type="button" className="secondary-button" disabled={saving} onClick={() => void reconcileHistoricalRefund(movement.id)}>Rapprocher au registre</button></> : movement.invoiceId ? <span> · À rapprocher par le propriétaire</span> : <span> · Facture à associer</span>)}</td><td>{formatEuroCents(movement.amountCents)}</td>

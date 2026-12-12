@@ -7,7 +7,8 @@ import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/s
 import { extractInvoiceLocally, type InvoiceOcrResult } from "../chantiers/invoice-ocr";
 
 type Preview = ReturnType<typeof parseAnnualLedgerCsv>;
-type Entry = Preview["rows"][number] & { documents?: Array<{ id: string; originalFilename: string }>; categoryLabel?: string | null; linkedInvoicePayment?: boolean; linkedProjectMovement?: boolean; archivedAt?: string | null };
+type Attachment = { id: string; originalFilename: string; invoiceId?: string | null; projectId?: string | null };
+type Entry = Preview["rows"][number] & { documents?: Attachment[]; categoryLabel?: string | null; linkedInvoicePayment?: boolean; linkedProjectMovement?: boolean; archivedAt?: string | null };
 type Category = { code: string; label: string; entryType: "income" | "expense" };
 type TaxProfile = { id: string; rentalType: "unfurnished" | "furnished" | "other"; taxRegime: string; status: "draft" | "needs_review" | "confirmed"; effectiveYear: number; confirmedAt: string | null };
 type AccountingInvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: number | null; source: "native_pdf_text" | "local_ocr" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
@@ -66,7 +67,35 @@ async function postJson(url: string, method: string, body: unknown) {
   return result;
 }
 
-function EntryTable({ rows, edit, remove, restore, attach, categories, assignCategory, review, busy }: {
+type LinkSource = { documentId: string; buildingId?: string | null; invoiceId?: string | null; entryRef?: string; projectId?: string | null };
+type LinkOptions = { projects: Session["projects"]; busy: boolean; submit: (source: LinkSource, project: string) => void };
+
+function ProjectLink({ source, options }: { source: LinkSource; options: LinkOptions }) {
+  const projects = options.projects.filter((p) => p.building_id === source.buildingId && p.status === "active");
+  if (source.projectId) return <div><a href={`/chantiers?projectId=${encodeURIComponent(source.projectId)}`}>
+    {options.projects.find((p) => p.project_id === source.projectId)?.project_name ?? "Voir le chantier"}
+  </a></div>;
+  if (!projects.length) return <small>Aucun chantier actif pour ce bien.</small>;
+  return <details>
+    <summary>Rattacher au chantier</summary>
+    <form className="ledger-bar" onSubmit={(event) => {
+      event.preventDefault();
+      options.submit(source, String(new FormData(event.currentTarget).get("projectId")));
+    }}>
+      <label>Chantier destinataire<select name="projectId" required defaultValue="" disabled={options.busy}>
+        <option value="">Choisir un chantier</option>
+        {projects.map((p) => <option key={p.project_id} value={p.project_id}>{p.project_name}</option>)}
+      </select></label>
+      <p>{source.invoiceId
+        ? "Les membres du chantier verront la facture, son OCR et ses paiements passés et futurs. Aucune dépense ne sera créée en double."
+        : "Les membres du chantier verront ce justificatif. Aucun mouvement ne sera créé."}</p>
+      <button disabled={options.busy}>Confirmer le partage</button>
+    </form>
+  </details>;
+}
+
+function EntryTable({ rows, edit, remove, restore, attach, categories, assignCategory, review, busy, links }: {
+  links?: LinkOptions;
   rows: Entry[]; edit?: (row: Entry) => void; remove?: (id: string) => void; restore?: (id: string) => void;
   attach?: (row: Entry, file: File) => void; categories?: Category[];
   assignCategory?: (row: Entry, code: string | null) => void;
@@ -91,7 +120,9 @@ function EntryTable({ rows, edit, remove, restore, attach, categories, assignCat
             <td>{formatEuroCents(row.administrativeAmountCents ?? row.amountCents!)}</td>
             <td>{formatEuroCents(row.internalOnlyCents ?? 0)}</td>
             {hasActions && <td>
-              {(row.documents ?? []).map((file: { id: string; originalFilename: string }) => <div key={file.id}><a href={`/api/documents/${encodeURIComponent(file.id)}`} target="_blank" rel="noreferrer">{file.originalFilename}</a></div>)}
+              {(row.documents ?? []).map((file) => <div key={file.id}><a href={`/api/documents/${encodeURIComponent(file.id)}`} target="_blank" rel="noreferrer">{file.originalFilename}</a>
+                {links && <ProjectLink options={links} source={{ documentId: file.id, buildingId: row.buildingRef, invoiceId: file.invoiceId, entryRef: row.id, projectId: file.projectId }} />}
+              </div>)}
               {attach && <label>Ajouter une facture ou un justificatif<input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={(event) => {
                 const file = event.currentTarget.files?.[0];
                 event.currentTarget.value = "";
@@ -596,6 +627,25 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     finally { setInvoiceBusy(false); }
   }
 
+  const links: LinkOptions = {
+    projects: (session?.projects ?? []).filter((p) => p.workspace_id === workspaceId),
+    busy: invoiceBusy || saving || uploading,
+    submit: async (source, projectId) => {
+      setInvoiceBusy(true); setError(""); setMessage("");
+      try {
+        const result = await postJson(`/api/documents/${encodeURIComponent(source.documentId)}/project`, "POST", {
+          workspaceId, projectId, ...(source.invoiceId ? { invoiceId: source.invoiceId } : { entryRef: source.entryRef }),
+        });
+        setMessage(source.invoiceId ? `Facture rattachée. Paiements repris : ${result.payments}.` : "Justificatif partagé sans créer de mouvement.");
+        const [updated, ledger] = await Promise.all([fetchAccountingInvoices(workspaceId, year), fetchLedgerEntries(workspaceId, year)]);
+        setInvoices(updated);
+        setEntries(ledger);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "Rattachement impossible.");
+      } finally { setInvoiceBusy(false); }
+    },
+  };
+
   async function recordInvoicePayment(event: FormEvent<HTMLFormElement>, invoice: AccountingInvoice) {
     event.preventDefault();
     if (!workspaceId) return;
@@ -816,12 +866,14 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
           <summary>{invoiceOcr.lines.length} ligne(s) OCR à contrôler avant l’ajout</summary>
           {invoiceOcr.lines.length ? <ul>{invoiceOcr.lines.slice(0, 40).map((line, index) => <li key={`${line.sourcePage}-${index}`}>Page {line.sourcePage} · {line.description} · {formatEuroCents(line.lineTotalCents)}</li>)}</ul> : <p>Aucune ligne de montant détectée; le texte intégral restera indexé pour la recherche.</p>}
         </details>}
-        {invoiceBusy && <p role="status">Enregistrement du document et de la facture…</p>}
+        {invoiceBusy && <p role="status">Enregistrement en cours…</p>}
         {invoices.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="accounting-invoices-title"><table><thead><tr><th>Facture</th><th>Bien / chantier</th><th>Total</th><th>Payé / reste</th><th>OCR / revue</th><th>Paiement à enregistrer</th></tr></thead><tbody>{invoices.map((invoice) => {
           const remaining = Math.max(0, invoice.totalCents - invoice.paidCents);
           return <tr key={invoice.id}>
             <td>{invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""}<br />{invoice.invoiceDate || "Date à préciser"} · {reviewStatusLabel(invoice.reviewStatus)}<br /><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a></td>
-            <td>{session?.buildings.find((building) => building.building_id === invoice.buildingId)?.building_label ?? "Bien"}{invoice.unitRef ? ` · lot ${invoice.unitRef}` : ""}{invoice.projectName ? <><br />Chantier : {invoice.projectName}</> : null}</td>
+            <td>{session?.buildings.find((building) => building.building_id === invoice.buildingId)?.building_label ?? "Bien"}{invoice.unitRef ? ` · lot ${invoice.unitRef}` : ""}
+              <ProjectLink options={links} source={{ documentId: invoice.documentId, buildingId: invoice.buildingId, invoiceId: invoice.id, projectId: invoice.projectId }} />
+            </td>
             <td>{formatEuroCents(invoice.totalCents)}</td>
             <td>{formatEuroCents(invoice.paidCents)} / {formatEuroCents(remaining)}</td>
             <td>{invoice.ocrText || invoice.ocrLines.length ? <details>
@@ -876,7 +928,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
 
       <section className="ledger-panel" aria-labelledby="entries-title">
         <h2 id="entries-title">Écritures de l&apos;année</h2>
-        {rows.length ? <EntryTable rows={rows} busy={saving || uploading} categories={categories} assignCategory={assignCategory} review={(row, status) => { void updateReview(row, status); }} attach={(row, file) => { void attachDocument(row, file); }} edit={(row) => {
+        {rows.length ? <EntryTable rows={rows} links={links} busy={saving || uploading} categories={categories} assignCategory={assignCategory} review={(row, status) => { void updateReview(row, status); }} attach={(row, file) => { void attachDocument(row, file); }} edit={(row) => {
           setEditing(row);
           setEntryType(row.entryType);
           setEntryCategoryCode(row.categoryCode ?? "");
