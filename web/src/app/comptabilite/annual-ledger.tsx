@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useRefreshOnReturn } from "../use-refresh-on-return";
 import type { ChangeEvent, FormEvent } from "react";
 import { parseAnnualLedgerCsv, serializeAnnualLedgerCsv } from "../../../../packages/domain/src/annual-csv.js";
 import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
@@ -120,7 +121,7 @@ function EntryTable({ rows, edit, remove, restore, attach, categories, assignCat
             <td>{formatEuroCents(row.administrativeAmountCents ?? row.amountCents!)}</td>
             <td>{formatEuroCents(row.internalOnlyCents ?? 0)}</td>
             {hasActions && <td>
-              {(row.documents ?? []).map((file) => <div key={file.id}><a href={`/api/documents/${encodeURIComponent(file.id)}`} target="_blank" rel="noreferrer">{file.originalFilename}</a>
+              {(row.documents ?? []).map((file: Attachment) => <div key={file.id}><a href={`/api/documents/${encodeURIComponent(file.id)}`} target="_blank" rel="noreferrer">{file.originalFilename}</a>
                 {links && <ProjectLink options={links} source={{ documentId: file.id, buildingId: row.buildingRef, invoiceId: file.invoiceId, entryRef: row.id, projectId: file.projectId }} />}
               </div>)}
               {attach && <label>Ajouter une facture ou un justificatif<input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={(event) => {
@@ -153,6 +154,7 @@ function reviewStatusLabel(status: string) {
 }
 
 export default function AnnualLedger({ initialYear }: { initialYear: number }) {
+  const revision = useRefreshOnReturn();
   const [year, setYear] = useState(String(initialYear));
   const [entries, setEntries] = useState<Entry[]>([]);
   const [archivedEntries, setArchivedEntries] = useState<Entry[]>([]);
@@ -237,7 +239,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       })
       .finally(() => { if (!controller.signal.aborted) setLoadingEntries(false); });
     return () => controller.abort();
-  }, [sessionReady, workspaceId, year, validYear]);
+  }, [sessionReady, workspaceId, year, validYear, revision]);
 
   useEffect(() => {
     if (!showArchived || !sessionReady || !workspaceId || !validYear) return;
@@ -259,7 +261,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Impossible de charger les factures.");
       });
     return () => controller.abort();
-  }, [sessionReady, workspaceId, year, validYear]);
+  }, [sessionReady, workspaceId, year, validYear, revision]);
 
   useEffect(() => {
     if (!sessionReady || !workspaceId) return;

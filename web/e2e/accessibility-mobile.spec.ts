@@ -408,6 +408,7 @@ async function openMobileProject(page: Page) {
     }
     if (pathname === `${projectPath}/debours`) return route.fulfill({ json: {
       project,
+      attachments: [{ id: "proof-test", filename: "justificatif-compta.pdf" }],
       invoices: [{
         id: invoice.id,
         supplierName: invoice.supplierName,
@@ -490,6 +491,7 @@ async function expectAccessibleMobileProject(page: Page) {
 
 test("mobile project invoice and OCR review controls stay accessible", async ({ page }) => {
   await openMobileProject(page);
+  await expect(page.getByRole("link", { name: "justificatif-compta.pdf" })).toHaveAttribute("href", "/api/documents/proof-test");
 
   const invoiceForm = page.getByRole("region", { name: "Ajouter une facture au chantier" });
   await expect(invoiceForm.getByLabel("Fournisseur")).toBeEditable();

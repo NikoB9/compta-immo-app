@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useRefreshOnReturn } from "../use-refresh-on-return";
 import type { FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
@@ -9,7 +10,7 @@ import { extractInvoiceLocally, type InvoiceOcrResult } from "./invoice-ocr";
 
 type Session = {
   workspaces: Array<{ workspace_id: string; workspace_name: string; role: "owner" | "administrator" }>;
-  projects: Array<{ project_id: string; project_name: string; status: string }>;
+  projects: Array<{ project_id: string; workspace_id: string; project_name: string; status: string }>;
   buildings: Array<{ workspace_id: string; building_id: string; building_label: string; active: boolean; address_line1: string; address_line2: string | null; postal_code: string; locality: string }>;
 };
 type ReusableProfile = {
@@ -108,6 +109,7 @@ export default function ProjectWorkspace() {
   const [workspaceId, setWorkspaceId] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState("");
+  const revision = useRefreshOnReturn();
   const [detail, setDetail] = useState<Detail | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -139,7 +141,9 @@ export default function ProjectWorkspace() {
     jsonRequest("/api/auth/session").then((result: Session) => {
       if (!active) return;
       setSession(result);
-      setWorkspaceId(result.workspaces[0]?.workspace_id ?? "");
+      const requested = new URLSearchParams(window.location.search).get("projectId");
+      const workspace = result.projects.find((item) => item.project_id === requested)?.workspace_id;
+      setWorkspaceId(result.workspaces.find((item) => item.workspace_id === workspace)?.workspace_id ?? result.workspaces[0]?.workspace_id ?? "");
     }).catch((cause: unknown) => {
       if (active) setError(cause instanceof Error ? cause.message : "Session indisponible.");
     }).finally(() => { if (active) setLoading(false); });
@@ -186,7 +190,7 @@ export default function ProjectWorkspace() {
       });
     }, 250);
     return () => { active = false; clearTimeout(timer); };
-  }, [projectId, invoiceSearch, invoiceMin, invoiceMax]);
+  }, [projectId, invoiceSearch, invoiceMin, invoiceMax, revision]);
 
   useEffect(() => {
     if (!projectId || !selectedProject?.can_edit) return;
@@ -801,13 +805,13 @@ export default function ProjectWorkspace() {
             </details></td>
           </tr>)}</tbody></table></div> : <p>{detail.invoices.length ? "Aucune facture ne correspond à ces filtres." : "Aucune facture enregistrée pour ce chantier."}</p>}
         </section>
-        <section className="ledger-panel" aria-labelledby="movements-title">
-          {!!detail.attachments?.length && <>
-            <h3>Justificatifs de la comptabilité</h3>
+        {!!detail.attachments?.length && <section className="ledger-panel" aria-labelledby="accounting-attachments">
+            <h2 id="accounting-attachments">Justificatifs de la comptabilité</h2>
             <ul>{detail.attachments.map((file) => <li key={file.id}>
               <a href={`/api/documents/${encodeURIComponent(file.id)}`} target="_blank" rel="noreferrer">{file.filename}</a>
             </li>)}</ul>
-          </>}
+        </section>}
+        <section className="ledger-panel" aria-labelledby="movements-title">
           <h2 id="movements-title">Mouvements ({detail.movements.length})</h2>
           {detail.movements.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="movements-title"><table><thead><tr><th>Date</th><th>Mouvement</th><th>Montant</th><th>Facture / justificatif</th><th>Note</th></tr></thead><tbody>{detail.movements.map((movement) => <tr key={movement.id}>
             <td>{movement.occurredOn}</td><td>{movementLabel(movement.movementType)}{movement.paidInCash ? " · liquide" : ""}{movement.movementType === "supplier_payment" ? ` · payé par ${movement.paidBy === "owner" ? "le propriétaire" : movement.paidBy === "mandatary" ? "le mandataire" : "un tiers"}` : ""}{movement.receivedBy ? ` · reçu par ${movement.receivedBy === "owner" ? "le propriétaire" : movement.receivedBy === "mandatary" ? "le mandataire" : "un tiers"}` : ""}{movement.movementType === "supplier_refund" && (movement.financialEntryId ? <span> · Inscrit au registre</span> : movement.invoiceId && selectedProject.can_edit ? <><span> · </span><button type="button" className="secondary-button" disabled={saving} onClick={() => void reconcileHistoricalRefund(movement.id)}>Rapprocher au registre</button></> : movement.invoiceId ? <span> · À rapprocher par le propriétaire</span> : <span> · Facture à associer</span>)}</td><td>{formatEuroCents(movement.amountCents)}</td>
