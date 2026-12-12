@@ -2,7 +2,6 @@
 
 -- These grants model a non-owner application role. Production grants should be
 -- narrowed to the server operations as the API routes are added.
-CREATE ROLE app_runtime NOLOGIN;
 GRANT USAGE ON SCHEMA app, app_private TO app_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA app TO app_runtime;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA app TO app_runtime;

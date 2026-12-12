@@ -40,7 +40,11 @@ jobs:
           PGDATABASE: compta_test
           PGUSER: postgres
           PGPASSWORD: ${{ github.run_id }}
-        run: for migration in infra/postgres/migrations/*.sql; do psql -v ON_ERROR_STOP=1 -f "$migration"; done
+        run: |
+          psql -v ON_ERROR_STOP=1 -c 'CREATE ROLE app_runtime NOLOGIN'
+          for migration in infra/postgres/migrations/*.sql; do
+            psql -v ON_ERROR_STOP=1 -f "$migration"
+          done
 
       - name: Check row access policies
         env:
