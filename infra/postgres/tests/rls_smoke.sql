@@ -34,14 +34,15 @@ INSERT INTO app.construction_project (id, workspace_id, building_id, name) VALUE
   ('50000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', 'Assigned project');
 INSERT INTO app.project_membership (project_id, user_id) VALUES
   ('50000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002');
+-- An unlinked project payment of 2000 plus a ledger payment of 3000 settles the invoice exactly.
 INSERT INTO app.project_movement (id, workspace_id, project_id, movement_type, occurred_on, amount_cents, invoice_id, evidence_document_id, created_by) VALUES
-  ('60000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'supplier_payment', DATE '2026-01-01', 5000, '70000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001');
+  ('60000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'supplier_payment', DATE '2026-01-01', 2000, '70000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001');
 INSERT INTO app.invoice_payment (workspace_id, invoice_id, paid_on, amount_cents, paid_by)
 VALUES ('20000000-0000-4000-8000-000000000001', '70000000-0000-4000-8000-000000000001', DATE '2026-01-01', 3000, 'owner');
 
 DO $$ BEGIN
   INSERT INTO app.invoice_payment (workspace_id, invoice_id, paid_on, amount_cents, paid_by)
-  VALUES ('20000000-0000-4000-8000-000000000001', '70000000-0000-4000-8000-000000000001', DATE '2026-01-02', 2500, 'owner');
+  VALUES ('20000000-0000-4000-8000-000000000001', '70000000-0000-4000-8000-000000000001', DATE '2026-01-02', 1, 'owner');
   RAISE EXCEPTION 'overpayment allocation unexpectedly accepted';
 EXCEPTION WHEN check_violation THEN NULL;
 END $$;
