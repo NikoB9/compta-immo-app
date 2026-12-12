@@ -1,6 +1,6 @@
 # Plan de travail — compta-immo-app
 
-> Le dépôt vient d’être créé et ne contenait pas de plan antérieur. Ce document consigne les décisions fonctionnelles récupérables dans le projet ; il ne prétend pas reconstituer les étapes détaillées qui ne sont pas disponibles ici. Les étapes antérieures du plan d’origine restent à réintégrer lorsqu’elles seront accessibles.
+Le [plan d’évolution](docs/superpowers/plans/2026-11-26-next-product-evolution.md) détaille les fonctionnalités et les vérifications réalisées à chaque étape.
 
 ## Périmètre confirmé
 
@@ -25,9 +25,18 @@
 - Schéma PostgreSQL, migrations, politiques RLS et workflow CI ; configuration Docker Compose et procédure de déploiement générique.
 - Sauvegarde cohérente de la base et des justificatifs, restauration dans une base/volume de staging séparés et analyse ClamAV de chaque pièce avant enregistrement. Ces chemins ne sont pas exécutés dans l’environnement actuel ; restauration, verdict EICAR, mise à jour des signatures et panne du scanner restent à valider sur l’hôte cible.
 
+### Contrôles automatisés ajoutés le 12 décembre 2026
+
+- Chromium exécute dix parcours mobiles avec des API fictives. Sur le profil, le test parcourt les six liens au clavier et vérifie que le contour du champ actif reste visible à 320 × 200 pixels CSS.
+- Le contrôle PDF vérifie le titre de 200 caractères du modèle `mandat-debours-v1.2`, les marges, le format A4 et les numéros de page. L’impression papier reste à vérifier.
+- PostgreSQL 18 teste un règlement exact et le refus d’un centime supplémentaire. Le scénario de partage vérifie les droits de lecture et de modification des textes et lignes OCR, puis le retrait de l’accès aux pièces et aux factures. Il utilise un rôle de test et des données fictives.
+- Le stockage privé est testé avec un scanner simulé. Le test vérifie l’absence d’écriture sans verdict positif et relit les octets après acceptation. Il ne valide ni le moteur ClamAV réel ni ses mises à jour.
+
 ### Bloquants avant un pilote avec les vraies données
 
-1. Exécuter le déploiement sur l’hôte prévu : Cloudflare Access, secrets, migrations, rôles, propriétaire initial et règles d’accès aux invités.
+Le 7 décembre 2026, le déploiement de `ca77bed` sur le CT 106 a confirmé les migrations `0001` à `0023`, l’état `healthy` de l’application et le refus HTTP `401` sans identité Access.
+
+1. Vérifier la configuration des secrets et des rôles, puis tester les accès du propriétaire initial et des invités via Cloudflare Access.
 2. Faire un test de bout en bout avec données fictives sur PostgreSQL et le volume privé : propriétaire, invité, OCR, import/export, signatures, export ZIP et pièces.
 3. Exécuter la restauration staging sur l’hôte cible et vérifier les données, les documents, les permissions et les parcours dans l’application.
 4. Vérifier l’analyse antivirus (détection EICAR, mises à jour, panne en échec fermé), définir la rétention des pièces, chiffrer les sauvegardes, en conserver une copie hors site et surveiller les erreurs.
@@ -48,3 +57,4 @@ Le plan fonctionnel détaillé est dans [`docs/superpowers/plans/2026-11-21-web-
 L’OCR doit extraire toutes les lignes détectées (désignation, quantité, unité, prix unitaire, taux de taxe et total de ligne lorsque présents), garder les propositions modifiables avec leur provenance/confiance, puis permettre la recherche et le filtrage des factures et lignes par texte et montant. Aucune donnée absente ne doit être inventée; l’OCR ne confirme ni la facture ni son traitement fiscal.
 
 Les chantiers disposent d’un export ZIP privé avec index JSON, registre CSV des factures et mouvements, PDF versionné de chaque mandat et pièces justificatives vérifiées par taille et SHA-256. La limite est de 100 pièces/mandats combinés et 100 Mio. Les propriétaires peuvent ajouter, remplacer ou retirer le justificatif d’un mouvement après sa saisie ; chaque changement conserve le fichier précédent et une trace d’audit. Chaque signataire peut ajouter sa propre image JPEG, PNG ou WebP à la signature, avec conservation privée et trace d’audit.
+

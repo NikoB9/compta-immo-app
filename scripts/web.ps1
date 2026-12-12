@@ -126,7 +126,7 @@ try {
     }
 
     if ($env:NVM_HOME) { $env:Path = "$env:NVM_HOME;$env:Path" }
-    $nvm = Get-Command nvm.exe -CommandType Application -ErrorAction SilentlyContinue
+    $nvm = Get-Command nvm.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $nvm) { throw 'NVM for Windows is unavailable. Check PATH and NVM_HOME.' }
     Write-RunLog 'nvm use 24.15.0'
     & $nvm.Source use 24.15.0 2>&1 | ForEach-Object { $_.ToString() }
@@ -136,8 +136,8 @@ try {
     }
 
     if ($env:NVM_SYMLINK) { $env:Path = "$env:NVM_SYMLINK;$env:Path" }
-    $node = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue
-    $npm = Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue
+    $node = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $npm = Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $node -or -not $npm) { throw 'Node or npm is unavailable after nvm use. Check NVM_SYMLINK.' }
     $nodeVersion = & $node.Source --version
     if ($LASTEXITCODE -ne 0 -or $nodeVersion -ne 'v24.15.0') {
@@ -186,3 +186,4 @@ try {
     Write-RunRecord $run
 }
 exit $exitCode
+
