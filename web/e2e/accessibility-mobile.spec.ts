@@ -744,6 +744,7 @@ test("an owner can create a visible draft, prepare it for signing, archive it, a
 
   const mandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat de débours" });
   await expect(mandate).toContainText("Brouillon · 0/2 signatures");
+  await mandate.locator("summary").click();
   await mandate.getByRole("button", { name: "Préparer à la signature" }).click();
   await expect(mandate).toContainText("À signer · 0/2 signatures");
 
@@ -777,5 +778,6 @@ test("a PDF text ceiling is editable before import and remains marked for review
   await expect(imported).toContainText("Importé");
   await expect(imported).toContainText("275,00");
   await expect(imported).toContainText("proposition OCR à vérifier");
+  await imported.locator("summary").click();
   await expect(imported.getByRole("textbox", { name: "Vérifier / corriger le plafond (€)" })).toHaveValue("275,00");
 });

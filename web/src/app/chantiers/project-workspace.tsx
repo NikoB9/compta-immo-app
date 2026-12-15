@@ -625,8 +625,8 @@ export default function ProjectWorkspace() {
   function mandateStatusLabel(mandate: Mandate) {
     if (mandate.archivedAt) return "Archivé";
     if (mandate.status === "imported" || mandate.imported) return "Importé";
-    if (mandate.status === "signed") return "Signé · 2/2";
-    if (mandate.status === "to_sign") return `À signer · ${mandate.signatures.length}/2`;
+    if (mandate.status === "signed") return "Signé";
+    if (mandate.status === "to_sign") return "À signer";
     return "Brouillon";
   }
 
