@@ -780,13 +780,13 @@ test("an owner can create a visible draft, prepare it for signing, archive it, a
   await draftForm.locator('input[name="expiresOn"]').fill("2027-01-31");
   await draftForm.locator('input[name="title"]').fill("Erreur fictive");
   await draftForm.getByRole("button", { name: "Enregistrer le brouillon" }).click();
-  await expect(draftForm.getByRole("alert")).toContainText("Erreur de création fictive");
+  await expect(draftDisclosure.getByRole("alert")).toContainText("Erreur de création fictive");
   await draftForm.locator('input[name="title"]').fill("Mandat de débours - rénovation test");
   await draftForm.getByRole("button", { name: "Enregistrer le brouillon" }).click();
 
   const mandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat de débours" });
   await expect(mandate).toContainText("Brouillon · 0/2 signatures");
-  await mandate.locator("summary").click();
+  await mandate.locator(":scope > summary").click();
   await mandate.getByRole("button", { name: "Préparer à la signature" }).click();
   await expect(mandate).toContainText("À signer · 0/2 signatures");
   const editor = mandate.locator("details.mandate-editor");
@@ -829,7 +829,7 @@ test("an owner can create an individual draft with empty optional business field
   await expect(draftDisclosure.getByRole("status")).toContainText("Brouillon créé");
   const mandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat de débours" });
   await expect(mandate).toContainText("Brouillon · 0/2 signatures");
-  await mandate.locator("summary").click();
+  await mandate.locator(":scope > summary").click();
   const editor = mandate.locator("details.mandate-editor");
   await editor.locator("summary").click();
   const editForm = editor.locator("form");
@@ -840,7 +840,7 @@ test("an owner can create an individual draft with empty optional business field
 
   const updatedMandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat corrigé" });
   await expect(updatedMandate).toContainText("Brouillon · 0/2 signatures");
-  await updatedMandate.locator("summary").click();
+  await updatedMandate.locator(":scope > summary").click();
   await expect(updatedMandate).toContainText("Travaux corrigés");
   await expect(updatedMandate.getByRole("status")).toContainText("Brouillon modifié et enregistré");
 });
@@ -850,7 +850,7 @@ test("a signed mandate cannot be edited", async ({ page }) => {
   const mandates = page.getByRole("region", { name: "Mandats de débours" });
   const mandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat fictif pour la rénovation" });
   await mandate.locator("summary").click();
-  await expect(mandate.getByText("Modifier le brouillon", { exact: true })).toHaveCount(0);
+  await expect(mandate.getByText("Modifier le mandat", { exact: true })).toHaveCount(0);
 
   const response = await page.evaluate(async () => {
     const result = await fetch("/api/projects/project-test/mandates/mandate-test", {

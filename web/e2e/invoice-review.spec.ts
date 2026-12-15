@@ -53,10 +53,12 @@ test("invoice review confirms visible fields without changing payments or pot ba
   });
 
   await page.goto(`/chantiers?projectId=${projectId}`);
-  const invoiceRow = page.getByRole("row", { name: /Fournisseur test.*F-01/ });
+  const invoicePanel = page.locator('section[aria-labelledby="project-invoices-title"]');
+  const invoiceRow = invoicePanel.getByRole("row").filter({ hasText: "Fournisseur test" }).filter({ hasText: "F-01" });
+  await expect(invoiceRow).toHaveCount(1);
   await expect(invoiceRow).toContainText("Informations à vérifier");
   await expect(invoiceRow.getByRole("button", { name: "Confirmer les informations affichées" })).toBeVisible();
-  const pot = page.locator("section").filter({ has: page.getByRole("heading", { name: /Situation du pot de débours/ }) });
+  const pot = page.locator('section[aria-labelledby="debours-balance-title"]');
   await expect(pot).toContainText("25,00 €");
 
   await invoiceRow.getByRole("button", { name: "Confirmer les informations affichées" }).click();
