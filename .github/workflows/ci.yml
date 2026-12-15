@@ -109,6 +109,15 @@ jobs:
           mkdir -p "$TEMP/compta-immo-web"
           node ../scripts/review-mandate-pdf.mjs "$(node -p "require('node:crypto').randomBytes(16).toString('hex')")"
 
+      - name: Save fictitious mandate review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mandate-pdf-review
+          path: ${{ runner.temp }}/compta-immo-web/pdf-review-*/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Test mobile navigation and accessibility
         run: npm run test:e2e
         env:
