@@ -28,8 +28,11 @@ a { color: inherit; text-decoration: none; }
 .ledger input, .ledger select, .ledger button { max-width: 100%; min-height: 2.75rem; border: 1px solid #858f87; border-radius: .4rem; padding: .4rem .65rem; font: inherit; }
 .ledger input, .ledger select { color: var(--ink); background: white; }
 .ledger input:not([type="checkbox"]):not([type="range"]), .ledger select { width: 100%; min-width: 0; }
+.ledger input[type="checkbox"] { width: 1.1rem; height: 1.1rem; min-height: 1.1rem; padding: 0; accent-color: var(--green); }
 .ledger button { background: var(--green); border-color: var(--green); color: white; cursor: pointer; }
 .ledger button:disabled { opacity: .65; cursor: default; }
+.mandate-trash-toggle { min-height: 2.25rem !important; margin: 0 0 .75rem; padding: .3rem .65rem !important; background: transparent !important; color: var(--green) !important; }
+.mandate-group-heading { margin: 1.5rem 0 .5rem; padding-bottom: .45rem; border-bottom: 1px solid var(--line); font-size: 1rem; }
 .ledger-table { max-width: 100%; min-width: 0; overflow-x: auto; margin: .75rem 0; }
 .ledger table { width: 100%; border-collapse: collapse; }
 .ledger th, .ledger td { padding: .6rem; text-align: left; border-bottom: 1px solid var(--line); }

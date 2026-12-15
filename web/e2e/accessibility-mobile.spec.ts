@@ -743,6 +743,7 @@ test("mobile project mandate draft and PDF actions stay accessible", async ({ pa
 
   const mandateSummary = mandates.locator("details.mandate-print summary").filter({ hasText: "Mandat fictif pour la rénovation" });
   await expect(mandateSummary).toContainText("À signer · 0/2 signatures");
+  await expect(mandates.getByRole("heading", { level: 3, name: "Mandats à valider ou à signer" })).toBeVisible();
   await mandateSummary.press("Enter");
   await expect(mandates.getByRole("heading", { name: "Mandat spécial de débours" })).toBeVisible();
   await expect(mandates.getByRole("checkbox", { name: /J’ai lu le mandat/ })).not.toBeChecked();
@@ -804,12 +805,16 @@ test("an owner can create a visible draft, prepare it for signing, archive it, a
   await expect(draftForm.getByRole("button", { name: "Enregistrer le brouillon" })).toBeEnabled();
   releaseArchive();
   await expect(mandate).toHaveCount(0);
-  await mandates.getByLabel("Afficher la corbeille des mandats").check();
+  await mandates.getByRole("button", { name: "Afficher la corbeille" }).click();
+  await expect(mandates.getByRole("button", { name: "Masquer la corbeille" })).toHaveAttribute("aria-pressed", "true");
+  await expect(mandates.getByRole("heading", { level: 3, name: "Corbeille" })).toBeVisible();
   const archivedMandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat de débours" });
   await expect(archivedMandate).toContainText("Archivé");
   await archivedMandate.locator(":scope > summary").click();
   await archivedMandate.getByRole("button", { name: "Restaurer depuis la corbeille" }).click();
   await expect(archivedMandate).toContainText("À signer · 0/2 signatures");
+  await expect(mandates.getByRole("heading", { level: 3, name: "Mandats à valider ou à signer" })).toBeVisible();
+  await expect(mandates.getByRole("heading", { level: 3, name: "Corbeille" })).toHaveCount(0);
 });
 
 test("an owner can create an individual draft with empty optional business fields and edit its active draft", async ({ page }) => {
@@ -848,6 +853,7 @@ test("an owner can create an individual draft with empty optional business field
 test("a signed mandate cannot be edited", async ({ page }) => {
   await openMobileProject(page, { signedMandate: true });
   const mandates = page.getByRole("region", { name: "Mandats de débours" });
+  await expect(mandates.getByRole("heading", { level: 3, name: "Mandats signés et mandats importés" })).toBeVisible();
   const mandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat fictif pour la rénovation" });
   await mandate.locator("summary").click();
   await expect(mandate.getByText("Modifier le mandat", { exact: true })).toHaveCount(0);
@@ -883,6 +889,8 @@ test("a PDF text ceiling is editable before import and remains marked for review
   await importForm.getByRole("button", { name: "Importer le mandat" }).click();
 
   const imported = mandates.locator("details.mandate-print").filter({ hasText: "Mandat avec plafond fictif" });
+  await expect(mandates.getByRole("heading", { level: 3, name: "Mandats signés et mandats importés" })).toBeVisible();
+  await expect(mandates.getByRole("heading", { level: 3, name: "Mandats à valider ou à signer" })).toHaveCount(0);
   await expect(imported).toContainText("Importé");
   await expect(imported).toContainText("275,00");
   await expect(imported).toContainText("proposition OCR à vérifier");

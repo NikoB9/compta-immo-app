@@ -77,7 +77,7 @@ export async function PATCH(request: Request, { params }: Context) {
       const archiving = body.action === "archive";
       const updated = await client.query(
         `UPDATE app.project_mandate SET archived_at = CASE WHEN $3 THEN now() ELSE NULL END,
-           archived_by = CASE WHEN $3 THEN $4 ELSE NULL END
+         archived_by = CASE WHEN $3 THEN $4::uuid ELSE NULL END
          WHERE id = $1 AND project_id = $2 AND (($3 AND archived_at IS NULL) OR (NOT $3 AND archived_at IS NOT NULL))
          RETURNING id`, [mandateId, projectId, archiving, actorId],
       );

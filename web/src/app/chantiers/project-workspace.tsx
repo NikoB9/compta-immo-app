@@ -680,6 +680,16 @@ export default function ProjectWorkspace() {
     return "Brouillon";
   }
 
+  const activeMandates = mandates.filter((mandate) => !mandate.archivedAt);
+  const mandateSections = [
+    { title: "Mandats signés et mandats importés", items: activeMandates.filter((mandate) => mandate.status === "signed" || mandate.imported || mandate.status === "imported") },
+    { title: "Mandats à valider ou à signer", items: activeMandates.filter((mandate) => !mandate.imported && mandate.status !== "imported" && mandate.status !== "signed") },
+    ...(includeArchivedMandates ? [{ title: "Corbeille", items: mandates.filter((mandate) => Boolean(mandate.archivedAt)) }] : []),
+  ];
+  const mandateRows = mandateSections.flatMap((section) => section.items.length
+    ? [{ kind: "heading" as const, title: section.title }, ...section.items.map((mandate) => ({ kind: "mandate" as const, mandate }))]
+    : []);
+
   async function saveMovementEvidence(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedProject || !selectedProject.can_edit) return;
@@ -860,7 +870,7 @@ export default function ProjectWorkspace() {
 
         <section className="ledger-panel" aria-labelledby="project-mandates-title">
           <h2 id="project-mandates-title">Mandats de débours</h2>
-          {selectedProject.can_edit && <label className="checkbox-label"><input type="checkbox" checked={includeArchivedMandates} onChange={(event) => setIncludeArchivedMandates(event.currentTarget.checked)} /> Afficher la corbeille des mandats</label>}
+          {selectedProject.can_edit && <button type="button" className="mandate-trash-toggle" aria-pressed={includeArchivedMandates} onClick={() => setIncludeArchivedMandates((visible) => !visible)}>{includeArchivedMandates ? "Masquer la corbeille" : "Afficher la corbeille"}</button>}
           {mandateFeedback && mandateFeedback.key !== "create" && mandateFeedback.key !== "import" && !mandates.some((item) => item.id === mandateFeedback.key) && <p role={mandateFeedback.kind === "error" ? "alert" : "status"} className={mandateFeedback.kind === "error" ? "ledger-error" : "mandate-feedback"}>{mandateFeedback.text}</p>}
           {selectedProject.can_edit && <details>
             <summary>Créer un brouillon de mandat</summary>
@@ -907,7 +917,7 @@ export default function ProjectWorkspace() {
             </form>
             {mandateFeedback?.key === "import" && <p role={mandateFeedback.kind === "error" ? "alert" : "status"} className={mandateFeedback.kind === "error" ? "ledger-error" : "mandate-feedback"}>{mandateFeedback.text}</p>}
           </details>}
-          {mandates.length ? mandates.map((mandate) => mandate.mandateData ? <details className="mandate-print" key={mandate.id}>
+          {mandateRows.length ? mandateRows.map((row) => row.kind === "heading" ? <h3 className="mandate-group-heading" key={`group-${row.title}`}>{row.title}</h3> : (() => { const mandate = row.mandate; return mandate.mandateData ? <details className="mandate-print" key={mandate.id}>
             <summary>{mandate.title} · {mandateStatusLabel(mandate)} · {mandate.signatures.length}/2 signatures</summary>
             <article>
               <h3>Mandat spécial de débours</h3>
@@ -979,7 +989,7 @@ export default function ProjectWorkspace() {
             <a className="ledger-link" href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf`}>Télécharger le PDF importé</a>
             {selectedProject.can_edit && <button type="button" className="secondary-button" disabled={mandateBusyKeys.has(mandate.id)} onClick={() => void updateMandate(mandate, mandate.archivedAt ? "restore" : "archive")}>{mandateBusyKeys.has(mandate.id) ? "Mise à jour…" : mandate.archivedAt ? "Restaurer depuis la corbeille" : "Mettre à la corbeille"}</button>}
             {mandateFeedback?.key === mandate.id && <p role={mandateFeedback.kind === "error" ? "alert" : "status"} className={mandateFeedback.kind === "error" ? "ledger-error" : "mandate-feedback"}>{mandateFeedback.text}</p>}
-          </details>) : <p>Aucun mandat enregistré pour ce chantier.</p>}
+          </details>; })()) : <p>Aucun mandat enregistré pour ce chantier.</p>}
           <p role="note">La signature enregistrée est liée au compte authentifié, à l’horodatage et à l’empreinte du contenu. Une image de signature est uniquement un élément visuel. Cette fonction ne fournit pas de signature électronique qualifiée. L’impression PDF passe par la fonction d’impression du navigateur.</p>
         </section>
 

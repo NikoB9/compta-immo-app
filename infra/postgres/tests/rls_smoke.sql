@@ -50,6 +50,15 @@ INSERT INTO app.project_mandate (id, workspace_id, project_id, title, mandate_da
 VALUES ('80000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'Draft mandate',
   '{"version":2,"parties":{"mandant":{"email":"owner@example.test"},"mandataire":{"email":"guest@example.test"}}}'::jsonb,
   repeat('b', 64), '10000000-0000-4000-8000-000000000001');
+
+-- Match the API's parameterized archive/restore update. Without the UUID cast,
+-- PostgreSQL resolves the CASE expression for archived_by as text.
+PREPARE update_mandate_archive AS
+  UPDATE app.project_mandate SET archived_at = CASE WHEN $3 THEN now() ELSE NULL END,
+    archived_by = CASE WHEN $3 THEN $4::uuid ELSE NULL END
+  WHERE id = $1 AND project_id = $2
+    AND (($3 AND archived_at IS NULL) OR (NOT $3 AND archived_at IS NOT NULL))
+  RETURNING id;
 -- The insert trigger must serialize direct signature writes with mandate edits
 -- and validate the locked row even when the caller bypasses row-level security.
 DO $$ BEGIN
@@ -188,10 +197,8 @@ RESET ROLE;
 
 SET ROLE app_runtime;
 SET app.actor_user_id = '10000000-0000-4000-8000-000000000001';
-UPDATE app.project_mandate SET archived_at = now(), archived_by = '10000000-0000-4000-8000-000000000001'
-WHERE id = '80000000-0000-4000-8000-000000000002';
-UPDATE app.project_mandate SET archived_at = now(), archived_by = '10000000-0000-4000-8000-000000000001'
-WHERE id = '80000000-0000-4000-8000-000000000001';
+EXECUTE update_mandate_archive('80000000-0000-4000-8000-000000000002', '50000000-0000-4000-8000-000000000001', true, '10000000-0000-4000-8000-000000000001');
+EXECUTE update_mandate_archive('80000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', true, '10000000-0000-4000-8000-000000000001');
 DO $$ BEGIN
   BEGIN
     UPDATE app.project_mandate SET title = 'Changed after signing' WHERE id = '80000000-0000-4000-8000-000000000002';
@@ -221,10 +228,8 @@ DO $$ BEGIN
   END;
 END $$;
 SET app.actor_user_id = '10000000-0000-4000-8000-000000000001';
-UPDATE app.project_mandate SET archived_at = NULL, archived_by = NULL
-WHERE id = '80000000-0000-4000-8000-000000000001';
-UPDATE app.project_mandate SET archived_at = NULL, archived_by = NULL
-WHERE id = '80000000-0000-4000-8000-000000000002';
+EXECUTE update_mandate_archive('80000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', false, '10000000-0000-4000-8000-000000000001');
+EXECUTE update_mandate_archive('80000000-0000-4000-8000-000000000002', '50000000-0000-4000-8000-000000000001', false, '10000000-0000-4000-8000-000000000001');
 INSERT INTO app.project_mandate_signature
   (workspace_id, project_id, mandate_id, party_role, signer_user_id, signer_email, signer_name, consent_text, content_sha256)
 VALUES ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001',
@@ -238,6 +243,8 @@ DO $$ BEGIN
     RAISE EXCEPTION 'both mandate parties should be able to sign';
   END IF;
 END $$;
+EXECUTE update_mandate_archive('80000000-0000-4000-8000-000000000002', '50000000-0000-4000-8000-000000000001', true, '10000000-0000-4000-8000-000000000001');
+EXECUTE update_mandate_archive('80000000-0000-4000-8000-000000000002', '50000000-0000-4000-8000-000000000001', false, '10000000-0000-4000-8000-000000000001');
 RESET ROLE;
 
 SET ROLE app_runtime;
