@@ -807,6 +807,7 @@ test("an owner can create a visible draft, prepare it for signing, archive it, a
   await mandates.getByLabel("Afficher la corbeille des mandats").check();
   const archivedMandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat de débours" });
   await expect(archivedMandate).toContainText("Archivé");
+  await archivedMandate.locator(":scope > summary").click();
   await archivedMandate.getByRole("button", { name: "Restaurer depuis la corbeille" }).click();
   await expect(archivedMandate).toContainText("À signer · 0/2 signatures");
 });
@@ -840,7 +841,6 @@ test("an owner can create an individual draft with empty optional business field
 
   const updatedMandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat corrigé" });
   await expect(updatedMandate).toContainText("Brouillon · 0/2 signatures");
-  await updatedMandate.locator(":scope > summary").click();
   await expect(updatedMandate).toContainText("Travaux corrigés");
   await expect(updatedMandate.getByRole("status")).toContainText("Brouillon modifié et enregistré");
 });
