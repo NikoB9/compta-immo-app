@@ -43,7 +43,7 @@ export async function PATCH(request: Request, { params }: Context) {
         [workspaceId, invoiceId],
       );
       await appendAuditEvent(client, workspaceId, actorId, "project_invoice_review_confirmed", invoiceId, {
-        reviewedFields: ["supplierName", "invoiceNumber", "invoiceDate", "totalCents"],
+        reviewedFields: "supplierName,invoiceNumber,invoiceDate,totalCents",
         totalCents: row.invoice_total_cents,
       }, "supplier_invoice");
       return { extractionStatus: "confirmed" as const, alreadyConfirmed: false };
