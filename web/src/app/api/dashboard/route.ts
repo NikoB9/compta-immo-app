@@ -55,7 +55,8 @@ export async function GET(request: Request) {
         ),
         client.query<{ count: string }>(
           `SELECT count(*)::text AS count FROM app.project_mandate m
-           WHERE m.workspace_id = $1 AND EXISTS (
+           WHERE m.workspace_id = $1 AND m.archived_at IS NULL AND m.lifecycle_status = 'ready_to_sign'
+             AND m.source_document_id IS NULL AND EXISTS (
              SELECT 1 FROM unnest(ARRAY['mandant', 'mandataire']) AS roles(role)
              WHERE NOT EXISTS (
                SELECT 1 FROM app.project_mandate_signature s

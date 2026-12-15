@@ -21,6 +21,18 @@ export type InvoiceOcrResult = {
   totalCents: number | null;
 };
 
+export function extractMandateAmountProposal(result: InvoiceOcrResult) {
+  const candidates = result.pages.flatMap((page) => page.text.split(/\r?\n/).flatMap((rawLine) => {
+    const line = rawLine.trim();
+    if (!/\bplafond\b.{0,48}\b(?:maximal|maximum|autorise|autoris[eé]|achat|d[eé]pense)/i.test(line)) return [];
+    const amounts = [...line.matchAll(/\d[\d .\u00a0\u202f]*[,.]\d{2}\s*(?:€|EUR)?/giu)];
+    if (amounts.length !== 1) return [];
+    const amount = parsePrintedEuroAmount(amounts[0][0].replace(/\s*(?:€|EUR)$/iu, ""));
+    return amount && amount > 0 ? [{ amountCents: amount, page: page.page, evidence: line.slice(0, 1000), source: page.source }] : [];
+  }));
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
 export function invoiceOcrNeedsSecondPass(result: InvoiceOcrResult) {
   const confidenceValues = result.pages
     .filter((page) => page.source === "local_ocr" && page.confidence !== null)

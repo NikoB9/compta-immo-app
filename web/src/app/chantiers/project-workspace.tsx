@@ -6,7 +6,7 @@ import type { FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
-import { extractInvoiceLocally, extractInvoiceWithLiteLLM, invoiceOcrNeedsSecondPass, type InvoiceOcrResult } from "./invoice-ocr";
+import { extractInvoiceLocally, extractInvoiceWithLiteLLM, extractMandateAmountProposal, invoiceOcrNeedsSecondPass, type InvoiceOcrResult } from "./invoice-ocr";
 
 type Session = {
   workspaces: Array<{ workspace_id: string; workspace_name: string; role: "owner" | "administrator" }>;
@@ -31,12 +31,12 @@ type Movement = {
 };
 type ProjectInvitation = { id: string; email: string; expiresAt: string; acceptedAt: string | null; createdAt: string; userId: string | null };
 type Mandate = {
-  id: string; title: string; imported?: boolean; sourceDocumentId?: string | null; originalFilename?: string | null; createdAt?: string; mandateData: {
+  id: string; title: string; status?: "imported" | "draft" | "to_sign" | "signed"; imported?: boolean; archivedAt?: string | null; sourceDocumentId?: string | null; originalFilename?: string | null; createdAt?: string; amountLimitCents?: number | null; amountLimitReviewStatus?: "needs_review" | "confirmed" | null; amountLimitEvidence?: string | null; mandateData: {
     parties: Record<"mandant" | "mandataire", {
       name: string; email: string; address: string; partyStatus?: "individual" | "professional";
       companyName?: string | null; siret?: string | null;
     }>;
-    project: { purpose: string; address: string }; amountLimitCents: number; authorizedMaterials: string[];
+    project: { purpose: string; address: string }; amountLimitCents: number | null; authorizedMaterials: string[];
     terms: string; effectiveOn: string; expiresOn: string;
   } | null; contentSha256: string | null; yourPartyRole: "mandant" | "mandataire" | null;
   signatures: Array<{ partyRole: "mandant" | "mandataire"; signerEmail: string; signerName: string; signedAt: string; signatureImageDocumentId: string | null }>;
@@ -131,6 +131,10 @@ export default function ProjectWorkspace() {
   const [createdInvitationUrl, setCreatedInvitationUrl] = useState("");
   const [createdInvitationEmail, setCreatedInvitationEmail] = useState("");
   const [mandates, setMandates] = useState<Mandate[]>([]);
+  const [includeArchivedMandates, setIncludeArchivedMandates] = useState(false);
+  const [mandateOcrProposal, setMandateOcrProposal] = useState<{ amountCents: number; page: number; evidence: string } | null>(null);
+  const [mandateOcrBusy, setMandateOcrBusy] = useState(false);
+  const [mandateOcrMessage, setMandateOcrMessage] = useState("");
   const projectMovementAttempt = useRef<{ fingerprint: string; key: string; evidenceDocumentId: string | null } | null>(null);
   const projectInvoiceAttempt = useRef<{ fingerprint: string; key: string; documentId: string | null } | null>(null);
   const workspaceBuildings = session?.buildings.filter((building) => building.workspace_id === workspaceId && building.active) ?? [];
@@ -208,13 +212,13 @@ export default function ProjectWorkspace() {
   useEffect(() => {
     if (!projectId) return;
     let active = true;
-    jsonRequest(`/api/projects/${encodeURIComponent(projectId)}/mandates`).then((result: Mandate[]) => {
+    jsonRequest(`/api/projects/${encodeURIComponent(projectId)}/mandates${includeArchivedMandates && selectedProject?.can_edit ? "?includeArchived=1" : ""}`).then((result: Mandate[]) => {
       if (active) setMandates(result);
     }).catch((cause) => {
       if (active) setError(cause instanceof Error ? cause.message : "Mandats indisponibles.");
     });
     return () => { active = false; };
-  }, [projectId]);
+  }, [projectId, includeArchivedMandates, selectedProject?.can_edit]);
 
   async function createProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -562,9 +566,9 @@ export default function ProjectWorkspace() {
     setSaving(true); setError(""); setMessage("");
     try {
       await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates`, "POST", { title: String(data.get("title")), mandateData });
-      setMandates(await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates`));
+      setMandates(await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates${includeArchivedMandates ? "?includeArchived=1" : ""}`));
       form.reset();
-      setMessage("Brouillon de mandat créé. Les deux parties peuvent le consulter et signer avec leur compte autorisé.");
+      setMessage("Brouillon créé et visible pour les parties désignées. Préparez-le à la signature après vérification.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Création du mandat impossible."); }
     finally { setSaving(false); }
   }
@@ -573,14 +577,57 @@ export default function ProjectWorkspace() {
     event.preventDefault();
     if (!selectedProject) return;
     const form = new FormData(event.currentTarget);
+    {
+      try {
+        const editedAmount = optionalEuroInput(String(form.get("amountLimit") ?? ""));
+        if (editedAmount !== null) {
+          form.set("amountLimitCents", String(editedAmount));
+          form.set("amountLimitSource", mandateOcrProposal ? "local_ocr" : "manual");
+          if (mandateOcrProposal) form.set("amountLimitEvidence", `${mandateOcrProposal.source === "native_pdf_text" ? "native_pdf_text" : "local_ocr_tesseract"} · page ${mandateOcrProposal.page} · ${mandateOcrProposal.evidence}`);
+        }
+      } catch { setError("Corrigez le montant proposé ou laissez-le vide."); return; }
+    }
     try {
       setSaving(true); setError("");
       await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/import`, "POST", form);
-      setMandates(await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates`));
+      setMandates(await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates${includeArchivedMandates ? "?includeArchived=1" : ""}`));
       event.currentTarget.reset();
-      setMessage("PDF du mandat importé et rattaché à ce chantier.");
+      setMandateOcrProposal(null); setMandateOcrMessage("");
+      setMessage(mandateOcrProposal ? "PDF importé. Le plafond OCR reste à vérifier par un humain." : "PDF du mandat importé et rattaché à ce chantier.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Import du mandat impossible."); }
     finally { setSaving(false); }
+  }
+
+  async function reviewMandatePdf(file: File | undefined) {
+    setMandateOcrProposal(null); setMandateOcrMessage("");
+    if (!file) return;
+    setMandateOcrBusy(true);
+    try {
+      const result = await extractInvoiceLocally(file, setMandateOcrMessage);
+      const proposal = extractMandateAmountProposal(result);
+      setMandateOcrProposal(proposal);
+      setMandateOcrMessage(proposal ? `Proposition OCR locale, page ${proposal.page}. Vérifiez le montant avant import.` : "Aucun plafond unique et explicite n’a été trouvé. Le montant reste vide.");
+    } catch (cause) { setMandateOcrMessage(cause instanceof Error ? cause.message : "OCR local indisponible."); }
+    finally { setMandateOcrBusy(false); }
+  }
+
+  async function updateMandate(mandate: Mandate, action: "archive" | "restore" | "ready_to_sign" | "review_amount", amountLimitCents?: number) {
+    if (!selectedProject) return;
+    setSaving(true); setError(""); setMessage("");
+    try {
+      await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}`, "PATCH", { action, amountLimitCents });
+      setMandates(await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates${includeArchivedMandates ? "?includeArchived=1" : ""}`));
+      setMessage(action === "archive" ? "Mandat archivé. Le PDF et les signatures sont conservés." : action === "restore" ? "Mandat restauré." : action === "ready_to_sign" ? "Mandat prêt à signer par les parties désignées." : "Plafond vérifié et confirmé.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Modification du mandat impossible."); }
+    finally { setSaving(false); }
+  }
+
+  function mandateStatusLabel(mandate: Mandate) {
+    if (mandate.archivedAt) return "Archivé";
+    if (mandate.status === "imported" || mandate.imported) return "Importé";
+    if (mandate.status === "signed") return "Signé · 2/2";
+    if (mandate.status === "to_sign") return `À signer · ${mandate.signatures.length}/2`;
+    return "Brouillon";
   }
 
   async function saveMovementEvidence(event: FormEvent<HTMLFormElement>) {
@@ -636,7 +683,7 @@ export default function ProjectWorkspace() {
         })()
         : { partyRole: mandate.yourPartyRole, signerName: String(data.get("signerName")), consent: true };
       await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/sign`, "POST", payload);
-      setMandates(await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates`));
+      setMandates(await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates${includeArchivedMandates ? "?includeArchived=1" : ""}`));
       setMessage("Signature enregistrée avec le compte authentifié et l’empreinte du mandat.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Signature impossible."); }
     finally { setSaving(false); }
@@ -690,9 +737,9 @@ export default function ProjectWorkspace() {
                 <thead><tr><th>Élément</th><th>Date / validité</th><th>Montant</th><th>Payé / rapproché</th><th>Reste / lien</th><th>Pièce</th></tr></thead>
                 <tbody>
                   {mandates.map((mandate) => <tr key={`mandate-${mandate.id}`}>
-                    <td>{mandate.imported ? "Mandat importé" : "Mandat"} · {mandate.title}</td>
+                    <td>{mandate.imported ? "Mandat importé" : "Mandat"} · {mandate.title} · {mandateStatusLabel(mandate)}</td>
                     <td>{mandate.mandateData ? `${mandate.mandateData.effectiveOn} – ${mandate.mandateData.expiresOn}` : mandate.createdAt ? new Date(mandate.createdAt).toLocaleDateString("fr-FR") : "—"}</td>
-                    <td>{mandate.mandateData ? `Plafond ${formatEuroCents(mandate.mandateData.amountLimitCents)}` : "Montant non renseigné"}</td>
+                    <td>{mandate.mandateData?.amountLimitCents ? `Plafond ${formatEuroCents(mandate.mandateData.amountLimitCents)}` : mandate.amountLimitCents ? `Plafond ${formatEuroCents(mandate.amountLimitCents)}` : "Montant non renseigné"}</td>
                     <td>{mandate.imported ? "PDF reçu" : `${mandate.signatures.length}/2 signatures`}</td>
                     <td>{mandate.imported ? "À consulter" : "Plafond contractuel, pas une dépense"}</td>
                     <td><a href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf?inline=1`} target="_blank" rel="noreferrer">Ouvrir le mandat</a></td>
@@ -762,6 +809,7 @@ export default function ProjectWorkspace() {
 
         <section className="ledger-panel" aria-labelledby="project-mandates-title">
           <h2 id="project-mandates-title">Mandats de débours</h2>
+          {selectedProject.can_edit && <label className="checkbox-label"><input type="checkbox" checked={includeArchivedMandates} onChange={(event) => setIncludeArchivedMandates(event.currentTarget.checked)} /> Afficher les mandats archivés</label>}
           {selectedProject.can_edit && <details>
             <summary>Créer un brouillon de mandat</summary>
             {!profileLoaded ? <p role="status">Chargement des informations de profil…</p> : <form key={`${selectedProject.id}-${profile?.displayName ?? ""}`} className="ledger-bar" onSubmit={createMandate}>
@@ -794,13 +842,19 @@ export default function ProjectWorkspace() {
             <summary>Importer un mandat PDF déjà reçu</summary>
             <form className="ledger-bar" onSubmit={importMandate}>
               <label>Titre / repère<input name="title" required maxLength={200} placeholder="Ex. Mandat signé du 12/06/2026" /></label>
-              <label>Fichier PDF<input name="file" type="file" accept="application/pdf,.pdf" required /></label>
+              <label>Fichier PDF<input name="file" type="file" accept="application/pdf,.pdf" required onChange={(event) => void reviewMandatePdf(event.currentTarget.files?.[0])} /></label>
+              {mandateOcrBusy && <p role="status">{mandateOcrMessage || "Lecture OCR locale du PDF…"}</p>}
+              {!mandateOcrBusy && mandateOcrMessage && <p role="note">{mandateOcrMessage}</p>}
+              {mandateOcrProposal ? <>
+                <label>Plafond TTC proposé par l’OCR local (€), modifiable<input name="amountLimit" inputMode="decimal" defaultValue={centsInput(mandateOcrProposal.amountCents)} /></label>
+                <p role="note">Proposition non confirmée. Source : {mandateOcrProposal.source === "native_pdf_text" ? "texte PDF" : "OCR local Tesseract"}, page {mandateOcrProposal.page}. Vérifiez la ligne source avant import. Aucun envoi à LiteLLM.</p>
+              </> : !mandateOcrBusy && <label>Plafond TTC facultatif (€)<input name="amountLimit" inputMode="decimal" /></label>}
               <p role="note">Le document est conservé comme pièce privée importée. L’application ne vérifie pas ses signatures et ne permet pas de le signer depuis ce parcours.</p>
               <button disabled={saving}>{saving ? "Import…" : "Importer le mandat"}</button>
             </form>
           </details>}
           {mandates.length ? mandates.map((mandate) => mandate.mandateData ? <details className="mandate-print" key={mandate.id}>
-            <summary>{mandate.title} · {mandate.signatures.length}/2 signatures</summary>
+            <summary>{mandate.title} · {mandateStatusLabel(mandate)} · {mandate.signatures.length}/2 signatures</summary>
             <article>
               <h3>Mandat spécial de débours</h3>
               <p><strong>Mandant :</strong> {mandate.mandateData.parties.mandant.name} — {mandate.mandateData.parties.mandant.email} — {mandate.mandateData.parties.mandant.address}</p>
@@ -823,17 +877,26 @@ export default function ProjectWorkspace() {
             </article>
             <a className="ledger-link" href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf?inline=1`} target="_blank" rel="noreferrer">Ouvrir / imprimer le PDF versionné</a>
             <a className="ledger-link" href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf`}>Télécharger le PDF versionné</a>
-            {mandate.yourPartyRole && !mandate.signatures.some((signature) => signature.partyRole === mandate.yourPartyRole) && <form className="ledger-bar" onSubmit={(event) => void signMandate(event, mandate)}>
+            {mandate.status === "draft" && selectedProject.can_edit && <button type="button" disabled={saving} onClick={() => void updateMandate(mandate, "ready_to_sign")}>Préparer à la signature</button>}
+            {mandate.yourPartyRole && mandate.status === "to_sign" && !mandate.archivedAt && !mandate.signatures.some((signature) => signature.partyRole === mandate.yourPartyRole) && <form className="ledger-bar" onSubmit={(event) => void signMandate(event, mandate)}>
               <label>Nom affiché pour la signature<input name="signerName" defaultValue={mandate.mandateData.parties[mandate.yourPartyRole].name} required maxLength={200} /></label>
               <label>Image facultative de signature (visuelle)<input name="signatureImage" type="file" accept="image/jpeg,image/png,image/webp" /></label>
               <label className="checkbox-label"><input type="checkbox" name="consent" required /> J’ai lu le mandat, j’en accepte les conditions et je souhaite le signer électroniquement.</label>
               <button disabled={saving}>{saving ? "Signature…" : "Signer ce mandat"}</button>
             </form>}
+            {selectedProject.can_edit && <button type="button" disabled={saving} onClick={() => void updateMandate(mandate, mandate.archivedAt ? "restore" : "archive")}>{mandate.archivedAt ? "Restaurer le mandat" : "Archiver le mandat"}</button>}
           </details> : <details className="mandate-print" key={mandate.id}>
-            <summary>{mandate.title} · PDF importé{mandate.createdAt ? ` · ${new Date(mandate.createdAt).toLocaleDateString("fr-FR")}` : ""}</summary>
+            <summary>{mandate.title} · {mandateStatusLabel(mandate)}{mandate.createdAt ? ` · ${new Date(mandate.createdAt).toLocaleDateString("fr-FR")}` : ""}</summary>
             <p>Document d’origine : {mandate.originalFilename ?? "PDF du mandat"}. Il est conservé comme document importé, sans validation automatique de son contenu ou de ses signatures.</p>
+            {mandate.amountLimitCents && <p><strong>Plafond TTC :</strong> {formatEuroCents(mandate.amountLimitCents)} · {mandate.amountLimitReviewStatus === "confirmed" ? "vérifié manuellement" : "proposition OCR à vérifier"}</p>}
+            {mandate.amountLimitEvidence && <p><strong>Extrait source OCR :</strong> {mandate.amountLimitEvidence}</p>}
+            {mandate.amountLimitReviewStatus === "needs_review" && selectedProject.can_edit && !mandate.archivedAt && <form className="ledger-bar" onSubmit={(event) => { event.preventDefault(); try { const amount = optionalEuroInput(String(new FormData(event.currentTarget).get("reviewedAmount") ?? "")); if (!amount) throw new Error(); void updateMandate(mandate, "review_amount", amount); } catch { setError("Saisissez un plafond positif avant validation."); } }}>
+              <label>Vérifier / corriger le plafond (€)<input name="reviewedAmount" inputMode="decimal" defaultValue={centsInput(mandate.amountLimitCents ?? null)} required /></label>
+              <button disabled={saving}>Confirmer le montant vérifié</button>
+            </form>}
             <a className="ledger-link" href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf?inline=1`} target="_blank" rel="noreferrer">Ouvrir le PDF importé</a>
             <a className="ledger-link" href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf`}>Télécharger le PDF importé</a>
+            {selectedProject.can_edit && <button type="button" disabled={saving} onClick={() => void updateMandate(mandate, mandate.archivedAt ? "restore" : "archive")}>{mandate.archivedAt ? "Restaurer le mandat" : "Archiver le mandat"}</button>}
           </details>) : <p>Aucun mandat enregistré pour ce chantier.</p>}
           <p role="note">La signature enregistrée est liée au compte authentifié, à l’horodatage et à l’empreinte du contenu. Une image de signature est uniquement un élément visuel. Cette fonction ne fournit pas de signature électronique qualifiée. L’impression PDF passe par la fonction d’impression du navigateur.</p>
         </section>

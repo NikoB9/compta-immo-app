@@ -443,6 +443,7 @@ async function openMobileProject(page: Page) {
   const mandate = {
     id: "mandate-test",
     title: "Mandat fictif pour la rénovation",
+    status: "to_sign",
     mandateData: {
       parties: {
         mandant: { name: profile.displayName, email: profile.email, address: profile.addressLine1 },
@@ -618,7 +619,7 @@ test("mobile project mandate draft and PDF actions stay accessible", async ({ pa
   await expect(mandates.getByRole("textbox", { name: "Adresse du chantier" })).toHaveValue(/1 rue de test/);
   await expect(mandates.getByRole("button", { name: "Enregistrer le brouillon" })).toBeVisible();
 
-  await mandates.getByText("Mandat fictif pour la rénovation · 0/2 signatures", { exact: true }).press("Enter");
+  await mandates.getByText("Mandat fictif pour la rénovation · À signer · 0/2 signatures", { exact: true }).press("Enter");
   await expect(mandates.getByRole("heading", { name: "Mandat spécial de débours" })).toBeVisible();
   await expect(mandates.getByRole("checkbox", { name: /J’ai lu le mandat/ })).not.toBeChecked();
   await expect(mandates.getByRole("link", { name: "Ouvrir / imprimer le PDF versionné" })).toHaveAttribute(

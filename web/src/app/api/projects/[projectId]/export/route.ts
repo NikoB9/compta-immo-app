@@ -48,9 +48,12 @@ export async function GET(request: Request, { params }: RouteContext) {
            WHERE m.project_id = $1
            ORDER BY m.occurred_on, m.created_at, m.id`, [projectId],
         ),
-        client.query<MandatePdfData & { id: string; sourceDocumentId: string | null }>(
+        client.query<MandatePdfData & { id: string; sourceDocumentId: string | null; lifecycleStatus: string; amountLimitCents: string | null; amountLimitSource: string | null; amountLimitReviewStatus: string | null; amountLimitEvidence: string | null }>(
           `SELECT m.id, m.title, m.mandate_data AS "mandateData", m.content_sha256 AS "contentSha256",
                   m.source_document_id AS "sourceDocumentId",
+                  m.lifecycle_status AS "lifecycleStatus", m.amount_limit_cents::text AS "amountLimitCents",
+                  m.amount_limit_source AS "amountLimitSource", m.amount_limit_review_status AS "amountLimitReviewStatus",
+                  m.amount_limit_evidence AS "amountLimitEvidence",
                   m.created_at::text AS "createdAt",
                   COALESCE((SELECT json_agg(json_build_object(
                     'partyRole', s.party_role, 'signerEmail', s.signer_email, 'signerName', s.signer_name,
@@ -58,15 +61,16 @@ export async function GET(request: Request, { params }: RouteContext) {
                     'signatureImageDocumentId', s.signature_image_document_id, 'signedAt', s.signed_at
                   ) ORDER BY s.signed_at)
                   FROM app.project_mandate_signature s WHERE s.mandate_id = m.id), '[]'::json) AS signatures
-           FROM app.project_mandate m WHERE m.project_id = $1 ORDER BY m.created_at, m.id`, [projectId],
+           FROM app.project_mandate m WHERE m.project_id = $1 AND m.archived_at IS NULL ORDER BY m.created_at, m.id`, [projectId],
         ),
         client.query<DocumentRow>(
           `SELECT sd.id, sd.object_key, sd.original_filename, sd.media_type, sd.byte_size::text, sd.sha256
            FROM app.stored_document sd
            WHERE EXISTS (SELECT 1 FROM app.project_document pd WHERE pd.project_id = $1 AND pd.document_id = sd.id)
               OR EXISTS (SELECT 1 FROM app.project_movement pm WHERE pm.project_id = $1 AND pm.evidence_document_id = sd.id)
-              OR EXISTS (SELECT 1 FROM app.project_mandate_signature ps WHERE ps.project_id = $1 AND ps.signature_image_document_id = sd.id)
-              OR EXISTS (SELECT 1 FROM app.project_mandate pm WHERE pm.project_id = $1 AND pm.source_document_id = sd.id)
+              OR EXISTS (SELECT 1 FROM app.project_mandate_signature ps JOIN app.project_mandate active_m ON active_m.id = ps.mandate_id
+                         WHERE ps.project_id = $1 AND ps.signature_image_document_id = sd.id AND active_m.archived_at IS NULL)
+              OR EXISTS (SELECT 1 FROM app.project_mandate pm WHERE pm.project_id = $1 AND pm.archived_at IS NULL AND pm.source_document_id = sd.id)
            ORDER BY sd.created_at, sd.id`, [projectId],
         ),
       ]);
@@ -119,7 +123,11 @@ export async function GET(request: Request, { params }: RouteContext) {
         project: projectData,
         invoices: invoices.rows,
         movements: movements.rows,
-        mandates: mandates.rows.map((mandate) => ({ ...mandate, imported: Boolean(mandate.sourceDocumentId), templateVersion: mandate.mandateData ? mandateTemplateVersion(mandate.mandateData) : null, pdfPath: mandatePdfPaths.get(mandate.id) })),
+        mandates: mandates.rows.map((mandate) => {
+          const signatures = mandate.signatures as Array<{ partyRole: string }>;
+          const status = mandate.sourceDocumentId ? "imported" : signatures.length === 2 ? "signed" : mandate.lifecycleStatus === "ready_to_sign" ? "to_sign" : "draft";
+          return { ...mandate, status, imported: Boolean(mandate.sourceDocumentId), templateVersion: mandate.mandateData ? mandateTemplateVersion(mandate.mandateData) : null, pdfPath: mandatePdfPaths.get(mandate.id) };
+        }),
         evidenceFiles,
       };
       const csv = createLedgerCsv(invoices.rows, movements.rows, evidenceFiles);

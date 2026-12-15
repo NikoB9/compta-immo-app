@@ -13,9 +13,16 @@ export async function GET(request: Request, { params }: RouteContext) {
     const { projectId } = await params;
     if (!isUuid(projectId)) throw new LedgerRequestError("Chantier introuvable.", 404);
     const mandates = await withAuthenticatedActor(request, async (client, identity) => {
+      const includeArchived = new URL(request.url).searchParams.get("includeArchived") === "1";
+      const project = await client.query<{ workspace_id: string }>("SELECT workspace_id FROM app.construction_project WHERE id = $1", [projectId]);
+      if (!project.rows[0]) throw new LedgerRequestError("Chantier introuvable.", 404);
+      if (includeArchived) await requireOwnedWorkspace(client, project.rows[0].workspace_id);
       const result = await client.query(
         `SELECT m.id, m.title, m.mandate_data AS "mandateData", m.content_sha256 AS "contentSha256",
                 m.source_document_id AS "sourceDocumentId", d.original_filename AS "originalFilename",
+                m.amount_limit_cents AS "amountLimitCents", m.amount_limit_source AS "amountLimitSource",
+                m.amount_limit_review_status AS "amountLimitReviewStatus", m.amount_limit_evidence AS "amountLimitEvidence",
+                m.archived_at AS "archivedAt", m.lifecycle_status AS "lifecycleStatus",
                 m.created_at AS "createdAt", m.updated_at AS "updatedAt",
                 COALESCE((SELECT json_agg(json_build_object(
                   'partyRole', s.party_role, 'signerEmail', s.signer_email, 'signerName', s.signer_name,
@@ -23,13 +30,15 @@ export async function GET(request: Request, { params }: RouteContext) {
                   'signatureImageDocumentId', s.signature_image_document_id, 'signedAt', s.signed_at
                 ) ORDER BY s.signed_at) FROM app.project_mandate_signature s WHERE s.mandate_id = m.id), '[]'::json) AS signatures
          FROM app.project_mandate m LEFT JOIN app.stored_document d ON d.id = m.source_document_id
-         WHERE m.project_id = $1 ORDER BY m.created_at DESC, m.id`,
-        [projectId],
+         WHERE m.project_id = $1 AND ($2::boolean OR m.archived_at IS NULL) ORDER BY m.created_at DESC, m.id`,
+        [projectId, includeArchived],
       );
       return result.rows.map((mandate) => {
         const parties = (mandate.mandateData as { parties?: Record<string, { email?: string }> } | null)?.parties;
         const yourPartyRole = (["mandant", "mandataire"] as const).find((role) => parties?.[role]?.email?.toLowerCase() === identity.email.toLowerCase()) ?? null;
-        return { ...mandate, yourPartyRole };
+        const signatures = mandate.signatures as Array<{ partyRole: string }>;
+        const status = mandate.sourceDocumentId ? "imported" : signatures.length === 2 ? "signed" : mandate.lifecycleStatus === "ready_to_sign" ? "to_sign" : "draft";
+        return { ...mandate, imported: Boolean(mandate.sourceDocumentId), status, yourPartyRole };
       });
     });
     return json(mandates);

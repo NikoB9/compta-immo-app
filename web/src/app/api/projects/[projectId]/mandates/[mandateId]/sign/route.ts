@@ -35,10 +35,13 @@ export async function POST(request: Request, { params }: RouteContext) {
         mandate_data: { parties?: Record<string, { email?: string; name?: string }>; effectiveOn?: string; expiresOn?: string };
       }>(
         `SELECT id, workspace_id, project_id, title, content_sha256, mandate_data
-         FROM app.project_mandate WHERE id = $1 AND project_id = $2`, [mandateId, projectId],
+         FROM app.project_mandate WHERE id = $1 AND project_id = $2 AND archived_at IS NULL
+         FOR UPDATE`, [mandateId, projectId],
       );
       const mandate = query.rows[0];
       if (!mandate) throw new LedgerRequestError("Mandat introuvable.", 404);
+      const state = await client.query<{ lifecycle_status: string }>("SELECT lifecycle_status FROM app.project_mandate WHERE id = $1", [mandateId]);
+      if (state.rows[0]?.lifecycle_status !== "ready_to_sign") throw new LedgerRequestError("Ce brouillon n’est pas encore prêt à signer.", 409);
       const today = new Date().toISOString().slice(0, 10);
       if (!mandate.mandate_data.effectiveOn || !mandate.mandate_data.expiresOn
         || today < mandate.mandate_data.effectiveOn || today > mandate.mandate_data.expiresOn) {
@@ -80,14 +83,6 @@ export async function POST(request: Request, { params }: RouteContext) {
                    signature_image_document_id AS "signatureImageDocumentId", signed_at AS "signedAt"`,
         [mandate.workspace_id, projectId, mandateId, partyRole, actorId, identity.email.toLowerCase(), signerName, CONSENT, mandate.content_sha256, attachedImageId],
       );
-      if (signatureImage && attachedImageId) {
-        await appendAuditEvent(client, mandate.workspace_id, actorId, "document_uploaded", mandateId, {
-          bytes: signatureImage.bytes.byteLength,
-          mediaType: signatureImage.mediaType,
-          purpose: "mandate_signature_image",
-          partyRole,
-        }, "project_mandate");
-      }
       await appendAuditEvent(client, mandate.workspace_id, actorId, "project_mandate_signed", mandateId, {
         partyRole, signerEmail: identity.email.toLowerCase(), contentSha256: mandate.content_sha256,
         signatureImageDocumentId: attachedImageId,

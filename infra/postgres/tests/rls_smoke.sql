@@ -28,7 +28,8 @@ INSERT INTO app.stored_document (id, workspace_id, object_key, original_filename
   ('40000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', 'test/project-proof.pdf', 'proof.pdf', 'application/pdf', 10, repeat('a', 64), '10000000-0000-4000-8000-000000000001'),
   ('40000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000002', 'test/other.pdf', 'other.pdf', 'application/pdf', 10, repeat('b', 64), '10000000-0000-4000-8000-000000000003'),
   ('40000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000001', 'test/project-invoice.pdf', 'invoice.pdf', 'application/pdf', 10, repeat('c', 64), '10000000-0000-4000-8000-000000000001'),
-  ('40000000-0000-4000-8000-000000000004', '20000000-0000-4000-8000-000000000001', 'test/unpaid-invoice.pdf', 'unpaid-invoice.pdf', 'application/pdf', 10, repeat('d', 64), '10000000-0000-4000-8000-000000000001');
+  ('40000000-0000-4000-8000-000000000004', '20000000-0000-4000-8000-000000000001', 'test/unpaid-invoice.pdf', 'unpaid-invoice.pdf', 'application/pdf', 10, repeat('d', 64), '10000000-0000-4000-8000-000000000001'),
+  ('40000000-0000-4000-8000-000000000006', '20000000-0000-4000-8000-000000000001', 'test/mandate.pdf', 'mandate.pdf', 'application/pdf', 10, repeat('e', 64), '10000000-0000-4000-8000-000000000001');
 INSERT INTO app.supplier_invoice (id, workspace_id, supplier_name, invoice_total_cents, invoice_document_id)
 VALUES ('70000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', 'Supplier', 5000, '40000000-0000-4000-8000-000000000003'),
        ('70000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001', 'Unpaid supplier', 2500, '40000000-0000-4000-8000-000000000004');
@@ -36,11 +37,15 @@ INSERT INTO app.construction_project (id, workspace_id, building_id, name) VALUE
   ('50000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', 'Assigned project');
 INSERT INTO app.project_membership (project_id, user_id) VALUES
   ('50000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002');
+INSERT INTO app.project_document (workspace_id, project_id, document_id, shared_by)
+VALUES ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000006', '10000000-0000-4000-8000-000000000001');
 -- Mandates must be either a generated record with a digest or an imported PDF reference.
 INSERT INTO app.project_mandate (id, workspace_id, project_id, title, mandate_data, content_sha256, created_by, source_document_id)
-VALUES ('80000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'Imported mandate', NULL, NULL, '10000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000001');
+VALUES ('80000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'Imported mandate', NULL, NULL, '10000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000006');
 INSERT INTO app.project_mandate (id, workspace_id, project_id, title, mandate_data, content_sha256, created_by)
-VALUES ('80000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'Generated mandate', '{}'::jsonb, repeat('a', 64), '10000000-0000-4000-8000-000000000001');
+VALUES ('80000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001', 'Generated mandate',
+  '{"version":2,"parties":{"mandant":{"email":"owner@example.test"},"mandataire":{"email":"guest@example.test"}}}'::jsonb,
+  repeat('a', 64), '10000000-0000-4000-8000-000000000001', 'ready_to_sign');
 DO $$ BEGIN
   BEGIN
     INSERT INTO app.project_mandate (workspace_id, project_id, title, mandate_data, content_sha256, created_by)
@@ -114,18 +119,67 @@ BEGIN
   IF (SELECT count(*) FROM app.project_movement) <> 1 THEN
     RAISE EXCEPTION 'guest should see assigned project movements';
   END IF;
-  IF (SELECT count(*) FROM app.stored_document) <> 2 THEN
+  IF (SELECT count(*) FROM app.stored_document) <> 3 THEN
     RAISE EXCEPTION 'guest should see only project evidence and linked invoice';
   END IF;
   IF (SELECT count(*) FROM app.financial_entry) <> 0 THEN
     RAISE EXCEPTION 'project guest must not see fiscal ledger';
   END IF;
+  INSERT INTO app.project_mandate_signature
+    (workspace_id, project_id, mandate_id, party_role, signer_user_id, signer_email, signer_name, consent_text, content_sha256)
+  VALUES ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001',
+    '80000000-0000-4000-8000-000000000002', 'mandataire', '10000000-0000-4000-8000-000000000002',
+    'guest@example.test', 'Guest', 'I confirm I read and accept this mandate.', repeat('a', 64));
+  INSERT INTO app.audit_event (workspace_id, actor_user_id, action, entity_type, entity_id)
+  VALUES ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002',
+    'project_mandate_signed', 'project_mandate', '80000000-0000-4000-8000-000000000002');
   BEGIN
     INSERT INTO app.project_movement (workspace_id, project_id, movement_type, occurred_on, amount_cents, created_by)
     VALUES ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'advance', DATE '2026-01-02', 100, '10000000-0000-4000-8000-000000000002');
     RAISE EXCEPTION 'project guest unexpectedly inserted movement';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
+END $$;
+RESET ROLE;
+
+SET ROLE app_runtime;
+SET app.actor_user_id = '10000000-0000-4000-8000-000000000001';
+UPDATE app.project_mandate SET archived_at = now(), archived_by = '10000000-0000-4000-8000-000000000001'
+WHERE id = '80000000-0000-4000-8000-000000000002';
+DO $$ BEGIN
+  BEGIN
+    UPDATE app.project_mandate SET title = 'Changed after signing' WHERE id = '80000000-0000-4000-8000-000000000002';
+    RAISE EXCEPTION 'signed mandate content unexpectedly changed';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+END $$;
+SET app.actor_user_id = '10000000-0000-4000-8000-000000000002';
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM app.project_mandate WHERE id = '80000000-0000-4000-8000-000000000002') THEN
+    RAISE EXCEPTION 'guest can read archived mandate';
+  END IF;
+  IF EXISTS (SELECT 1 FROM app.project_mandate_signature WHERE mandate_id = '80000000-0000-4000-8000-000000000002') THEN
+    RAISE EXCEPTION 'guest can read signatures for archived mandate';
+  END IF;
+  IF EXISTS (SELECT 1 FROM app.stored_document WHERE id = '40000000-0000-4000-8000-000000000006') THEN
+    RAISE EXCEPTION 'guest can read archived mandate PDF';
+  END IF;
+END $$;
+SET app.actor_user_id = '10000000-0000-4000-8000-000000000001';
+UPDATE app.project_mandate SET archived_at = NULL, archived_by = NULL
+WHERE id = '80000000-0000-4000-8000-000000000002';
+INSERT INTO app.project_mandate_signature
+  (workspace_id, project_id, mandate_id, party_role, signer_user_id, signer_email, signer_name, consent_text, content_sha256)
+VALUES ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001',
+  '80000000-0000-4000-8000-000000000002', 'mandant', '10000000-0000-4000-8000-000000000001',
+  'owner@example.test', 'Owner', 'I confirm I read and accept this mandate.', repeat('a', 64));
+INSERT INTO app.audit_event (workspace_id, actor_user_id, action, entity_type, entity_id)
+VALUES ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001',
+  'project_mandate_signed', 'project_mandate', '80000000-0000-4000-8000-000000000002');
+DO $$ BEGIN
+  IF (SELECT count(*) FROM app.project_mandate_signature WHERE mandate_id = '80000000-0000-4000-8000-000000000002') <> 2 THEN
+    RAISE EXCEPTION 'both mandate parties should be able to sign';
+  END IF;
 END $$;
 RESET ROLE;
 

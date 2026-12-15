@@ -24,6 +24,15 @@ export async function POST(request: Request, { params }: Context) {
     if (file.size > MAX_DOCUMENT_BYTES) throw new PrivateDocumentError("Le PDF dépasse la limite de 25 Mio.", 413);
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (detectDocumentMediaType(bytes) !== "application/pdf") throw new PrivateDocumentError("Le document du mandat doit être un PDF.", 415);
+    const rawAmount = form.get("amountLimitCents");
+    const rawAmountSource = form.get("amountLimitSource");
+    const rawEvidence = form.get("amountLimitEvidence");
+    const amountLimitCents = typeof rawAmount === "string" && rawAmount.trim() ? Number(rawAmount) : null;
+    if (amountLimitCents !== null && (!Number.isSafeInteger(amountLimitCents) || amountLimitCents <= 0)) {
+      throw new LedgerRequestError("Le plafond proposé doit être un montant positif en centimes.", 422);
+    }
+    if (amountLimitCents !== null && rawAmountSource !== "local_ocr" && rawAmountSource !== "manual") throw new LedgerRequestError("La provenance du plafond est invalide.", 422);
+    const amountLimitEvidence = typeof rawEvidence === "string" ? rawEvidence.trim().slice(0, 1000) : "";
     const filename = sanitizeDocumentFilename(file.name);
     const documentId = randomUUID();
     const result = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
@@ -40,8 +49,14 @@ export async function POST(request: Request, { params }: Context) {
       await client.query(`INSERT INTO app.project_document (workspace_id, project_id, document_id, shared_by)
         VALUES ($1,$2,$3,$4)`, [workspaceId, projectId, documentId, actorId]);
       const inserted = await client.query<{ id: string; title: string; createdAt: string }>(`INSERT INTO app.project_mandate
-        (workspace_id, project_id, title, mandate_data, content_sha256, created_by, source_document_id)
-        VALUES ($1,$2,$3,NULL,NULL,$4,$5) RETURNING id,title,created_at AS "createdAt"`, [workspaceId, projectId, title.trim(), actorId, documentId]);
+        (workspace_id, project_id, title, mandate_data, content_sha256, created_by, source_document_id,
+         amount_limit_cents, amount_limit_source, amount_limit_review_status, amount_limit_evidence,
+         amount_limit_reviewed_at, amount_limit_reviewed_by)
+        VALUES ($1,$2,$3,NULL,NULL,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id,title,created_at AS "createdAt"`,
+        [workspaceId, projectId, title.trim(), actorId, documentId, amountLimitCents, amountLimitCents === null ? null : rawAmountSource,
+          amountLimitCents === null ? null : rawAmountSource === "manual" ? "confirmed" : "needs_review",
+          amountLimitCents === null ? null : amountLimitEvidence || null, amountLimitCents !== null && rawAmountSource === "manual" ? new Date() : null,
+          amountLimitCents !== null && rawAmountSource === "manual" ? actorId : null]);
       await appendAuditEvent(client, workspaceId, actorId, "project_mandate_pdf_imported", inserted.rows[0].id,
         { documentId, sha256, byteSize: bytes.byteLength }, "project_mandate");
       return { ...inserted.rows[0], documentId, originalFilename: filename, sha256, imported: true };

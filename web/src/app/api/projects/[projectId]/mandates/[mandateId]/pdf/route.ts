@@ -3,7 +3,7 @@ import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { mandateDataSha256, mandateTemplateVersion, renderMandatePdf, type MandatePdfData } from "@/server/mandate-pdf";
 import { PrivateDocumentError, readPrivateDocument } from "@/server/documents/private-store";
-import { isUuid, LedgerRequestError } from "@/server/ledger/repository";
+import { isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
 type RouteContext = { params: Promise<{ projectId: string; mandateId: string }> };
@@ -16,7 +16,7 @@ export async function GET(request: Request, { params }: RouteContext) {
       const result = await client.query<MandatePdfData & { sourceDocumentId: string | null; objectKey: string | null; originalFilename: string | null; sha256: string | null }>(
         `SELECT m.title, m.created_at::text AS "createdAt", m.content_sha256 AS "contentSha256",
                 m.mandate_data AS "mandateData",
-                m.source_document_id AS "sourceDocumentId", d.object_key AS "objectKey",
+                m.source_document_id AS "sourceDocumentId", m.archived_at AS "archivedAt", m.workspace_id AS "workspaceId", d.object_key AS "objectKey",
                 d.original_filename AS "originalFilename", d.sha256,
                 COALESCE((SELECT json_agg(json_build_object(
                   'partyRole', s.party_role, 'signerEmail', s.signer_email, 'signerName', s.signer_name,
@@ -32,6 +32,7 @@ export async function GET(request: Request, { params }: RouteContext) {
       );
       const row = result.rows[0];
       if (!row) throw new LedgerRequestError("Mandat introuvable dans ce chantier.", 404);
+      if (row.archivedAt) await requireOwnedWorkspace(client, row.workspaceId);
       if (row.sourceDocumentId) return row;
       const dataDigest = mandateDataSha256(row.mandateData);
       if (dataDigest !== row.contentSha256.trim()) throw new LedgerRequestError("Le contenu du mandat ne correspond plus à son empreinte enregistrée.", 409);
