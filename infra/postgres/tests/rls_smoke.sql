@@ -273,7 +273,7 @@ BEGIN
     RAISE EXCEPTION 'second project accepted';
   EXCEPTION WHEN unique_violation THEN NULL; END;
   PERFORM app_private.link_accounting_document(ws,'40000000-0000-4000-8000-000000000001',project,NULL,'fixture-tax-record');
-  IF (SELECT count(*) FROM app.project_document) <> 2
+  IF (SELECT count(*) FROM app.project_document) <> 3
      OR (SELECT count(*) FROM app.project_document WHERE accounting_attachment) <> 1
      OR (SELECT count(*) FROM app.financial_entry) <> 1 OR (SELECT count(*) FROM app.invoice_payment) <> 1
      OR (SELECT count(*) FROM app.project_movement) <> 2

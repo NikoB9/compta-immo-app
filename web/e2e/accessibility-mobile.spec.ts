@@ -484,7 +484,7 @@ async function openMobileProject(page: Page, options: { withInitialMandate?: boo
       expiresOn: "2026-12-31",
     },
     contentSha256: "abcdef0123456789".repeat(4),
-    yourPartyRole: "mandant",
+    yourPartyRole: "mandant" as const,
     signatures: [],
   };
   type MandateMock = {
@@ -525,7 +525,7 @@ async function openMobileProject(page: Page, options: { withInitialMandate?: boo
         status: "draft",
         imported: false,
         archivedAt: null,
-        yourPartyRole: "mandant",
+        yourPartyRole: "mandant" as const,
         signatures: [],
       };
       mandateRecords.unshift(created);
