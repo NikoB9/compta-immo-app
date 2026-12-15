@@ -59,7 +59,7 @@ export async function GET(request: Request) {
            WHERE pd.workspace_id = i.workspace_id AND pd.document_id = i.invoice_document_id
            ORDER BY pd.created_at LIMIT 1
          ) p ON true
-         WHERE i.workspace_id = $1 AND i.building_id IS NOT NULL
+         WHERE i.workspace_id = $1 AND i.deleted_at IS NULL AND i.building_id IS NOT NULL
            AND ((i.invoice_date IS NOT NULL AND extract(year FROM i.invoice_date) = $2)
              OR (i.invoice_date IS NULL AND extract(year FROM i.created_at) = $2)
              OR EXISTS (SELECT 1 FROM app.invoice_payment py WHERE py.workspace_id = i.workspace_id AND py.invoice_id = i.id AND extract(year FROM py.paid_on) = $2)

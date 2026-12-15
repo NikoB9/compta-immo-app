@@ -15,17 +15,19 @@ export async function GET(request: Request, { params }: RouteContext) {
     const mandates = await withAuthenticatedActor(request, async (client, identity) => {
       const result = await client.query(
         `SELECT m.id, m.title, m.mandate_data AS "mandateData", m.content_sha256 AS "contentSha256",
+                m.source_document_id AS "sourceDocumentId", d.original_filename AS "originalFilename",
                 m.created_at AS "createdAt", m.updated_at AS "updatedAt",
                 COALESCE((SELECT json_agg(json_build_object(
                   'partyRole', s.party_role, 'signerEmail', s.signer_email, 'signerName', s.signer_name,
                   'consentText', s.consent_text, 'contentSha256', s.content_sha256,
                   'signatureImageDocumentId', s.signature_image_document_id, 'signedAt', s.signed_at
                 ) ORDER BY s.signed_at) FROM app.project_mandate_signature s WHERE s.mandate_id = m.id), '[]'::json) AS signatures
-         FROM app.project_mandate m WHERE m.project_id = $1 ORDER BY m.created_at DESC, m.id`,
+         FROM app.project_mandate m LEFT JOIN app.stored_document d ON d.id = m.source_document_id
+         WHERE m.project_id = $1 ORDER BY m.created_at DESC, m.id`,
         [projectId],
       );
       return result.rows.map((mandate) => {
-        const parties = (mandate.mandateData as { parties?: Record<string, { email?: string }> }).parties;
+        const parties = (mandate.mandateData as { parties?: Record<string, { email?: string }> } | null)?.parties;
         const yourPartyRole = (["mandant", "mandataire"] as const).find((role) => parties?.[role]?.email?.toLowerCase() === identity.email.toLowerCase()) ?? null;
         return { ...mandate, yourPartyRole };
       });

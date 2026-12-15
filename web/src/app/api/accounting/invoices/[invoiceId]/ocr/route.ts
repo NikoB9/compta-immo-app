@@ -11,7 +11,7 @@ const ENGINE = "pdfjs+tesseract.js";
 const ENGINE_VERSION = "pdfjs-dist 6.5.438; tesseract.js 7.0.0";
 
 type RouteContext = { params: Promise<{ invoiceId: string }> };
-type RecognizedLine = { description: string; lineTotalCents: number; sourcePage: number; confidence: number | null; source: "native_pdf_text" | "local_ocr" };
+type RecognizedLine = { description: string; lineTotalCents: number; sourcePage: number; confidence: number | null; source: "native_pdf_text" | "local_ocr" | "litellm" };
 
 export async function POST(request: Request, { params }: RouteContext) {
   try {
@@ -26,6 +26,9 @@ export async function POST(request: Request, { params }: RouteContext) {
     const lines = body.lines.map(parseLine);
     const extractedFields = parseFields(body.extractedFields);
     const reviewedFields = parseFields(body.reviewedFields);
+    const engine = body.engine === "litellm" ? "litellm" : ENGINE;
+    const engineVersion = typeof body.engineVersion === "string" && body.engineVersion.trim().length <= 120
+      ? body.engineVersion.trim() : ENGINE_VERSION;
     if (typeof body.pageCount !== "number" || !Number.isInteger(body.pageCount) || body.pageCount < 1 || body.pageCount > MAX_PAGES) {
       throw new LedgerRequestError("Nombre de pages OCR invalide.", 422);
     }
@@ -38,7 +41,7 @@ export async function POST(request: Request, { params }: RouteContext) {
         `SELECT i.invoice_document_id AS document_id, sd.sha256 AS document_sha256
          FROM app.supplier_invoice i
          JOIN app.stored_document sd ON sd.workspace_id = i.workspace_id AND sd.id = i.invoice_document_id
-         WHERE i.workspace_id = $1 AND i.id = $2
+         WHERE i.workspace_id = $1 AND i.id = $2 AND i.deleted_at IS NULL
          FOR UPDATE OF i`, [workspaceId, invoiceId],
       );
       if (!invoice.rows[0]) throw new LedgerRequestError("Facture introuvable dans cet espace.", 404);
@@ -56,7 +59,7 @@ export async function POST(request: Request, { params }: RouteContext) {
           status, recognized_text, extracted_fields, reviewed_fields, started_at, finished_at, created_by
         ) VALUES ($1, $2, $3, $4, $5, 'needs_review', $6, $7::jsonb, $8::jsonb, now(), now(), $9)
         RETURNING id`,
-        [workspaceId, invoiceId, ENGINE, ENGINE_VERSION, invoice.rows[0].document_sha256, body.recognizedText,
+        [workspaceId, invoiceId, engine, engineVersion, invoice.rows[0].document_sha256, body.recognizedText,
           JSON.stringify(extractedFields), JSON.stringify(reviewedFields), actorId],
       );
       for (let index = 0; index < lines.length; index += 1) {
@@ -72,7 +75,7 @@ export async function POST(request: Request, { params }: RouteContext) {
         );
       }
       await appendAuditEvent(client, workspaceId, actorId, "invoice_ocr_completed", invoiceId, {
-        pageCount, lineCount: lines.length, source: "accounting",
+        pageCount, lineCount: lines.length, source: "accounting", engine,
       }, "supplier_invoice");
       return { extractionRunId: run.rows[0].id, lineCount: lines.length, reviewStatus: "needs_review" };
     });
@@ -98,7 +101,7 @@ function parseLine(value: unknown): RecognizedLine {
   if (line.confidence !== null && (typeof line.confidence !== "number" || !Number.isFinite(line.confidence) || line.confidence < 0 || line.confidence > 1)) {
     throw new LedgerRequestError("Confiance OCR invalide.", 422);
   }
-  if (line.source !== "native_pdf_text" && line.source !== "local_ocr") throw new LedgerRequestError("Provenance OCR invalide.", 422);
+  if (line.source !== "native_pdf_text" && line.source !== "local_ocr" && line.source !== "litellm") throw new LedgerRequestError("Provenance OCR invalide.", 422);
   return { description: line.description.trim(), lineTotalCents: line.lineTotalCents as number, sourcePage: line.sourcePage as number, confidence: line.confidence, source: line.source };
 }
 

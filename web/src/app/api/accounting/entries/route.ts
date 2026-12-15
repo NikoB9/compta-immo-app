@@ -62,7 +62,7 @@ export async function GET(request: Request) {
                 EXISTS (SELECT 1 FROM app.project_movement pm WHERE pm.workspace_id = e.workspace_id AND pm.financial_entry_id = e.id) AS linked_project_refund,
                 COALESCE((
                   SELECT json_agg(json_build_object('id', d.id, 'originalFilename', d.original_filename,
-                    'invoiceId', (SELECT i.id FROM app.supplier_invoice i WHERE i.workspace_id = d.workspace_id AND i.invoice_document_id = d.id LIMIT 1),
+                    'invoiceId', (SELECT i.id FROM app.supplier_invoice i WHERE i.workspace_id = d.workspace_id AND i.invoice_document_id = d.id AND i.deleted_at IS NULL LIMIT 1),
                     'projectId', (SELECT pd.project_id FROM app.project_document pd WHERE pd.workspace_id = d.workspace_id AND pd.document_id = d.id ORDER BY pd.created_at, pd.project_id LIMIT 1)
                   ) ORDER BY d.created_at)
                   FROM app.entry_document ed

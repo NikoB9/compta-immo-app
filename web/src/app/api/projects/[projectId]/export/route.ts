@@ -36,7 +36,7 @@ export async function GET(request: Request, { params }: RouteContext) {
                   i.extraction_status AS "reviewStatus", i.invoice_document_id AS "documentId"
            FROM app.supplier_invoice i
            JOIN app.project_document d ON d.workspace_id = i.workspace_id AND d.document_id = i.invoice_document_id
-           WHERE d.project_id = $1 ORDER BY i.invoice_date NULLS LAST, i.created_at, i.id`, [projectId],
+           WHERE d.project_id = $1 AND i.deleted_at IS NULL ORDER BY i.invoice_date NULLS LAST, i.created_at, i.id`, [projectId],
         ),
         client.query(
           `SELECT m.id, m.movement_type AS "type", m.occurred_on::text AS "occurredOn",
@@ -48,8 +48,9 @@ export async function GET(request: Request, { params }: RouteContext) {
            WHERE m.project_id = $1
            ORDER BY m.occurred_on, m.created_at, m.id`, [projectId],
         ),
-        client.query<MandatePdfData & { id: string }>(
+        client.query<MandatePdfData & { id: string; sourceDocumentId: string | null }>(
           `SELECT m.id, m.title, m.mandate_data AS "mandateData", m.content_sha256 AS "contentSha256",
+                  m.source_document_id AS "sourceDocumentId",
                   m.created_at::text AS "createdAt",
                   COALESCE((SELECT json_agg(json_build_object(
                     'partyRole', s.party_role, 'signerEmail', s.signer_email, 'signerName', s.signer_name,
@@ -65,6 +66,7 @@ export async function GET(request: Request, { params }: RouteContext) {
            WHERE EXISTS (SELECT 1 FROM app.project_document pd WHERE pd.project_id = $1 AND pd.document_id = sd.id)
               OR EXISTS (SELECT 1 FROM app.project_movement pm WHERE pm.project_id = $1 AND pm.evidence_document_id = sd.id)
               OR EXISTS (SELECT 1 FROM app.project_mandate_signature ps WHERE ps.project_id = $1 AND ps.signature_image_document_id = sd.id)
+              OR EXISTS (SELECT 1 FROM app.project_mandate pm WHERE pm.project_id = $1 AND pm.source_document_id = sd.id)
            ORDER BY sd.created_at, sd.id`, [projectId],
         ),
       ]);
@@ -95,6 +97,12 @@ export async function GET(request: Request, { params }: RouteContext) {
 
       const mandatePdfPaths = new Map<string, string>();
       for (const mandate of mandates.rows) {
+        if (mandate.sourceDocumentId) {
+          const imported = evidenceFiles.find((file) => file.id === mandate.sourceDocumentId);
+          if (!imported) throw new LedgerRequestError("Le PDF source d’un mandat importé est introuvable.", 409);
+          mandatePdfPaths.set(mandate.id, imported.path);
+          continue;
+        }
         if (mandateDataSha256(mandate.mandateData) !== mandate.contentSha256.trim()) {
           throw new LedgerRequestError("Le contenu d’un mandat ne correspond plus à son empreinte enregistrée.", 409);
         }
@@ -111,7 +119,7 @@ export async function GET(request: Request, { params }: RouteContext) {
         project: projectData,
         invoices: invoices.rows,
         movements: movements.rows,
-        mandates: mandates.rows.map((mandate) => ({ ...mandate, templateVersion: mandateTemplateVersion(mandate.mandateData), pdfPath: mandatePdfPaths.get(mandate.id) })),
+        mandates: mandates.rows.map((mandate) => ({ ...mandate, imported: Boolean(mandate.sourceDocumentId), templateVersion: mandate.mandateData ? mandateTemplateVersion(mandate.mandateData) : null, pdfPath: mandatePdfPaths.get(mandate.id) })),
         evidenceFiles,
       };
       const csv = createLedgerCsv(invoices.rows, movements.rows, evidenceFiles);

@@ -15,7 +15,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     const saved = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
       const workspaceId = await requireOwnedWorkspace(client, line.workspaceId);
       const invoice = await client.query(
-        "SELECT id FROM app.supplier_invoice WHERE workspace_id = $1 AND id = $2 FOR UPDATE",
+        "SELECT id FROM app.supplier_invoice WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
         [workspaceId, invoiceId],
       );
       if (!invoice.rows[0]) throw new LedgerRequestError("Facture introuvable dans cet espace.", 404);

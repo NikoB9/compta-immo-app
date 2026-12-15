@@ -5,15 +5,16 @@ import { useRefreshOnReturn } from "../use-refresh-on-return";
 import type { ChangeEvent, FormEvent } from "react";
 import { parseAnnualLedgerCsv, serializeAnnualLedgerCsv } from "../../../../packages/domain/src/annual-csv.js";
 import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
-import { extractInvoiceLocally, type InvoiceOcrResult } from "../chantiers/invoice-ocr";
+import { extractInvoiceLocally, extractInvoiceWithLiteLLM, invoiceOcrNeedsSecondPass, type InvoiceOcrResult } from "../chantiers/invoice-ocr";
 
 type Preview = ReturnType<typeof parseAnnualLedgerCsv>;
 type Attachment = { id: string; originalFilename: string; invoiceId?: string | null; projectId?: string | null };
 type Entry = Preview["rows"][number] & { documents?: Attachment[]; categoryLabel?: string | null; linkedInvoicePayment?: boolean; linkedProjectMovement?: boolean; archivedAt?: string | null };
 type Category = { code: string; label: string; entryType: "income" | "expense" };
 type TaxProfile = { id: string; rentalType: "unfurnished" | "furnished" | "other"; taxRegime: string; status: "draft" | "needs_review" | "confirmed"; effectiveYear: number; confirmedAt: string | null };
-type AccountingInvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: number | null; source: "native_pdf_text" | "local_ocr" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
+type AccountingInvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: number | null; source: "native_pdf_text" | "local_ocr" | "litellm" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
 type AccountingInvoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number; paidCents: number; buildingId: string; unitId: string | null; unitRef: string | null; documentId: string; filename: string; reviewStatus: string; projectId: string | null; projectName: string | null; ocrText: string | null; ocrLines: AccountingInvoiceLine[] };
+type DeletedAccountingInvoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number; documentId: string; filename: string; deletedAt: string; buildingLabel: string };
 type Session = {
   email: string;
   workspaces: Array<{ workspace_id: string; workspace_name: string; role: "owner" | "administrator" }>;
@@ -54,6 +55,13 @@ async function fetchAccountingInvoices(workspaceId: string, year: string, signal
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || "Impossible de charger les factures.");
   return body as AccountingInvoice[];
+}
+
+async function fetchDeletedAccountingInvoices(workspaceId: string, signal?: AbortSignal): Promise<DeletedAccountingInvoice[]> {
+  const response = await fetch(`/api/accounting/invoices/deleted?workspaceId=${encodeURIComponent(workspaceId)}`, { cache: "no-store", signal });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || "Impossible de charger les factures supprimées.");
+  return body as DeletedAccountingInvoice[];
 }
 
 async function postJson(url: string, method: string, body: unknown) {
@@ -161,8 +169,10 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
   const [archivedEntries, setArchivedEntries] = useState<Entry[]>([]);
   const [showArchived, setShowArchived] = useState(false);
   const [invoices, setInvoices] = useState<AccountingInvoice[]>([]);
+  const [deletedInvoicesState, setDeletedInvoicesState] = useState<{ workspaceId: string; invoices: DeletedAccountingInvoice[] } | null>(null);
   const [invoiceFields, setInvoiceFields] = useState({ supplierName: "", invoiceNumber: "", invoiceDate: "", total: "" });
   const [invoiceOcr, setInvoiceOcr] = useState<InvoiceOcrResult | null>(null);
+  const [selectedAccountingInvoiceFile, setSelectedAccountingInvoiceFile] = useState<File | null>(null);
   const [invoiceOcrProgress, setInvoiceOcrProgress] = useState("");
   const [invoiceOcrBusy, setInvoiceOcrBusy] = useState(false);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -196,6 +206,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
   const workspaceBuildings = session?.buildings.filter((building) => building.workspace_id === workspaceId && building.active) ?? [];
   const selectedBuilding = workspaceBuildings.find((building) => building.building_id === buildingId);
   const selectedUnitId = selectedBuilding?.units.find((unit) => unit.active && unit.reference === unitRef)?.id ?? "";
+  const deletedInvoices = deletedInvoicesState?.workspaceId === workspaceId ? deletedInvoicesState.invoices : [];
   const taxProfileKey = `${workspaceId}-${buildingId}-${selectedUnitId || "building"}-${year}`;
   const currentTaxProfile = taxProfileLoadedKey === taxProfileKey ? taxProfile : null;
   const loadingTaxProfile = Boolean(sessionReady && workspaceId && buildingId && validYear && taxProfileLoadedKey !== taxProfileKey);
@@ -243,6 +254,17 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       .finally(() => { if (!controller.signal.aborted) setLoadingEntries(false); });
     return () => controller.abort();
   }, [sessionReady, workspaceId, year, validYear, revision]);
+
+  useEffect(() => {
+    if (!sessionReady || !workspaceId) return;
+    const controller = new AbortController();
+    fetchDeletedAccountingInvoices(workspaceId, controller.signal)
+      .then((data) => setDeletedInvoicesState({ workspaceId, invoices: data }))
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Impossible de charger les factures supprimées.");
+      });
+    return () => controller.abort();
+  }, [sessionReady, workspaceId, revision]);
 
   useEffect(() => {
     if (!showArchived || !sessionReady || !workspaceId || !validYear) return;
@@ -504,6 +526,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
   }
 
   async function readAccountingInvoice(file: File | null) {
+    setSelectedAccountingInvoiceFile(file);
     setInvoiceOcr(null);
     if (!file) return;
     setInvoiceOcrBusy(true); setInvoiceOcrProgress("Préparation de l’OCR local…"); setError(""); setMessage("");
@@ -522,6 +545,26 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     } finally {
       setInvoiceOcrBusy(false); setInvoiceOcrProgress("");
     }
+  }
+
+  async function retryAccountingInvoiceWithLiteLLM() {
+    if (!selectedAccountingInvoiceFile || !workspaceId) return;
+    setInvoiceOcrBusy(true); setInvoiceOcrProgress("Envoi explicite des pages au service LiteLLM configuré…"); setError(""); setMessage("");
+    try {
+      const result = await extractInvoiceWithLiteLLM(selectedAccountingInvoiceFile, workspaceId);
+      const previous = invoiceOcr;
+      const previousTotal = previous?.totalCents == null ? "" : formatEuroCents(previous.totalCents);
+      const remoteTotal = result.totalCents === null ? "" : formatEuroCents(result.totalCents);
+      setInvoiceOcr(result);
+      setInvoiceFields((current) => ({
+        supplierName: !current.supplierName || current.supplierName === previous?.supplierName ? result.supplierName || current.supplierName : current.supplierName,
+        invoiceNumber: !current.invoiceNumber || current.invoiceNumber === previous?.invoiceNumber ? result.invoiceNumber || current.invoiceNumber : current.invoiceNumber,
+        invoiceDate: !current.invoiceDate || current.invoiceDate === previous?.invoiceDate ? result.invoiceDate || current.invoiceDate : current.invoiceDate,
+        total: !current.total || current.total === previousTotal ? remoteTotal || current.total : current.total,
+      }));
+      setMessage(`Propositions LiteLLM reçues. ${result.lines.length} ligne(s) à vérifier dans le document original.`);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "L’analyse LiteLLM a échoué."); }
+    finally { setInvoiceOcrBusy(false); setInvoiceOcrProgress(""); }
   }
 
   async function createAccountingInvoice(event: FormEvent<HTMLFormElement>) {
@@ -576,6 +619,8 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       if (invoiceOcr) {
         await postJson(`/api/accounting/invoices/${encodeURIComponent(result.id)}/ocr`, "POST", {
           workspaceId,
+          engine: invoiceOcr.engine,
+          engineVersion: invoiceOcr.engineVersion,
           recognizedText: invoiceOcr.recognizedText,
           pageCount: invoiceOcr.pages.length,
           lines: invoiceOcr.lines.slice(0, 200),
@@ -689,6 +734,34 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       try { sessionStorage.removeItem(storageKey); } catch { /* Ignore unavailable browser storage. */ }
       setMessage("Paiement enregistré. Une dépense à vérifier a été ajoutée au registre à sa date réelle.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Le paiement n’a pas été enregistré."); }
+    finally { setInvoiceBusy(false); }
+  }
+
+  async function deleteAccountingInvoice(invoice: AccountingInvoice) {
+    if (!workspaceId || !window.confirm(`Supprimer la facture de ${invoice.supplierName} (${formatEuroCents(invoice.totalCents)}) ? Cette suppression sera bloquée si un paiement ou une écriture y est lié.`)) return;
+    setInvoiceBusy(true); setError(""); setMessage("");
+    try {
+      const response = await fetch(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}`, { method: "DELETE", cache: "no-store" });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Suppression impossible.");
+      setInvoices(await fetchAccountingInvoices(workspaceId, year));
+      setDeletedInvoicesState({ workspaceId, invoices: await fetchDeletedAccountingInvoices(workspaceId) });
+      setMessage("Facture supprimée. Le document original reste conservé dans les documents privés.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Suppression impossible."); }
+    finally { setInvoiceBusy(false); }
+  }
+
+  async function restoreAccountingInvoice(invoiceId: string) {
+    if (!workspaceId) return;
+    setInvoiceBusy(true); setError("");
+    try {
+      const response = await fetch(`/api/accounting/invoices/${encodeURIComponent(invoiceId)}`, { method: "POST", cache: "no-store" });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Restauration impossible.");
+      setInvoices(await fetchAccountingInvoices(workspaceId, year));
+      setDeletedInvoicesState({ workspaceId, invoices: await fetchDeletedAccountingInvoices(workspaceId) });
+      setMessage("Facture restaurée.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Restauration impossible."); }
     finally { setInvoiceBusy(false); }
   }
 
@@ -867,15 +940,25 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
           <button disabled={invoiceBusy || invoiceOcrBusy || saving || !workspaceId}>{invoiceBusy ? "Enregistrement…" : invoiceOcrBusy ? "Lecture OCR en cours…" : "Ajouter la facture"}</button>
         </form> : <p>Sélectionnez une adresse pour ajouter une facture.</p>}
         {invoiceOcrProgress && <p role="status">{invoiceOcrProgress}</p>}
+        {invoiceOcr && selectedAccountingInvoiceFile && invoiceOcrNeedsSecondPass(invoiceOcr) && <p>La lecture locale semble incomplète. Vous pouvez envoyer les pages converties en images au LiteLLM configuré par l’administrateur. Aucun envoi n’a lieu sans votre action.</p>}
+        {invoiceOcr && selectedAccountingInvoiceFile && invoiceOcrNeedsSecondPass(invoiceOcr) && <button type="button" className="secondary-button" disabled={invoiceBusy || invoiceOcrBusy} onClick={() => void retryAccountingInvoiceWithLiteLLM()}>{invoiceOcrBusy ? "Analyse en cours…" : "Envoyer les pages à LiteLLM pour une seconde lecture"}</button>}
         {invoiceOcr && <details>
           <summary>{invoiceOcr.lines.length} ligne(s) OCR à contrôler avant l’ajout</summary>
           {invoiceOcr.lines.length ? <ul>{invoiceOcr.lines.slice(0, 40).map((line, index) => <li key={`${line.sourcePage}-${index}`}>Page {line.sourcePage} · {line.description} · {formatEuroCents(line.lineTotalCents)}</li>)}</ul> : <p>Aucune ligne de montant détectée; le texte intégral restera indexé pour la recherche.</p>}
         </details>}
+        <details>
+          <summary>Factures supprimées ({deletedInvoices.length})</summary>
+          {deletedInvoices.length ? <ul>{deletedInvoices.map((invoice) => <li key={invoice.id}>
+            {invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""} · {formatEuroCents(invoice.totalCents)} · {invoice.buildingLabel} · supprimée le {new Date(invoice.deletedAt).toLocaleDateString("fr-FR")}
+            {invoice.invoiceDate ? ` · facture du ${invoice.invoiceDate}` : ""} · <a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a>{" "}
+            <button type="button" className="secondary-button" disabled={invoiceBusy} onClick={() => void restoreAccountingInvoice(invoice.id)}>Rétablir</button>
+          </li>)}</ul> : <p>Aucune facture supprimée.</p>}
+        </details>
         {invoiceBusy && <p role="status">Enregistrement en cours…</p>}
         {invoices.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="accounting-invoices-title"><table><thead><tr><th>Facture</th><th>Bien / chantier</th><th>Total</th><th>Payé / reste</th><th>OCR / revue</th><th>Paiement à enregistrer</th></tr></thead><tbody>{invoices.map((invoice) => {
           const remaining = Math.max(0, invoice.totalCents - invoice.paidCents);
           return <tr key={invoice.id}>
-            <td>{invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""}<br />{invoice.invoiceDate || "Date à préciser"} · {reviewStatusLabel(invoice.reviewStatus)}<br /><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a></td>
+            <td>{invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""}<br />{invoice.invoiceDate || "Date à préciser"} · {reviewStatusLabel(invoice.reviewStatus)}<br /><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a><br /><button type="button" className="secondary-button" disabled={invoiceBusy} onClick={() => void deleteAccountingInvoice(invoice)}>Supprimer la facture</button></td>
             <td>{session?.buildings.find((building) => building.building_id === invoice.buildingId)?.building_label ?? "Bien"}{invoice.unitRef ? ` · lot ${invoice.unitRef}` : ""}
               <ProjectLink options={links} source={{ documentId: invoice.documentId, buildingId: invoice.buildingId, invoiceId: invoice.id, projectId: invoice.projectId }} />
             </td>

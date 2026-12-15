@@ -58,11 +58,21 @@ export async function POST(request: Request, { params }: RouteContext) {
         [workspaceId, projectId, body.documentId],
       );
       if (!document.rows[0]) throw new LedgerRequestError("La facture doit être téléversée dans ce chantier.", 422);
-      const duplicate = await client.query(
-        `SELECT 1 FROM app.supplier_invoice WHERE workspace_id = $1 AND invoice_document_id = $2`,
+      // Serialize submissions for this document before checking the uniqueness rule.
+      await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [body.documentId]);
+      const duplicate = await client.query<{ id: string; deleted_at: string | null }>(
+        `SELECT id, deleted_at FROM app.supplier_invoice
+         WHERE workspace_id = $1 AND invoice_document_id = $2 FOR UPDATE`,
         [workspaceId, body.documentId],
       );
-      if (duplicate.rows.length) throw new LedgerRequestError("Ce fichier est déjà enregistré comme facture.", 409);
+      if (duplicate.rows[0]) {
+        const existing = duplicate.rows[0];
+        if (!existing.deleted_at) throw new LedgerRequestError("Ce fichier est déjà enregistré comme facture.", 409);
+        throw new LedgerRequestError(
+          "Ce fichier est lié à une facture supprimée. Rétablissez cette facture explicitement avant de réutiliser le fichier.",
+          409,
+        );
+      }
       const created = await client.query<{ id: string }>(
         `INSERT INTO app.supplier_invoice (
           workspace_id, building_id, supplier_name, invoice_number, invoice_date,

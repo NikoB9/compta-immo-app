@@ -100,7 +100,7 @@ export async function GET(request: Request, { params }: RouteContext) {
                 ), '[]'::json) AS line_items
          FROM app.supplier_invoice i
          JOIN app.project_document d ON d.workspace_id = i.workspace_id AND d.document_id = i.invoice_document_id
-         WHERE d.project_id = $1 AND i.workspace_id = $2
+         WHERE d.project_id = $1 AND i.workspace_id = $2 AND i.deleted_at IS NULL
            AND (
              $3::text = ''
              OR numnode(plainto_tsquery('french', $3)) = 0
@@ -127,11 +127,12 @@ export async function GET(request: Request, { params }: RouteContext) {
          ORDER BY i.invoice_date DESC NULLS LAST, i.created_at DESC, i.id`,
         [projectId, projectRow.workspace_id, searchFilters.query, searchFilters.minCents, searchFilters.maxCents],
       );
-      const allProjectInvoices = await client.query<{ id: string; invoice_total_cents: string }>(
-        `SELECT i.id, i.invoice_total_cents::text
+      const allProjectInvoices = await client.query<{ id: string; supplier_name: string; invoice_number: string | null; invoice_date: string | null; invoice_total_cents: string; invoice_document_id: string }>(
+        `SELECT i.id, i.supplier_name, i.invoice_number, i.invoice_date::text,
+                i.invoice_total_cents::text, i.invoice_document_id
          FROM app.supplier_invoice i
          JOIN app.project_document d ON d.workspace_id = i.workspace_id AND d.document_id = i.invoice_document_id
-         WHERE d.project_id = $1 AND i.workspace_id = $2`,
+         WHERE d.project_id = $1 AND i.workspace_id = $2 AND i.deleted_at IS NULL`,
         [projectId, projectRow.workspace_id],
       );
       const invoiceMap = new Map<string, { id: string; totalCents: number }>(allProjectInvoices.rows.map((invoice) => [
@@ -193,7 +194,15 @@ export async function GET(request: Request, { params }: RouteContext) {
          WHERE pd.workspace_id = $1 AND pd.project_id = $2 AND pd.accounting_attachment
          ORDER BY pd.created_at DESC`, [projectRow.workspace_id, projectId],
       );
-      return { project: projectRow, attachments: attachments.rows, invoices, invoiceCount: allProjectInvoices.rows.length, movements: rows, summary };
+      const allInvoices = allProjectInvoices.rows.map((invoice) => ({
+        id: invoice.id,
+        supplierName: invoice.supplier_name,
+        invoiceNumber: invoice.invoice_number,
+        invoiceDate: invoice.invoice_date,
+        totalCents: safeCents(invoice.invoice_total_cents),
+        documentId: invoice.invoice_document_id,
+      }));
+      return { project: projectRow, attachments: attachments.rows, invoices, allInvoices, invoiceCount: allInvoices.length, movements: rows, summary };
     });
     return json(data);
   } catch (error) {
@@ -249,7 +258,7 @@ export async function POST(request: Request, { params }: RouteContext) {
            FROM app.supplier_invoice i
            JOIN app.project_document d
              ON d.workspace_id = i.workspace_id AND d.document_id = i.invoice_document_id
-           WHERE i.workspace_id = $1 AND i.id = $2 AND d.project_id = $3
+           WHERE i.workspace_id = $1 AND i.id = $2 AND d.project_id = $3 AND i.deleted_at IS NULL
            FOR UPDATE OF i`,
           [workspaceId, movement.invoiceId, projectId],
         );
@@ -299,7 +308,7 @@ export async function POST(request: Request, { params }: RouteContext) {
       if (movement.type === "supplier_payment") {
         const invoice = await client.query<{ building_id: string | null; unit_id: string | null; supplier_name: string; invoice_number: string | null; invoice_document_id: string }>(
           `SELECT building_id, unit_id, supplier_name, invoice_number, invoice_document_id FROM app.supplier_invoice
-           WHERE workspace_id = $1 AND id = $2`, [workspaceId, movement.invoiceId],
+           WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`, [workspaceId, movement.invoiceId],
         );
         const details = invoice.rows[0];
         if (!details?.building_id) throw new LedgerRequestError("Rattachez cette facture à un bien avant d'enregistrer le paiement.", 409);
@@ -352,7 +361,7 @@ export async function POST(request: Request, { params }: RouteContext) {
       if (movement.type === "supplier_refund" && movement.invoiceId) {
         const invoice = await client.query<{ building_id: string | null; unit_id: string | null; supplier_name: string; invoice_number: string | null; invoice_document_id: string }>(
           `SELECT building_id, unit_id, supplier_name, invoice_number, invoice_document_id
-           FROM app.supplier_invoice WHERE workspace_id = $1 AND id = $2`,
+           FROM app.supplier_invoice WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`,
           [workspaceId, movement.invoiceId],
         );
         const details = invoice.rows[0];

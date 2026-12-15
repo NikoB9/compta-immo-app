@@ -4,7 +4,6 @@ import { RequestAuthorizationError } from "@/server/auth/authenticated-actor";
 import { getDatabasePool } from "@/server/db/pool";
 import { RequestBodyError, readUtf8Body } from "@/server/http/request-body";
 import { LedgerRequestError } from "@/server/ledger/repository";
-import { appendAuditEvent } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
 const MAX_BODY_BYTES = 4 * 1024;
@@ -29,9 +28,6 @@ export async function POST(request: Request) {
       const row = accepted.rows[0];
       if (!row) throw new LedgerRequestError("Invitation invalide ou expirée.", 404);
       await client.query("SELECT set_config('app.actor_user_id', $1, true)", [row.user_id]);
-      const project = await client.query<{ workspace_id: string }>("SELECT workspace_id FROM app.construction_project WHERE id = $1", [row.project_id]);
-      if (!project.rows[0]) throw new Error("Accepted project is no longer available.");
-      await appendAuditEvent(client, project.rows[0].workspace_id, row.user_id, "project_invitation_accepted", row.project_id, {}, "construction_project");
       await client.query("COMMIT");
       transactionOpen = false;
       return json({ accepted: true, projectId: row.project_id });

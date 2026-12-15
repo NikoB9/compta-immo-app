@@ -16,6 +16,8 @@ Générez deux mots de passe différents avec `openssl rand -hex 32`. Remplacez 
 
 Renseignez le domaine d’équipe, l’audience de l’application Cloudflare Access, l’origine HTTPS publique exacte et `INITIAL_OWNER_EMAIL` avec l’adresse exacte de la personne autorisée à créer le premier espace. Cette adresse doit correspondre à l’e-mail vérifié par Cloudflare Access. Configurez dans Cloudflare Access une politique qui protège ce nom d’hôte et autorise les personnes prévues avant d’exposer le tunnel.
 
+L’OCR reste local par défaut. Pour proposer en option une seconde lecture par votre passerelle LiteLLM, renseignez `LITELLM_BASE_URL`, `LITELLM_API_KEY` et `LITELLM_VISION_MODEL` dans ce fichier secret. L’URL doit pointer vers une passerelle OpenAI-compatible (l’application ajoute `/v1/chat/completions`, ou seulement `/chat/completions` si l’URL contient déjà `/v1`) ; les connexions HTTP ne sont permises que vers `localhost`, sinon HTTPS est requis. Utilisez un modèle vision compatible avec les images envoyées au format `image_url`. La clé reste dans l’environnement serveur. L’application n’envoie rien automatiquement : l’utilisateur choisit le bouton de seconde lecture, qui convertit les pages en images et les transmet à l’instance configurée. Laissez les trois valeurs vides pour désactiver LiteLLM.
+
 ## Initialiser la base
 
 Les commandes Compose ci-dessous supposent que le fichier secret est `infra/deploy/.env` :

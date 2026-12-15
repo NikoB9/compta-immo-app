@@ -30,7 +30,7 @@ export async function GET(request: Request) {
                     - COALESCE((SELECT sum(pm.amount_cents) FROM app.project_movement pm
                       WHERE pm.workspace_id = i.workspace_id AND pm.invoice_id = i.id
                         AND pm.movement_type = 'supplier_payment' AND pm.invoice_payment_id IS NULL), 0), 0)), 0)::text AS due_cents
-           FROM app.supplier_invoice i WHERE i.workspace_id = $1
+           FROM app.supplier_invoice i WHERE i.workspace_id = $1 AND i.deleted_at IS NULL
              AND i.invoice_total_cents > COALESCE((SELECT sum(py.amount_cents) FROM app.invoice_payment py
                WHERE py.workspace_id = i.workspace_id AND py.invoice_id = i.id), 0)
              + COALESCE((SELECT sum(pm.amount_cents) FROM app.project_movement pm
@@ -46,7 +46,7 @@ export async function GET(request: Request) {
              WHERE r.workspace_id = i.workspace_id AND r.invoice_id = i.id
              ORDER BY r.created_at DESC, r.id DESC LIMIT 1
            ) latest ON true
-           WHERE i.workspace_id = $1
+           WHERE i.workspace_id = $1 AND i.deleted_at IS NULL
              AND (latest.status IN ('queued', 'running', 'needs_review') OR EXISTS (
                SELECT 1 FROM app.invoice_line_item li
                WHERE li.workspace_id = i.workspace_id AND li.invoice_id = i.id AND li.review_status = 'needs_review'
@@ -82,7 +82,7 @@ export async function GET(request: Request) {
           `SELECT p.id AS project_id, i.id, i.invoice_total_cents::text AS total_cents
            FROM app.construction_project p
            JOIN app.project_document d ON d.workspace_id = p.workspace_id AND d.project_id = p.id
-           JOIN app.supplier_invoice i ON i.workspace_id = d.workspace_id AND i.invoice_document_id = d.document_id
+           JOIN app.supplier_invoice i ON i.workspace_id = d.workspace_id AND i.invoice_document_id = d.document_id AND i.deleted_at IS NULL
            WHERE p.workspace_id = $1 AND p.status <> 'archived'`,
           [ownerWorkspaceId],
         ),

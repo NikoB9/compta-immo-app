@@ -1,16 +1,16 @@
 import { createWorker } from "tesseract.js";
 import { parseEuroToCents } from "../../../../packages/domain/src/money.js";
 
-export type InvoiceOcrPage = { page: number; text: string; confidence: number | null; source: "native_pdf_text" | "local_ocr" };
+export type InvoiceOcrPage = { page: number; text: string; confidence: number | null; source: "native_pdf_text" | "local_ocr" | "litellm" };
 export type InvoiceOcrLine = {
   description: string;
   lineTotalCents: number;
   sourcePage: number;
   confidence: number | null;
-  source: "native_pdf_text" | "local_ocr";
+  source: "native_pdf_text" | "local_ocr" | "litellm";
 };
 export type InvoiceOcrResult = {
-  engine: "pdfjs+tesseract.js";
+  engine: "pdfjs+tesseract.js" | "litellm";
   engineVersion: string;
   pages: InvoiceOcrPage[];
   recognizedText: string;
@@ -21,9 +21,77 @@ export type InvoiceOcrResult = {
   totalCents: number | null;
 };
 
+export function invoiceOcrNeedsSecondPass(result: InvoiceOcrResult) {
+  const confidenceValues = result.pages
+    .filter((page) => page.source === "local_ocr" && page.confidence !== null)
+    .map((page) => page.confidence as number);
+  const averageConfidence = confidenceValues.length
+    ? confidenceValues.reduce((sum, confidence) => sum + confidence, 0) / confidenceValues.length
+    : null;
+  return !result.supplierName || !result.invoiceDate || result.totalCents === null
+    || (!result.lines.length && result.recognizedText.length < 400)
+    || (averageConfidence !== null && averageConfidence < 0.65);
+}
+
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_PDF_PAGES = 20;
 const MAX_PAGE_PIXELS = 16_000_000;
+const MAX_LITELLM_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_LITELLM_PAGES = 20;
+
+/** Prepare page images only after the user explicitly chooses the remote OCR action. */
+export async function extractInvoiceWithLiteLLM(file: File, workspaceId: string): Promise<InvoiceOcrResult> {
+  if (!file.size || file.size > MAX_FILE_BYTES) throw new Error("Le fichier doit faire entre 1 octet et 25 Mio.");
+  let pageImages: string[];
+  if (file.type === "application/pdf") {
+    const pdfjs = await import("pdfjs-dist");
+    pdfjs.GlobalWorkerOptions.workerSrc = `${window.location.origin}/ocr/pdf.worker.min.mjs`;
+    const loadingTask = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
+    const pdf = await loadingTask.promise;
+    try {
+      if (pdf.numPages > MAX_LITELLM_PAGES) throw new Error(`Le PDF dépasse la limite de ${MAX_LITELLM_PAGES} pages pour l’analyse LiteLLM.`);
+      pageImages = [];
+      let totalBytes = 0;
+      for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+        const page = await pdf.getPage(pageNumber);
+        const base = page.getViewport({ scale: 1.5 });
+        const scale = base.width * base.height > MAX_PAGE_PIXELS ? 1.5 * Math.sqrt(MAX_PAGE_PIXELS / (base.width * base.height)) : 1.5;
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+        const context = canvas.getContext("2d", { alpha: false });
+        if (!context) throw new Error("Le navigateur ne peut pas préparer la page pour LiteLLM.");
+        await page.render({ canvas, canvasContext: context, viewport }).promise;
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.78);
+        totalBytes += Math.floor(dataUrl.length * 3 / 4);
+        if (totalBytes > MAX_LITELLM_IMAGE_BYTES) throw new Error("Les pages converties dépassent 8 Mio. Utilisez l’OCR local ou un PDF plus léger.");
+        pageImages.push(dataUrl);
+        canvas.width = 1; canvas.height = 1; page.cleanup();
+      }
+    } finally { await loadingTask.destroy(); }
+  } else if (["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+    const dataUrl = await fileToDataUrl(file);
+    if (file.size > MAX_LITELLM_IMAGE_BYTES) throw new Error("L’image dépasse 8 Mio pour l’analyse LiteLLM.");
+    pageImages = [dataUrl];
+  } else throw new Error("Formats pris en charge : PDF, JPEG, PNG et WebP.");
+
+  const response = await fetch("/api/ocr/litellm", {
+    method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store",
+    body: JSON.stringify({ workspaceId, pages: pageImages }),
+  });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || "L’analyse LiteLLM a échoué.");
+  return body as InvoiceOcrResult;
+}
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Lecture image impossible."));
+    reader.onerror = () => reject(new Error("Lecture image impossible."));
+    reader.readAsDataURL(file);
+  });
+}
 
 export async function extractInvoiceLocally(file: File, onProgress: (message: string) => void): Promise<InvoiceOcrResult> {
   if (!file.size || file.size > MAX_FILE_BYTES) throw new Error("Le fichier doit faire entre 1 octet et 25 Mio.");

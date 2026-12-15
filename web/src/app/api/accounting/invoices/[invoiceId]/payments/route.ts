@@ -35,7 +35,7 @@ export async function POST(request: Request, { params }: RouteContext) {
         invoice_number: string | null; invoice_document_id: string; invoice_total_cents: string;
       }>(
         `SELECT id, building_id, unit_id, supplier_name, invoice_number, invoice_document_id, invoice_total_cents::text
-         FROM app.supplier_invoice WHERE workspace_id = $1 AND id = $2 FOR UPDATE`, [workspaceId, invoiceId],
+         FROM app.supplier_invoice WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`, [workspaceId, invoiceId],
       );
       const invoice = invoiceResult.rows[0];
       if (!invoice) throw new LedgerRequestError("Facture introuvable.", 404);

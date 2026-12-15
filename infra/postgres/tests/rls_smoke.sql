@@ -27,18 +27,57 @@ INSERT INTO app.financial_entry (workspace_id, building_id, external_reference, 
 INSERT INTO app.stored_document (id, workspace_id, object_key, original_filename, media_type, byte_size, sha256, uploaded_by) VALUES
   ('40000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', 'test/project-proof.pdf', 'proof.pdf', 'application/pdf', 10, repeat('a', 64), '10000000-0000-4000-8000-000000000001'),
   ('40000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000002', 'test/other.pdf', 'other.pdf', 'application/pdf', 10, repeat('b', 64), '10000000-0000-4000-8000-000000000003'),
-  ('40000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000001', 'test/project-invoice.pdf', 'invoice.pdf', 'application/pdf', 10, repeat('c', 64), '10000000-0000-4000-8000-000000000001');
+  ('40000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000001', 'test/project-invoice.pdf', 'invoice.pdf', 'application/pdf', 10, repeat('c', 64), '10000000-0000-4000-8000-000000000001'),
+  ('40000000-0000-4000-8000-000000000004', '20000000-0000-4000-8000-000000000001', 'test/unpaid-invoice.pdf', 'unpaid-invoice.pdf', 'application/pdf', 10, repeat('d', 64), '10000000-0000-4000-8000-000000000001');
 INSERT INTO app.supplier_invoice (id, workspace_id, supplier_name, invoice_total_cents, invoice_document_id)
-VALUES ('70000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', 'Supplier', 5000, '40000000-0000-4000-8000-000000000003');
+VALUES ('70000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', 'Supplier', 5000, '40000000-0000-4000-8000-000000000003'),
+       ('70000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001', 'Unpaid supplier', 2500, '40000000-0000-4000-8000-000000000004');
 INSERT INTO app.construction_project (id, workspace_id, building_id, name) VALUES
   ('50000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', 'Assigned project');
 INSERT INTO app.project_membership (project_id, user_id) VALUES
   ('50000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002');
+-- Mandates must be either a generated record with a digest or an imported PDF reference.
+INSERT INTO app.project_mandate (id, workspace_id, project_id, title, mandate_data, content_sha256, created_by, source_document_id)
+VALUES ('80000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'Imported mandate', NULL, NULL, '10000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000001');
+INSERT INTO app.project_mandate (id, workspace_id, project_id, title, mandate_data, content_sha256, created_by)
+VALUES ('80000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'Generated mandate', '{}'::jsonb, repeat('a', 64), '10000000-0000-4000-8000-000000000001');
+DO $$ BEGIN
+  BEGIN
+    INSERT INTO app.project_mandate (workspace_id, project_id, title, mandate_data, content_sha256, created_by)
+    VALUES ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'Invalid null mandate', NULL, NULL, '10000000-0000-4000-8000-000000000001');
+    RAISE EXCEPTION 'mandate with NULL source, data and digest was unexpectedly accepted';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+END $$;
 -- An unlinked project payment of 2000 plus a ledger payment of 3000 settles the invoice exactly.
 INSERT INTO app.project_movement (id, workspace_id, project_id, movement_type, occurred_on, amount_cents, invoice_id, evidence_document_id, created_by) VALUES
   ('60000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'supplier_payment', DATE '2026-01-01', 2000, '70000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001');
 INSERT INTO app.invoice_payment (workspace_id, invoice_id, paid_on, amount_cents, paid_by)
 VALUES ('20000000-0000-4000-8000-000000000001', '70000000-0000-4000-8000-000000000001', DATE '2026-01-01', 3000, 'owner');
+
+-- Soft deletion hides an unpaid invoice while preserving its private document;
+-- the paid invoice remains protected by its payment and movement dependencies.
+UPDATE app.supplier_invoice SET deleted_at = now(), deleted_by = '10000000-0000-4000-8000-000000000001'
+WHERE id = '70000000-0000-4000-8000-000000000002';
+DO $$ BEGIN
+  IF (SELECT count(*) FROM app.supplier_invoice WHERE id = '70000000-0000-4000-8000-000000000002' AND deleted_at IS NULL) <> 0 THEN
+    RAISE EXCEPTION 'soft-deleted invoice is still active';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM app.stored_document WHERE id = '40000000-0000-4000-8000-000000000004') THEN
+    RAISE EXCEPTION 'soft deletion removed the original document';
+  END IF;
+  IF (SELECT count(*) FROM app.invoice_payment WHERE invoice_id = '70000000-0000-4000-8000-000000000001') = 0
+     OR (SELECT count(*) FROM app.project_movement WHERE invoice_id = '70000000-0000-4000-8000-000000000001') = 0 THEN
+    RAISE EXCEPTION 'dependency fixture for blocked deletion is missing';
+  END IF;
+END $$;
+UPDATE app.supplier_invoice SET deleted_at = NULL, deleted_by = NULL
+WHERE id = '70000000-0000-4000-8000-000000000002';
+DO $$ BEGIN
+  IF (SELECT count(*) FROM app.supplier_invoice WHERE id = '70000000-0000-4000-8000-000000000002' AND deleted_at IS NULL) <> 1 THEN
+    RAISE EXCEPTION 'restored invoice is not active';
+  END IF;
+END $$;
 
 DO $$ BEGIN
   INSERT INTO app.invoice_payment (workspace_id, invoice_id, paid_on, amount_cents, paid_by)
@@ -160,13 +199,13 @@ BEGIN;
 INSERT INTO app.construction_project (id, workspace_id, building_id, name) VALUES
   ('50000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', 'Private project');
 INSERT INTO app.stored_document (id, workspace_id, object_key, original_filename, media_type, byte_size, sha256, uploaded_by) VALUES
-  ('40000000-0000-4000-8000-000000000004', '20000000-0000-4000-8000-000000000001', 'test/private.pdf', 'private.pdf', 'application/pdf', 10, repeat('d', 64), '10000000-0000-4000-8000-000000000001');
+  ('40000000-0000-4000-8000-000000000005', '20000000-0000-4000-8000-000000000001', 'test/private.pdf', 'private.pdf', 'application/pdf', 10, repeat('d', 64), '10000000-0000-4000-8000-000000000001');
 INSERT INTO app.supplier_invoice (id, workspace_id, supplier_name, invoice_total_cents, invoice_document_id) VALUES
-  ('70000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001', 'Private supplier', 2000, '40000000-0000-4000-8000-000000000004'),
+  ('70000000-0000-4000-8000-000000000004', '20000000-0000-4000-8000-000000000001', 'Private supplier', 2000, '40000000-0000-4000-8000-000000000005'),
   ('70000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000002', 'Other supplier', 3000, '40000000-0000-4000-8000-000000000002');
 INSERT INTO app.project_document (workspace_id, project_id, document_id, shared_by) VALUES
   ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000001'),
-  ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000002', '40000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000001');
+  ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000002', '40000000-0000-4000-8000-000000000005', '10000000-0000-4000-8000-000000000001');
 INSERT INTO app.invoice_extraction_run (workspace_id, invoice_id, engine, engine_version, source_document_sha256, status, recognized_text, finished_at, created_by)
 SELECT i.workspace_id, i.id, 'fixture', '1', d.sha256, 'completed', 'Peinture ' || d.original_filename, now(), d.uploaded_by
 FROM app.supplier_invoice i JOIN app.stored_document d ON d.id = i.invoice_document_id;
@@ -189,9 +228,9 @@ END $$;
 SET LOCAL app.actor_user_id = '10000000-0000-4000-8000-000000000001';
 DO $$ BEGIN
   IF (SELECT array_agg(recognized_text ORDER BY recognized_text) FROM app.invoice_extraction_run)
-       IS DISTINCT FROM ARRAY['Peinture invoice.pdf', 'Peinture private.pdf']
+       IS DISTINCT FROM ARRAY['Peinture invoice.pdf', 'Peinture private.pdf', 'Peinture unpaid-invoice.pdf']
      OR (SELECT array_agg(description ORDER BY description) FROM app.invoice_line_item)
-       IS DISTINCT FROM ARRAY['Peinture invoice.pdf', 'Peinture private.pdf'] THEN
+       IS DISTINCT FROM ARRAY['Peinture invoice.pdf', 'Peinture private.pdf', 'Peinture unpaid-invoice.pdf'] THEN
     RAISE EXCEPTION 'owner should see both projects but no OCR from the other workspace';
   END IF;
   DELETE FROM app.project_membership WHERE user_id = '10000000-0000-4000-8000-000000000002';

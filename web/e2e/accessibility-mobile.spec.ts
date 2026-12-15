@@ -156,6 +156,47 @@ test("invoice table has an accessible name and can be scrolled with the keyboard
   await expect.poll(() => region.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
 });
 
+test("deleted invoices stay available after reload and can be restored explicitly", async ({ page }) => {
+  await mockAccountingApi(page);
+  let restored = false;
+  const deletedInvoice = {
+    id: invoice.id,
+    supplierName: invoice.supplierName,
+    invoiceNumber: invoice.invoiceNumber,
+    invoiceDate: invoice.invoiceDate,
+    totalCents: invoice.totalCents,
+    documentId: invoice.documentId,
+    filename: invoice.filename,
+    deletedAt: "2026-12-10T12:00:00.000Z",
+    buildingLabel: "Bien fictif",
+  };
+
+  await page.route("**/api/accounting/invoices?*", (route) => route.fulfill({ json: restored ? [invoice] : [] }));
+  await page.route("**/api/accounting/invoices/deleted?*", (route) => route.fulfill({ json: restored ? [] : [deletedInvoice] }));
+  await page.route(`**/api/accounting/invoices/${invoice.id}`, async (route) => {
+    expect(route.request().method()).toBe("POST");
+    restored = true;
+    return route.fulfill({ json: { restored: true } });
+  });
+
+  await page.goto("/comptabilite");
+  await expect(page.getByText("Factures supprimées (1)")).toBeVisible();
+  const deletedInvoices = page.locator("details").filter({ has: page.locator("summary").filter({ hasText: "Factures supprimées" }) });
+  await page.getByText("Factures supprimées (1)").click();
+  await expect(deletedInvoices.getByText(invoice.supplierName, { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Rétablir", exact: true }).click();
+  await expect(page.getByText("Factures supprimées (0)")).toBeVisible();
+  await expect(deletedInvoices.getByText(invoice.supplierName, { exact: false })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: invoice.filename })).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByText("Factures supprimées (0)")).toBeVisible();
+  const restoredDeletedInvoices = page.locator("details").filter({ has: page.locator("summary").filter({ hasText: "Factures supprimées" }) });
+  await page.getByText("Factures supprimées (0)").click();
+  await expect(restoredDeletedInvoices.getByText(invoice.supplierName, { exact: false })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: invoice.filename })).toBeVisible();
+});
+
 test("accounting page has no WCAG 2.2 A/AA violations on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await mockAccountingApi(page);
@@ -451,11 +492,20 @@ async function openMobileProject(page: Page) {
         extractionStatus: "needs_review",
         lineItems: [line],
       }],
-      invoiceCount: 1,
-      movements: [],
+      allInvoices: [
+        { id: invoice.id, supplierName: invoice.supplierName, invoiceNumber: invoice.invoiceNumber, invoiceDate: invoice.invoiceDate, totalCents: invoice.totalCents, documentId: invoice.documentId },
+        { id: "invoice-outside-filter", supplierName: "Autre facture fictive", invoiceNumber: "TEST-2026-002", invoiceDate: "2026-12-02", totalCents: 8_000, documentId: "document-other" },
+      ],
+      invoiceCount: 2,
+      movements: [{
+        id: "payment-test", movementType: "supplier_payment", occurredOn: "2026-12-03", amountCents: 2_500,
+        invoiceId: invoice.id, evidenceDocumentId: "proof-test", paidInCash: false, note: null,
+        supplierName: invoice.supplierName, invoiceNumber: invoice.invoiceNumber, invoiceTotalCents: invoice.totalCents,
+        invoiceDocumentId: invoice.documentId, financialEntryId: "entry-payment", paidBy: "mandatary", receivedBy: null,
+      }],
       summary: {
         mandataryOwesOwnerCents: 0,
-        ownerOwesMandataryCents: 0,
+        ownerOwesMandataryCents: 2_500,
         advanceAwaitingInvoiceCents: 0,
         paymentsAwaitingInvoiceCents: 0,
         cashHeldCents: 0,
@@ -546,6 +596,17 @@ test("mobile project invoice and OCR review controls stay accessible", async ({ 
   await lines.getByRole("button", { name: "Enregistrer", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("Ligne mise à jour");
   await expect(lines.getByRole("cell", { name: "Peinture intérieure satinée blanche" })).toBeVisible();
+});
+
+test("project reconciliation shows unfiltered invoices and separates invoice totals from linked payments", async ({ page }) => {
+  await openMobileProject(page);
+  const reconciliation = page.getByRole("region", { name: "Récapitulatif du chantier" });
+  await expect(reconciliation.getByText("Autre facture fictive · TEST-2026-002")).toBeVisible();
+  const mainInvoiceRow = reconciliation.getByRole("row", { name: /Facture · Fournisseur fictif.*TEST-2026-001/ });
+  await expect(mainInvoiceRow).toContainText("125,00 €");
+  await expect(mainInvoiceRow).toContainText("25,00 €");
+  await expect(mainInvoiceRow).toContainText("100,00 € à payer avant remboursements");
+  await expect(reconciliation.getByText("Compté dans le payé de la facture")).toBeVisible();
 });
 
 test("mobile project mandate draft and PDF actions stay accessible", async ({ page }) => {

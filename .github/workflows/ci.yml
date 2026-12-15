@@ -61,7 +61,9 @@ jobs:
           PGDATABASE: compta_test
           PGUSER: postgres
           PGPASSWORD: ${{ github.run_id }}
-        run: psql -v ON_ERROR_STOP=1 -f infra/postgres/tests/rls_smoke.sql
+        run: |
+          psql -v ON_ERROR_STOP=1 -f infra/postgres/tests/rls_smoke.sql
+          psql -v ON_ERROR_STOP=1 -f infra/postgres/tests/project_invitation_acceptance.sql
 
   web:
     name: Web checks

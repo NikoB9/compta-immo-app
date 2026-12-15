@@ -19,7 +19,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       const invoice = await client.query(
         `SELECT i.id FROM app.supplier_invoice i
          JOIN app.project_document d ON d.workspace_id = i.workspace_id AND d.document_id = i.invoice_document_id
-         WHERE i.workspace_id = $1 AND d.project_id = $2 AND i.id = $3
+         WHERE i.workspace_id = $1 AND d.project_id = $2 AND i.id = $3 AND i.deleted_at IS NULL
          FOR UPDATE OF i`,
         [workspaceId, projectId, invoiceId],
       );

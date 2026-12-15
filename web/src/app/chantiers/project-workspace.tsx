@@ -6,7 +6,7 @@ import type { FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
-import { extractInvoiceLocally, type InvoiceOcrResult } from "./invoice-ocr";
+import { extractInvoiceLocally, extractInvoiceWithLiteLLM, invoiceOcrNeedsSecondPass, type InvoiceOcrResult } from "./invoice-ocr";
 
 type Session = {
   workspaces: Array<{ workspace_id: string; workspace_name: string; role: "owner" | "administrator" }>;
@@ -19,7 +19,7 @@ type ReusableProfile = {
   partyStatus: "individual" | "professional"; companyName: string | null; siret: string | null;
 };
 type Project = { id: string; workspace_id: string; building_id: string; name: string; status: string; can_edit: boolean };
-type InvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: string | null; source: "native_pdf_text" | "local_ocr" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
+type InvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: string | null; source: "native_pdf_text" | "local_ocr" | "litellm" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
 type Invoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number; documentId: string; extractionStatus: string; lineItems: InvoiceLine[] };
 type Movement = {
   id: string; movementType: string; occurredOn: string; amountCents: number; invoiceId: string | null;
@@ -31,19 +31,20 @@ type Movement = {
 };
 type ProjectInvitation = { id: string; email: string; expiresAt: string; acceptedAt: string | null; createdAt: string; userId: string | null };
 type Mandate = {
-  id: string; title: string; mandateData: {
+  id: string; title: string; imported?: boolean; sourceDocumentId?: string | null; originalFilename?: string | null; createdAt?: string; mandateData: {
     parties: Record<"mandant" | "mandataire", {
       name: string; email: string; address: string; partyStatus?: "individual" | "professional";
       companyName?: string | null; siret?: string | null;
     }>;
     project: { purpose: string; address: string }; amountLimitCents: number; authorizedMaterials: string[];
     terms: string; effectiveOn: string; expiresOn: string;
-  }; contentSha256: string; yourPartyRole: "mandant" | "mandataire" | null;
+  } | null; contentSha256: string | null; yourPartyRole: "mandant" | "mandataire" | null;
   signatures: Array<{ partyRole: "mandant" | "mandataire"; signerEmail: string; signerName: string; signedAt: string; signatureImageDocumentId: string | null }>;
 };
 type Detail = {
   project: Project;
   invoices: Invoice[];
+  allInvoices: Array<Pick<Invoice, "id" | "supplierName" | "invoiceNumber" | "invoiceDate" | "totalCents" | "documentId">>;
   attachments?: Array<{ id: string; filename: string }>;
   invoiceCount: number;
   movements: Movement[];
@@ -119,6 +120,7 @@ export default function ProjectWorkspace() {
   const [invoiceMin, setInvoiceMin] = useState("");
   const [invoiceMax, setInvoiceMax] = useState("");
   const [invoiceOcr, setInvoiceOcr] = useState<InvoiceOcrResult | null>(null);
+  const [selectedInvoiceFile, setSelectedInvoiceFile] = useState<File | null>(null);
   const [ocrProgress, setOcrProgress] = useState("");
   const [ocrBusy, setOcrBusy] = useState(false);
   const [invoiceFields, setInvoiceFields] = useState({ supplier: "", invoiceNumber: "", invoiceDate: "", total: "" });
@@ -300,6 +302,8 @@ export default function ProjectWorkspace() {
       }) as { id: string };
       if (invoiceOcr) {
         await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/invoices/${encodeURIComponent(invoice.id)}/ocr`, "POST", {
+          engine: invoiceOcr.engine,
+          engineVersion: invoiceOcr.engineVersion,
           recognizedText: invoiceOcr.recognizedText,
           pageCount: invoiceOcr.pages.length,
           lines: invoiceOcr.lines.slice(0, 200),
@@ -329,6 +333,7 @@ export default function ProjectWorkspace() {
   }
 
   async function readInvoiceFile(file: File | null) {
+    setSelectedInvoiceFile(file);
     setInvoiceOcr(null);
     if (!file) return;
     setOcrBusy(true); setError(""); setMessage(""); setOcrProgress("Préparation de l’OCR local…");
@@ -345,6 +350,26 @@ export default function ProjectWorkspace() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "L’OCR local n’a pas pu lire ce fichier.");
     } finally { setOcrBusy(false); setOcrProgress(""); }
+  }
+
+  async function retryInvoiceWithLiteLLM() {
+    if (!selectedInvoiceFile || !workspaceId) return;
+    setOcrBusy(true); setOcrProgress("Envoi explicite des pages au service LiteLLM configuré…"); setError(""); setMessage("");
+    try {
+      const result = await extractInvoiceWithLiteLLM(selectedInvoiceFile, workspaceId);
+      const previous = invoiceOcr;
+      const previousTotal = previous?.totalCents == null ? "" : `${Math.floor(previous.totalCents / 100)},${String(previous.totalCents % 100).padStart(2, "0")}`;
+      const remoteTotal = result.totalCents === null ? "" : `${Math.floor(result.totalCents / 100)},${String(result.totalCents % 100).padStart(2, "0")}`;
+      setInvoiceOcr(result);
+      setInvoiceFields((current) => ({
+        supplier: !current.supplier || current.supplier === previous?.supplierName ? result.supplierName || current.supplier : current.supplier,
+        invoiceNumber: !current.invoiceNumber || current.invoiceNumber === previous?.invoiceNumber ? result.invoiceNumber || current.invoiceNumber : current.invoiceNumber,
+        invoiceDate: !current.invoiceDate || current.invoiceDate === previous?.invoiceDate ? result.invoiceDate || current.invoiceDate : current.invoiceDate,
+        total: !current.total || current.total === previousTotal ? remoteTotal || current.total : current.total,
+      }));
+      setMessage(`Propositions LiteLLM reçues. ${result.lines.length} ligne(s) à vérifier dans le document original.`);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "L’analyse LiteLLM a échoué."); }
+    finally { setOcrBusy(false); setOcrProgress(""); }
   }
 
   async function saveInvoiceLine(event: FormEvent<HTMLFormElement>) {
@@ -370,6 +395,17 @@ export default function ProjectWorkspace() {
       setDetail(await jsonRequest(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
       setMessage("Ligne mise à jour; le statut de revue est enregistré.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "La correction de la ligne a échoué."); }
+    finally { setSaving(false); }
+  }
+
+  async function deleteProjectInvoice(invoice: Invoice) {
+    if (!window.confirm(`Supprimer la facture de ${invoice.supplierName} ? La suppression sera refusée si un paiement, mouvement ou écriture comptable y est lié.`)) return;
+    setSaving(true); setError(""); setMessage("");
+    try {
+      await jsonRequest(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}`, "DELETE");
+      if (selectedProject) setDetail(await jsonRequest(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
+      setMessage("Facture supprimée. Le document original reste conservé dans les documents privés.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Suppression impossible."); }
     finally { setSaving(false); }
   }
 
@@ -533,6 +569,20 @@ export default function ProjectWorkspace() {
     finally { setSaving(false); }
   }
 
+  async function importMandate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedProject) return;
+    const form = new FormData(event.currentTarget);
+    try {
+      setSaving(true); setError("");
+      await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/import`, "POST", form);
+      setMandates(await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates`));
+      event.currentTarget.reset();
+      setMessage("PDF du mandat importé et rattaché à ce chantier.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Import du mandat impossible."); }
+    finally { setSaving(false); }
+  }
+
   async function saveMovementEvidence(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedProject || !selectedProject.can_edit) return;
@@ -625,6 +675,59 @@ export default function ProjectWorkspace() {
       </section>}
 
       {selectedProject && detail && <>
+        {(() => {
+          const paidByInvoice = new Map<string, number>();
+          for (const movement of detail.movements) {
+            if (movement.movementType === "supplier_payment" && movement.invoiceId) {
+              paidByInvoice.set(movement.invoiceId, (paidByInvoice.get(movement.invoiceId) ?? 0) + movement.amountCents);
+            }
+          }
+          return <section className="ledger-panel" aria-labelledby="project-reconciliation-title">
+            <h2 id="project-reconciliation-title">Récapitulatif du chantier</h2>
+            <p>Les factures représentent les montants dus aux fournisseurs ; les paiements sont affichés séparément. Leurs montants ne sont pas additionnés une seconde fois.</p>
+            <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="project-reconciliation-title">
+              <table>
+                <thead><tr><th>Élément</th><th>Date / validité</th><th>Montant</th><th>Payé / rapproché</th><th>Reste / lien</th><th>Pièce</th></tr></thead>
+                <tbody>
+                  {mandates.map((mandate) => <tr key={`mandate-${mandate.id}`}>
+                    <td>{mandate.imported ? "Mandat importé" : "Mandat"} · {mandate.title}</td>
+                    <td>{mandate.mandateData ? `${mandate.mandateData.effectiveOn} – ${mandate.mandateData.expiresOn}` : mandate.createdAt ? new Date(mandate.createdAt).toLocaleDateString("fr-FR") : "—"}</td>
+                    <td>{mandate.mandateData ? `Plafond ${formatEuroCents(mandate.mandateData.amountLimitCents)}` : "Montant non renseigné"}</td>
+                    <td>{mandate.imported ? "PDF reçu" : `${mandate.signatures.length}/2 signatures`}</td>
+                    <td>{mandate.imported ? "À consulter" : "Plafond contractuel, pas une dépense"}</td>
+                    <td><a href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf?inline=1`} target="_blank" rel="noreferrer">Ouvrir le mandat</a></td>
+                  </tr>)}
+                  {detail.allInvoices.map((invoice) => {
+                    const paid = paidByInvoice.get(invoice.id) ?? 0;
+                    return <tr key={`invoice-${invoice.id}`}>
+                      <td>Facture · {invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""}</td>
+                      <td>{invoice.invoiceDate ?? "Date non renseignée"}</td>
+                      <td>{formatEuroCents(invoice.totalCents)}</td>
+                      <td>{formatEuroCents(paid)}</td>
+                      <td>{formatEuroCents(Math.max(0, invoice.totalCents - paid))} à payer avant remboursements</td>
+                      <td><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">Facture</a></td>
+                    </tr>;
+                  })}
+                  {detail.movements.map((movement) => <tr key={`movement-${movement.id}`}>
+                    <td>{movementLabel(movement.movementType)}{movement.invoiceId ? ` · ${movement.supplierName ?? "Facture liée"}` : " · Non rapproché"}</td>
+                    <td>{movement.occurredOn}</td>
+                    <td>{formatEuroCents(movement.amountCents)}</td>
+                    <td>{movement.movementType === "supplier_payment" && movement.invoiceId ? "Compté dans le payé de la facture" : movement.movementType === "supplier_refund" && movement.financialEntryId ? "Rapproché au registre" : "—"}</td>
+                    <td>{movement.invoiceId ? `Facture ${movement.invoiceNumber ?? "associée"}` : "À rapprocher si applicable"}</td>
+                    <td>{movement.evidenceDocumentId ? <a href={`/api/documents/${encodeURIComponent(movement.evidenceDocumentId)}`} target="_blank" rel="noreferrer">Justificatif</a> : movement.invoiceDocumentId ? <a href={`/api/documents/${encodeURIComponent(movement.invoiceDocumentId)}`} target="_blank" rel="noreferrer">Facture liée</a> : "—"}</td>
+                  </tr>)}
+                  {!mandates.length && !detail.allInvoices.length && !detail.movements.length && <tr><td colSpan={6}>Aucun mandat, facture ou mouvement enregistré pour ce chantier.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <div className="ledger-bar" aria-live="polite">
+              <p><strong>Solde dû au mandataire :</strong> {formatEuroCents(detail.summary.ownerOwesMandataryCents)}</p>
+              <p><strong>Solde à restituer par le mandataire :</strong> {formatEuroCents(detail.summary.mandataryOwesOwnerCents)}</p>
+              <p><strong>Avances sans facture :</strong> {formatEuroCents(detail.summary.advanceAwaitingInvoiceCents)}</p>
+              <p><strong>Paiements sans facture :</strong> {formatEuroCents(detail.summary.paymentsAwaitingInvoiceCents)}</p>
+            </div>
+          </section>;
+        })()}
         <section className="ledger-panel" aria-labelledby="debours-balance-title">
           <h2 id="debours-balance-title">Situation du pot de débours — {selectedProject.name}</h2>
           <p><a href={`/api/projects/${encodeURIComponent(selectedProject.id)}/export`}>Télécharger l&apos;export complet du chantier (ZIP)</a></p>
@@ -687,7 +790,16 @@ export default function ProjectWorkspace() {
             </form>}
             <p role="note">Le brouillon est verrouillé dès la première signature. Vérifiez les noms, e-mails, achats autorisés, plafond et conditions avant de le créer.</p>
           </details>}
-          {mandates.length ? mandates.map((mandate) => <details className="mandate-print" key={mandate.id}>
+          {selectedProject.can_edit && <details>
+            <summary>Importer un mandat PDF déjà reçu</summary>
+            <form className="ledger-bar" onSubmit={importMandate}>
+              <label>Titre / repère<input name="title" required maxLength={200} placeholder="Ex. Mandat signé du 12/06/2026" /></label>
+              <label>Fichier PDF<input name="file" type="file" accept="application/pdf,.pdf" required /></label>
+              <p role="note">Le document est conservé comme pièce privée importée. L’application ne vérifie pas ses signatures et ne permet pas de le signer depuis ce parcours.</p>
+              <button disabled={saving}>{saving ? "Import…" : "Importer le mandat"}</button>
+            </form>
+          </details>}
+          {mandates.length ? mandates.map((mandate) => mandate.mandateData ? <details className="mandate-print" key={mandate.id}>
             <summary>{mandate.title} · {mandate.signatures.length}/2 signatures</summary>
             <article>
               <h3>Mandat spécial de débours</h3>
@@ -717,7 +829,12 @@ export default function ProjectWorkspace() {
               <label className="checkbox-label"><input type="checkbox" name="consent" required /> J’ai lu le mandat, j’en accepte les conditions et je souhaite le signer électroniquement.</label>
               <button disabled={saving}>{saving ? "Signature…" : "Signer ce mandat"}</button>
             </form>}
-          </details>) : <p>Aucun mandat créé pour ce chantier.</p>}
+          </details> : <details className="mandate-print" key={mandate.id}>
+            <summary>{mandate.title} · PDF importé{mandate.createdAt ? ` · ${new Date(mandate.createdAt).toLocaleDateString("fr-FR")}` : ""}</summary>
+            <p>Document d’origine : {mandate.originalFilename ?? "PDF du mandat"}. Il est conservé comme document importé, sans validation automatique de son contenu ou de ses signatures.</p>
+            <a className="ledger-link" href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf?inline=1`} target="_blank" rel="noreferrer">Ouvrir le PDF importé</a>
+            <a className="ledger-link" href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf`}>Télécharger le PDF importé</a>
+          </details>) : <p>Aucun mandat enregistré pour ce chantier.</p>}
           <p role="note">La signature enregistrée est liée au compte authentifié, à l’horodatage et à l’empreinte du contenu. Une image de signature est uniquement un élément visuel. Cette fonction ne fournit pas de signature électronique qualifiée. L’impression PDF passe par la fonction d’impression du navigateur.</p>
         </section>
 
@@ -743,6 +860,8 @@ export default function ProjectWorkspace() {
             <button disabled={saving || ocrBusy}>{saving ? "Enregistrement…" : ocrBusy ? "Lecture OCR en cours…" : "Enregistrer la facture"}</button>
           </form>
           {ocrProgress && <p role="status">{ocrProgress}</p>}
+          {invoiceOcr && selectedInvoiceFile && invoiceOcrNeedsSecondPass(invoiceOcr) && <p>La lecture locale semble incomplète. Vous pouvez envoyer les pages converties en images au LiteLLM configuré par l’administrateur. Aucun envoi n’a lieu sans votre action.</p>}
+          {invoiceOcr && selectedInvoiceFile && invoiceOcrNeedsSecondPass(invoiceOcr) && <button type="button" className="secondary-button" disabled={saving || ocrBusy} onClick={() => void retryInvoiceWithLiteLLM()}>{ocrBusy ? "Analyse en cours…" : "Envoyer les pages à LiteLLM pour une seconde lecture"}</button>}
           <p>OCR dans le navigateur. Contrôlez et corrigez les champs avant la sauvegarde; les valeurs reconnues restent à confirmer.</p>
         </section>}
 
@@ -779,7 +898,7 @@ export default function ProjectWorkspace() {
           </div>
           {visibleInvoices.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="project-invoices-title"><table><thead><tr><th>Fournisseur</th><th>Référence</th><th>Date</th><th>Total</th><th>Document</th><th>Lignes reconnues</th></tr></thead><tbody>{visibleInvoices.map((invoice) => <tr key={invoice.id}>
             <td>{invoice.supplierName}</td><td>{invoice.invoiceNumber || "-"}</td><td>{invoice.invoiceDate || "-"}</td><td>{formatEuroCents(invoice.totalCents)}</td>
-            <td><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">Prévisualiser</a> · à vérifier</td>
+            <td><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">Prévisualiser</a> · à vérifier{selectedProject.can_edit && <><br /><button type="button" className="secondary-button" disabled={saving} onClick={() => void deleteProjectInvoice(invoice)}>Supprimer la facture</button></>}</td>
             <td><details><summary>{invoice.lineItems.length} ligne(s)</summary>
               {invoice.lineItems.length ? <div className="ledger-table" tabIndex={0} role="region" aria-label="Lignes reconnues de la facture"><table><thead><tr><th>Ligne</th><th>Désignation</th><th>Quantité</th><th>Prix unitaire</th><th>Total ligne</th><th>Base</th><th>Origine / confiance</th><th>Revue</th><th>Action</th></tr></thead><tbody>{invoice.lineItems.map((line) => <tr key={line.id}>
                 <td>{line.lineNumber}{line.sourcePage ? ` · p. ${line.sourcePage}` : ""}</td><td>{line.description}</td>
@@ -787,7 +906,7 @@ export default function ProjectWorkspace() {
                 <td>{line.unitPriceCents === null ? "-" : formatEuroCents(line.unitPriceCents)}</td>
                 <td>{line.lineTotalCents === null ? "-" : formatEuroCents(line.lineTotalCents)}</td>
                 <td>{line.amountBasis === "before_tax" ? "HT" : line.amountBasis === "after_tax" ? "TTC" : "à préciser"}</td>
-                <td>{line.source === "native_pdf_text" ? "Texte PDF" : line.source === "local_ocr" ? "OCR local" : "Inconnu"}{line.confidence !== null ? ` · ${Math.round(Number(line.confidence) * 100)} %` : ""}</td>
+                <td>{line.source === "native_pdf_text" ? "Texte PDF" : line.source === "local_ocr" ? "OCR local" : line.source === "litellm" ? "LiteLLM" : "Inconnu"}{line.confidence !== null ? ` · ${Math.round(Number(line.confidence) * 100)} %` : ""}</td>
                 <td>{line.reviewStatus === "confirmed" ? "Confirmée" : line.reviewStatus === "excluded" ? "Exclue" : "À vérifier"}</td>
 <td>{selectedProject.can_edit && <details><summary>Corriger</summary><form className="ledger-bar" onSubmit={saveInvoiceLine}>
 <input type="hidden" name="invoiceId" value={invoice.id} /><input type="hidden" name="lineId" value={line.id} />

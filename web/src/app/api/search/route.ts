@@ -84,7 +84,7 @@ export async function GET(request: Request) {
          ) p ON true
          LEFT JOIN latest_ocr o ON o.workspace_id = i.workspace_id AND o.invoice_id = i.id
          CROSS JOIN search
-         WHERE i.workspace_id = $1
+         WHERE i.workspace_id = $1 AND i.deleted_at IS NULL
            AND ($3::uuid IS NULL OR EXISTS (
              SELECT 1 FROM app.project_document pd WHERE pd.workspace_id = i.workspace_id
                AND pd.document_id = i.invoice_document_id AND pd.project_id = $3
