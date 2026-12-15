@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 
-export const MANDATE_TEMPLATE_VERSION = "mandat-debours-v1.2";
+export const MANDATE_TEMPLATE_VERSION = "mandat-debours-v1.3";
 export function mandateTemplateVersion(data: MandatePdfData["mandateData"]) {
   return data.version === 1 ? "mandat-debours-v1.0" : MANDATE_TEMPLATE_VERSION;
 }
@@ -127,17 +127,17 @@ function renderStructuredMandatePdf(mandate: MandatePdfData) {
     pages.push(page);
     if (first) {
       const heading = `${title} · ${mandateTemplateVersion(data)}`;
-      const lines = wrapTextToWidth(heading, 8, CONTENT_WIDTH - 40, (line, size) => line.length * size * 1.02);
+      const lines = wrapTextToWidth(heading, 8, CONTENT_WIDTH, (line, size) => line.length * size * 1.02);
       const extraHeight = (lines.length - 1) * 12;
-      drawRect(page, PAGE_LEFT, 30, CONTENT_WIDTH, 96 + extraHeight, [0.13, 0.29, 0.24]);
-      drawText(page, PAGE_LEFT + 20, 67, "MANDAT SPÉCIAL DE DÉBOURS", { font: "F2", size: 19, color: [1, 1, 1] });
-      drawText(page, PAGE_LEFT + 20, 96, "Autorisation d’achats au nom et pour le compte du mandant", { size: 9.5, color: [0.91, 0.95, 0.91] });
+      drawText(page, PAGE_LEFT, 54, "MANDAT SPÉCIAL DE DÉBOURS", { font: "F2", size: 18, color: [0.08, 0.08, 0.08] });
+      drawText(page, PAGE_LEFT, 72, "Autorisation d’achats au nom et pour le compte du mandant", { size: 9, color: [0.40, 0.40, 0.40] });
       lines.forEach((line, index) => {
-        drawText(page, PAGE_LEFT + 20, 113 + 12 * index, line, { size: 8, color: [0.83, 0.89, 0.84] });
+        drawText(page, PAGE_LEFT, 88 + 12 * index, line, { size: 8, color: [0.42, 0.42, 0.42] });
       });
-      cursor = 155 + extraHeight;
+      drawLine(page, PAGE_LEFT, 102 + extraHeight, CONTENT_WIDTH, [0.78, 0.78, 0.78]);
+      cursor = 116 + extraHeight;
     } else {
-      drawText(page, PAGE_LEFT, 39, "MANDAT SPÉCIAL DE DÉBOURS", { font: "F2", size: 8.5, color: [0.13, 0.29, 0.24] });
+      drawText(page, PAGE_LEFT, 39, "MANDAT SPÉCIAL DE DÉBOURS", { font: "F2", size: 8.5, color: [0.12, 0.12, 0.12] });
       const shortTitle = title.length > 40 ? `${title.slice(0, 39)}…` : title;
       drawText(page, PAGE_LEFT + 170, 39, shortTitle, { size: 8, color: [0.38, 0.43, 0.39] });
       drawLine(page, PAGE_LEFT, 52, CONTENT_WIDTH, [0.79, 0.83, 0.79]);
@@ -150,10 +150,10 @@ function renderStructuredMandatePdf(mandate: MandatePdfData) {
   }
 
   function addSection(title: string) {
-    ensureRoom(155);
-    drawRect(page, PAGE_LEFT, cursor, CONTENT_WIDTH, 23, [0.91, 0.94, 0.90]);
-    drawText(page, PAGE_LEFT + 10, cursor + 16, title.toLocaleUpperCase("fr-FR"), { font: "F2", size: 9, color: [0.13, 0.29, 0.24] });
-    cursor += 33;
+    ensureRoom(100);
+    drawText(page, PAGE_LEFT, cursor + 10, title.toLocaleUpperCase("fr-FR"), { font: "F2", size: 8.5, color: [0.26, 0.26, 0.26] });
+    drawLine(page, PAGE_LEFT, cursor + 16, CONTENT_WIDTH, [0.82, 0.82, 0.82]);
+    cursor += 25;
   }
 
   function addParagraph(text: string, style: PdfTextStyle = {}) {
@@ -169,24 +169,26 @@ function renderStructuredMandatePdf(mandate: MandatePdfData) {
     cursor += 3;
   }
 
-  function addParty(role: string, party: MandatePdfData["mandateData"]["parties"]["mandant"]) {
-    const details = [
+  function addParties() {
+    const columnWidth = (CONTENT_WIDTH - 26) / 2;
+    const cards = (["mandant", "mandataire"] as const).map((role) => {
+      const party = data.parties[role];
+      const details = [
       `Nom : ${party.name}`,
       ...(party.partyStatus === "professional" ? [`Raison sociale : ${party.companyName ?? ""}`, `SIRET : ${party.siret ?? ""}`] : []),
       `E-mail : ${party.email}`,
       `Adresse : ${party.address}`,
-    ];
-    const wrapped = details.flatMap((line) => wrapTextToWidth(line, 9, CONTENT_WIDTH - 28));
-    const cardHeight = 34 + wrapped.length * 13.4 + 12;
+      ];
+      return { role, lines: details.flatMap((line) => wrapTextToWidth(line, 8.5, columnWidth - 20)) };
+    });
+    const cardHeight = 40 + Math.max(...cards.map((card) => card.lines.length)) * 12;
     ensureRoom(cardHeight + 8);
-    drawRect(page, PAGE_LEFT, cursor, CONTENT_WIDTH, cardHeight, [0.985, 0.985, 0.97]);
-    drawBorder(page, PAGE_LEFT, cursor, CONTENT_WIDTH, cardHeight, [0.84, 0.87, 0.83]);
-    drawText(page, PAGE_LEFT + 13, cursor + 20, role, { font: "F2", size: 10, color: [0.13, 0.29, 0.24] });
-    let row = cursor + 38;
-    for (const line of wrapped) {
-      drawText(page, PAGE_LEFT + 13, row, line, { size: 9, color: [0.16, 0.20, 0.17] });
-      row += 13.4;
-    }
+    drawRect(page, PAGE_LEFT, cursor, CONTENT_WIDTH, cardHeight, [0.965, 0.965, 0.965]);
+    cards.forEach((card, index) => {
+      const left = PAGE_LEFT + 10 + index * (columnWidth + 26);
+      drawText(page, left, cursor + 17, card.role.toLocaleUpperCase("fr-FR"), { font: "F2", size: 8, color: [0.30, 0.30, 0.30] });
+      card.lines.forEach((line, row) => drawText(page, left, cursor + 33 + row * 12, line, { size: 8.5, color: [0.12, 0.12, 0.12] }));
+    });
     cursor += cardHeight + 8;
   }
 
@@ -199,31 +201,51 @@ function renderStructuredMandatePdf(mandate: MandatePdfData) {
       `Consentement : ${signature.consentText}`,
       ...(signature.signatureImageDocumentId ? ["Une image de signature a été jointe comme élément visuel. Elle n’est pas reproduite dans ce PDF."] : []),
     ] : ["En attente de signature."];
-    const wrapped = rows.flatMap((line) => wrapTextToWidth(line, 8.5, CONTENT_WIDTH - 28));
-    const cardHeight = 31 + wrapped.length * 12.5 + 10;
-    ensureRoom(cardHeight + 8);
-    drawRect(page, PAGE_LEFT, cursor, CONTENT_WIDTH, cardHeight, [0.985, 0.985, 0.97]);
-    drawBorder(page, PAGE_LEFT, cursor, CONTENT_WIDTH, cardHeight, [0.84, 0.87, 0.83]);
-    drawText(page, PAGE_LEFT + 13, cursor + 18, role === "mandant" ? "Mandant" : "Mandataire", { font: "F2", size: 9.5, color: [0.13, 0.29, 0.24] });
-    let row = cursor + 34;
-    for (const line of wrapped) {
-      drawText(page, PAGE_LEFT + 13, row, line, { size: 8.5, color: [0.16, 0.20, 0.17] });
-      row += 12.5;
+    addParagraph(role === "mandant" ? "MANDANT" : "MANDATAIRE", { font: "F2", size: 8.5 });
+    for (const row of rows) addParagraph(row, { size: 8.5 });
+  }
+
+  function addSignatures() {
+    const columnWidth = (CONTENT_WIDTH - 26) / 2;
+    const columns = (["mandant", "mandataire"] as const).map((role) => {
+      const signature = mandate.signatures.find((item) => item.partyRole === role);
+      const rows = signature ? [
+        `Nom saisi : ${signature.signerName}`,
+        `Compte authentifié : ${signature.signerEmail}`,
+        `Date et heure UTC : ${new Date(signature.signedAt).toISOString()}`,
+        `Consentement : ${signature.consentText}`,
+        ...(signature.signatureImageDocumentId ? ["Une image de signature a été jointe comme élément visuel. Elle n’est pas reproduite dans ce PDF."] : []),
+      ] : ["En attente de signature."];
+      return { role, lines: rows.flatMap((line) => wrapTextToWidth(line, 8, columnWidth - 10)) };
+    });
+    const height = 33 + Math.max(...columns.map((column) => column.lines.length)) * 11.5;
+    if (height > 650) {
+      addSignature("mandant");
+      addSignature("mandataire");
+      return;
     }
-    cursor += cardHeight + 8;
+    ensureRoom(height + 8);
+    columns.forEach((column, index) => {
+      const left = PAGE_LEFT + index * (columnWidth + 26);
+      drawText(page, left, cursor + 14, column.role.toLocaleUpperCase("fr-FR"), { font: "F2", size: 8.5, color: [0.20, 0.20, 0.20] });
+      column.lines.forEach((line, row) => drawText(page, left, cursor + 31 + row * 11.5, line, { size: 8, color: [0.20, 0.20, 0.20] }));
+    });
+    cursor += height + 8;
   }
 
   newPage(true);
   addParagraph(`Créé le ${formatDate(mandate.createdAt.slice(0, 10))}. Les informations ci-dessous sont l’instantané du brouillon au moment de sa création. Vérifiez les parties, le périmètre, le plafond et les conditions avant signature.`, { size: 9, color: [0.36, 0.41, 0.37] });
 
   addSection("Parties");
-  addParty("MANDANT", data.parties.mandant);
-  addParty("MANDATAIRE", data.parties.mandataire);
+  addParties();
 
   addSection("Chantier et autorisation");
   addParagraph(`Adresse du chantier : ${data.project.address}`);
   addParagraph(`Objet des travaux : ${data.project.purpose}`);
-  addParagraph(`Plafond maximal TTC : ${formatCents(data.amountLimitCents)}`, { font: "F2", size: 10 });
+  ensureRoom(35);
+  drawRect(page, PAGE_LEFT, cursor, CONTENT_WIDTH, 29, [0.965, 0.965, 0.965]);
+  drawText(page, PAGE_LEFT + 10, cursor + 19, `PLAFOND MAXIMAL TTC : ${formatCents(data.amountLimitCents)}`, { font: "F2", size: 10, color: [0.08, 0.08, 0.08] });
+  cursor += 37;
   addParagraph(`Période de validité : du ${formatDate(data.effectiveOn)} au ${formatDate(data.expiresOn)}`);
 
   addSection("Achats et matériaux autorisés");
@@ -238,8 +260,7 @@ function renderStructuredMandatePdf(mandate: MandatePdfData) {
   }
 
   addSection("Signatures enregistrées");
-  addSignature("mandant");
-  addSignature("mandataire");
+  addSignatures();
 
   addSection("Intégrité du document");
   addParagraph(`Empreinte SHA-256 du contenu du mandat : ${mandate.contentSha256}`, { size: 8.5 });
