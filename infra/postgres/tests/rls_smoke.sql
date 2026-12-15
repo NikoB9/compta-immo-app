@@ -42,10 +42,14 @@ VALUES ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-0000000
 -- Mandates must be either a generated record with a digest or an imported PDF reference.
 INSERT INTO app.project_mandate (id, workspace_id, project_id, title, mandate_data, content_sha256, created_by, source_document_id)
 VALUES ('80000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'Imported mandate', NULL, NULL, '10000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000006');
-INSERT INTO app.project_mandate (id, workspace_id, project_id, title, mandate_data, content_sha256, created_by)
-VALUES ('80000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001', 'Generated mandate',
+INSERT INTO app.project_mandate (id, workspace_id, project_id, title, mandate_data, content_sha256, created_by, lifecycle_status)
+VALUES ('80000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'Generated mandate',
   '{"version":2,"parties":{"mandant":{"email":"owner@example.test"},"mandataire":{"email":"guest@example.test"}}}'::jsonb,
   repeat('a', 64), '10000000-0000-4000-8000-000000000001', 'ready_to_sign');
+INSERT INTO app.project_mandate (id, workspace_id, project_id, title, mandate_data, content_sha256, created_by)
+VALUES ('80000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'Draft mandate',
+  '{"version":2,"parties":{"mandant":{"email":"owner@example.test"},"mandataire":{"email":"guest@example.test"}}}'::jsonb,
+  repeat('b', 64), '10000000-0000-4000-8000-000000000001');
 DO $$ BEGIN
   BEGIN
     INSERT INTO app.project_mandate (workspace_id, project_id, title, mandate_data, content_sha256, created_by)
@@ -134,6 +138,24 @@ BEGIN
   VALUES ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002',
     'project_mandate_signed', 'project_mandate', '80000000-0000-4000-8000-000000000002');
   BEGIN
+    INSERT INTO app.project_mandate_signature
+      (workspace_id, project_id, mandate_id, party_role, signer_user_id, signer_email, signer_name, consent_text, content_sha256)
+    VALUES ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001',
+      '80000000-0000-4000-8000-000000000001', 'mandataire', '10000000-0000-4000-8000-000000000002',
+      'guest@example.test', 'Guest', 'I confirm I read and accept this mandate.', repeat('a', 64));
+    RAISE EXCEPTION 'guest unexpectedly signed an imported PDF';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO app.project_mandate_signature
+      (workspace_id, project_id, mandate_id, party_role, signer_user_id, signer_email, signer_name, consent_text, content_sha256)
+    VALUES ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001',
+      '80000000-0000-4000-8000-000000000003', 'mandataire', '10000000-0000-4000-8000-000000000002',
+      'guest@example.test', 'Guest', 'I confirm I read and accept this mandate.', repeat('b', 64));
+    RAISE EXCEPTION 'guest unexpectedly signed a draft';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  BEGIN
     INSERT INTO app.project_movement (workspace_id, project_id, movement_type, occurred_on, amount_cents, created_by)
     VALUES ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'advance', DATE '2026-01-02', 100, '10000000-0000-4000-8000-000000000002');
     RAISE EXCEPTION 'project guest unexpectedly inserted movement';
@@ -164,6 +186,15 @@ DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM app.stored_document WHERE id = '40000000-0000-4000-8000-000000000006') THEN
     RAISE EXCEPTION 'guest can read archived mandate PDF';
   END IF;
+  BEGIN
+    INSERT INTO app.project_mandate_signature
+      (workspace_id, project_id, mandate_id, party_role, signer_user_id, signer_email, signer_name, consent_text, content_sha256)
+    VALUES ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001',
+      '80000000-0000-4000-8000-000000000002', 'mandataire', '10000000-0000-4000-8000-000000000002',
+      'guest@example.test', 'Guest', 'I confirm I read and accept this mandate.', repeat('a', 64));
+    RAISE EXCEPTION 'guest unexpectedly signed an archived mandate';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
 END $$;
 SET app.actor_user_id = '10000000-0000-4000-8000-000000000001';
 UPDATE app.project_mandate SET archived_at = NULL, archived_by = NULL

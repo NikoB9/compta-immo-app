@@ -13,7 +13,7 @@ export async function GET(request: Request, { params }: RouteContext) {
     const { projectId, mandateId } = await params;
     if (!isUuid(projectId) || !isUuid(mandateId)) throw new LedgerRequestError("Mandat introuvable.", 404);
     const mandate = await withAuthenticatedActor(request, async (client) => {
-      const result = await client.query<MandatePdfData & { sourceDocumentId: string | null; objectKey: string | null; originalFilename: string | null; sha256: string | null }>(
+      const result = await client.query<MandatePdfData & { sourceDocumentId: string | null; archivedAt: string | null; workspaceId: string; objectKey: string | null; originalFilename: string | null; sha256: string | null }>(
         `SELECT m.title, m.created_at::text AS "createdAt", m.content_sha256 AS "contentSha256",
                 m.mandate_data AS "mandateData",
                 m.source_document_id AS "sourceDocumentId", m.archived_at AS "archivedAt", m.workspace_id AS "workspaceId", d.object_key AS "objectKey",

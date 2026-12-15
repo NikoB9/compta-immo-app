@@ -21,7 +21,16 @@ export type InvoiceOcrResult = {
   totalCents: number | null;
 };
 
-export function extractMandateAmountProposal(result: InvoiceOcrResult) {
+export type MandateAmountProposal = { amountCents: number; page: number; evidence: string; source: InvoiceOcrPage["source"] };
+
+export function parseMandateAmountEdit(value: string): number | null {
+  if (!value.trim()) return null;
+  const amountCents = parseEuroToCents(value);
+  if (amountCents <= 0) throw new RangeError("Le plafond doit être positif.");
+  return amountCents;
+}
+
+export function extractMandateAmountProposal(result: InvoiceOcrResult): MandateAmountProposal | null {
   const candidates = result.pages.flatMap((page) => page.text.split(/\r?\n/).flatMap((rawLine) => {
     const line = rawLine.trim();
     if (!/\bplafond\b.{0,48}\b(?:maximal|maximum|autorise|autoris[eé]|achat|d[eé]pense)/i.test(line)) return [];

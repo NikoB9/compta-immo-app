@@ -99,6 +99,20 @@ $$;
 
 UPDATE app.project_mandate SET lifecycle_status = 'ready_to_sign' WHERE mandate_data IS NOT NULL;
 
+DROP POLICY project_mandate_signature_party_insert ON app.project_mandate_signature;
+CREATE POLICY project_mandate_signature_party_insert ON app.project_mandate_signature FOR INSERT WITH CHECK (
+  signer_user_id = app_private.actor_user_id()
+  AND (app_private.owns_workspace(workspace_id) OR app_private.is_project_member(project_id))
+  AND EXISTS (
+    SELECT 1 FROM app.project_mandate m
+    WHERE m.id = mandate_id AND m.project_id = project_mandate_signature.project_id
+      AND m.workspace_id = project_mandate_signature.workspace_id
+      AND m.content_sha256 = project_mandate_signature.content_sha256
+      AND m.lifecycle_status = 'ready_to_sign' AND m.archived_at IS NULL
+      AND lower(m.mandate_data #>> ARRAY['parties', party_role, 'email']) = lower(trim(signer_email))
+  )
+);
+
 CREATE POLICY audit_event_project_mandate_sign_insert ON app.audit_event FOR INSERT WITH CHECK (
   action = 'project_mandate_signed'
   AND entity_type = 'project_mandate'

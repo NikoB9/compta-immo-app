@@ -6,7 +6,7 @@ import type { FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
-import { extractInvoiceLocally, extractInvoiceWithLiteLLM, extractMandateAmountProposal, invoiceOcrNeedsSecondPass, type InvoiceOcrResult } from "./invoice-ocr";
+import { extractInvoiceLocally, extractInvoiceWithLiteLLM, extractMandateAmountProposal, invoiceOcrNeedsSecondPass, parseMandateAmountEdit, type InvoiceOcrResult } from "./invoice-ocr";
 
 type Session = {
   workspaces: Array<{ workspace_id: string; workspace_name: string; role: "owner" | "administrator" }>;
@@ -579,7 +579,7 @@ export default function ProjectWorkspace() {
     const form = new FormData(event.currentTarget);
     {
       try {
-        const editedAmount = optionalEuroInput(String(form.get("amountLimit") ?? ""));
+        const editedAmount = parseMandateAmountEdit(String(form.get("amountLimit") ?? ""));
         if (editedAmount !== null) {
           form.set("amountLimitCents", String(editedAmount));
           form.set("amountLimitSource", mandateOcrProposal ? "local_ocr" : "manual");
@@ -863,7 +863,7 @@ export default function ProjectWorkspace() {
               {mandate.mandateData.parties.mandataire.partyStatus === "professional" && <p><strong>Raison sociale / SIRET :</strong> {mandate.mandateData.parties.mandataire.companyName} — {mandate.mandateData.parties.mandataire.siret}</p>}
               <p><strong>Chantier :</strong> {mandate.mandateData.project.address}</p>
               <p><strong>Objet :</strong> {mandate.mandateData.project.purpose}</p>
-              <p><strong>Plafond TTC :</strong> {formatEuroCents(mandate.mandateData.amountLimitCents)}</p>
+              <p><strong>Plafond TTC :</strong> {mandate.mandateData.amountLimitCents === null ? "Non renseigné" : formatEuroCents(mandate.mandateData.amountLimitCents)}</p>
               <p><strong>Achats autorisés :</strong></p>
               <ul>{mandate.mandateData.authorizedMaterials.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul>
               <p><strong>Conditions :</strong> {mandate.mandateData.terms}</p>
@@ -890,7 +890,7 @@ export default function ProjectWorkspace() {
             <p>Document d’origine : {mandate.originalFilename ?? "PDF du mandat"}. Il est conservé comme document importé, sans validation automatique de son contenu ou de ses signatures.</p>
             {mandate.amountLimitCents && <p><strong>Plafond TTC :</strong> {formatEuroCents(mandate.amountLimitCents)} · {mandate.amountLimitReviewStatus === "confirmed" ? "vérifié manuellement" : "proposition OCR à vérifier"}</p>}
             {mandate.amountLimitEvidence && <p><strong>Extrait source OCR :</strong> {mandate.amountLimitEvidence}</p>}
-            {mandate.amountLimitReviewStatus === "needs_review" && selectedProject.can_edit && !mandate.archivedAt && <form className="ledger-bar" onSubmit={(event) => { event.preventDefault(); try { const amount = optionalEuroInput(String(new FormData(event.currentTarget).get("reviewedAmount") ?? "")); if (!amount) throw new Error(); void updateMandate(mandate, "review_amount", amount); } catch { setError("Saisissez un plafond positif avant validation."); } }}>
+            {mandate.amountLimitReviewStatus === "needs_review" && selectedProject.can_edit && !mandate.archivedAt && <form className="ledger-bar" onSubmit={(event) => { event.preventDefault(); try { const amount = parseMandateAmountEdit(String(new FormData(event.currentTarget).get("reviewedAmount") ?? "")); if (!amount) throw new Error(); void updateMandate(mandate, "review_amount", amount); } catch { setError("Saisissez un plafond positif avant validation."); } }}>
               <label>Vérifier / corriger le plafond (€)<input name="reviewedAmount" inputMode="decimal" defaultValue={centsInput(mandate.amountLimitCents ?? null)} required /></label>
               <button disabled={saving}>Confirmer le montant vérifié</button>
             </form>}
