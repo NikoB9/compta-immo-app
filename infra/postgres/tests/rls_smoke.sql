@@ -50,6 +50,28 @@ INSERT INTO app.project_mandate (id, workspace_id, project_id, title, mandate_da
 VALUES ('80000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'Draft mandate',
   '{"version":2,"parties":{"mandant":{"email":"owner@example.test"},"mandataire":{"email":"guest@example.test"}}}'::jsonb,
   repeat('b', 64), '10000000-0000-4000-8000-000000000001');
+-- The insert trigger must serialize direct signature writes with mandate edits
+-- and validate the locked row even when the caller bypasses row-level security.
+DO $$ BEGIN
+  BEGIN
+    INSERT INTO app.project_mandate_signature
+      (workspace_id, project_id, mandate_id, party_role, signer_user_id, signer_email, signer_name, consent_text, content_sha256)
+    VALUES ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001',
+      '80000000-0000-4000-8000-000000000003', 'mandataire', '10000000-0000-4000-8000-000000000002',
+      'guest@example.test', 'Guest', 'I confirm I read and accept this mandate.', repeat('b', 64));
+    RAISE EXCEPTION 'a draft mandate signature unexpectedly bypassed the row-level policy';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO app.project_mandate_signature
+      (workspace_id, project_id, mandate_id, party_role, signer_user_id, signer_email, signer_name, consent_text, content_sha256)
+    VALUES ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001',
+      '80000000-0000-4000-8000-000000000002', 'mandataire', '10000000-0000-4000-8000-000000000002',
+      'guest@example.test', 'Guest', 'I confirm I read and accept this mandate.', repeat('f', 64));
+    RAISE EXCEPTION 'a stale mandate digest unexpectedly accepted a signature';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+END $$;
 DO $$ BEGIN
   BEGIN
     INSERT INTO app.project_mandate (workspace_id, project_id, title, mandate_data, content_sha256, created_by)

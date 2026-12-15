@@ -426,7 +426,11 @@ test("mobile action links remain easy to tap and stay within the viewport", asyn
   expect(await link.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 });
 
-async function openMobileProject(page: Page, options: { withInitialMandate?: boolean } = {}) {
+async function openMobileProject(page: Page, options: {
+  withInitialMandate?: boolean;
+  signedMandate?: boolean;
+  beforeMandatePatch?: (action: string) => Promise<void>;
+} = {}) {
   const project = {
     id: "project-test",
     workspace_id: "workspace-test",
@@ -485,8 +489,13 @@ async function openMobileProject(page: Page, options: { withInitialMandate?: boo
     },
     contentSha256: "abcdef0123456789".repeat(4),
     yourPartyRole: "mandant" as const,
-    signatures: [],
+    signatures: [] as Array<{ partyRole: "mandant" | "mandataire"; signerEmail: string; signerName: string; signedAt: string; signatureImageDocumentId: string | null }>,
   };
+  if (options.signedMandate) {
+    mandate.status = "signed";
+    mandate.signatures.push({ partyRole: "mandant", signerEmail: profile.email, signerName: profile.displayName,
+      signedAt: "2026-12-15T12:00:00.000Z", signatureImageDocumentId: null });
+  }
   type MandateMock = {
     id: string;
     title: string;
@@ -514,9 +523,18 @@ async function openMobileProject(page: Page, options: { withInitialMandate?: boo
     if (pathname === "/api/profile") return route.fulfill({ json: profile });
     if (pathname === "/api/projects") return route.fulfill({ json: [project] });
     if (pathname === `${projectPath}/invitations`) return route.fulfill({ json: { invitations: [] } });
-    if (pathname === `${projectPath}/mandates` && request.method() === "GET") return route.fulfill({ json: mandateRecords });
+    if (pathname === `${projectPath}/mandates` && request.method() === "GET") {
+      const includeArchived = new URL(request.url()).searchParams.get("includeArchived") === "1";
+      return route.fulfill({ json: mandateRecords.filter((item) => includeArchived || !item.archivedAt) });
+    }
     if (pathname === `${projectPath}/mandates` && request.method() === "POST") {
       const body = request.postDataJSON();
+      const parties = body.mandateData.parties;
+      if ([parties.mandant, parties.mandataire].some((party: { partyStatus: string; companyName: string | null; siret: string | null }) =>
+        party.partyStatus === "individual" && (party.companyName === "" || party.siret === ""))) {
+        return route.fulfill({ status: 422, json: { error: "Les champs facultatifs doivent être vides ou nuls." } });
+      }
+      if (body.title === "Erreur fictive") return route.fulfill({ status: 422, json: { error: "Erreur de création fictive." } });
       const created = {
         ...mandate,
         id: "mandate-created",
@@ -560,6 +578,16 @@ async function openMobileProject(page: Page, options: { withInitialMandate?: boo
       const target = mandateRecords.find((item) => item.id === id);
       if (!target) return route.fulfill({ status: 404, json: { error: "Mandat introuvable" } });
       const body = request.postDataJSON();
+      await options.beforeMandatePatch?.(body.action);
+      if (body.action === "edit") {
+        if (target.signatures.length || !["draft", "to_sign"].includes(target.status) || target.archivedAt) {
+          return route.fulfill({ status: 409, json: { error: "Ce mandat a été signé ou archivé. Il ne peut plus être modifié." } });
+        }
+        target.title = body.title;
+        target.mandateData = body.mandateData;
+        target.contentSha256 = "fedcba9876543210".repeat(4);
+        target.status = "draft";
+      }
       if (body.action === "ready_to_sign") target.status = "to_sign";
       if (body.action === "archive") target.archivedAt = "2026-12-15T12:00:00.000Z";
       if (body.action === "restore") target.archivedAt = null;
@@ -721,14 +749,24 @@ test("mobile project mandate draft and PDF actions stay accessible", async ({ pa
   await expect(mandates.getByRole("link", { name: "Ouvrir / imprimer le PDF versionné" })).toHaveAttribute(
     "href", "/api/projects/project-test/mandates/mandate-test/pdf?inline=1",
   );
+  await expect(mandates.getByRole("link", { name: "Ouvrir / imprimer le PDF versionné" })).toHaveCSS("text-decoration-line", "underline");
   await expect(mandates.getByRole("link", { name: "Télécharger le PDF versionné" })).toHaveAttribute(
     "href", "/api/projects/project-test/mandates/mandate-test/pdf",
   );
+  await expect(page.getByRole("link", { name: /Télécharger l.*export complet du chantier/ })).toHaveCSS("text-decoration-line", "underline");
   await expectAccessibleMobileProject(page);
 });
 
 test("an owner can create a visible draft, prepare it for signing, archive it, and restore it", async ({ page }) => {
-  await openMobileProject(page, { withInitialMandate: false });
+  let releaseArchive!: () => void;
+  let signalArchive!: () => void;
+  const archiveStarted = new Promise<void>((resolve) => { signalArchive = resolve; });
+  await openMobileProject(page, { withInitialMandate: false, beforeMandatePatch: async (action) => {
+    if (action === "archive") {
+      signalArchive();
+      await new Promise<void>((resolve) => { releaseArchive = resolve; });
+    }
+  } });
   const mandates = page.getByRole("region", { name: "Mandats de débours" });
   const draftDisclosure = mandates.locator("details").filter({ hasText: "Créer un brouillon de mandat" });
   await draftDisclosure.locator("summary").press("Enter");
@@ -740,6 +778,10 @@ test("an owner can create a visible draft, prepare it for signing, archive it, a
   await draftForm.locator('input[name="amountLimit"]').fill("1 200,00");
   await draftForm.locator('textarea[name="materials"]').fill("Peinture");
   await draftForm.locator('input[name="expiresOn"]').fill("2027-01-31");
+  await draftForm.locator('input[name="title"]').fill("Erreur fictive");
+  await draftForm.getByRole("button", { name: "Enregistrer le brouillon" }).click();
+  await expect(draftForm.getByRole("alert")).toContainText("Erreur de création fictive");
+  await draftForm.locator('input[name="title"]').fill("Mandat de débours - rénovation test");
   await draftForm.getByRole("button", { name: "Enregistrer le brouillon" }).click();
 
   const mandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat de débours" });
@@ -747,12 +789,78 @@ test("an owner can create a visible draft, prepare it for signing, archive it, a
   await mandate.locator("summary").click();
   await mandate.getByRole("button", { name: "Préparer à la signature" }).click();
   await expect(mandate).toContainText("À signer · 0/2 signatures");
-
-  await mandates.getByLabel("Afficher les mandats archivés").check();
-  await mandate.getByRole("button", { name: "Archiver le mandat" }).click();
-  await expect(mandate).toContainText("Archivé");
-  await mandate.getByRole("button", { name: "Restaurer le mandat" }).click();
+  const editor = mandate.locator("details.mandate-editor");
+  await editor.locator("summary").click();
+  const editForm = editor.locator("form");
+  await editForm.locator('input[name="purpose"]').fill("Travaux révisés avant signature");
+  await editForm.getByRole("button", { name: "Enregistrer les modifications" }).click();
+  await expect(mandate).toContainText("Brouillon · 0/2 signatures");
+  await expect(mandate).toContainText("Brouillon modifié et enregistré");
+  await mandate.getByRole("button", { name: "Préparer à la signature" }).click();
   await expect(mandate).toContainText("À signer · 0/2 signatures");
+
+  await mandate.getByRole("button", { name: "Mettre à la corbeille" }).click();
+  await archiveStarted;
+  await expect(draftForm.getByRole("button", { name: "Enregistrer le brouillon" })).toBeEnabled();
+  releaseArchive();
+  await expect(mandate).toHaveCount(0);
+  await mandates.getByLabel("Afficher la corbeille des mandats").check();
+  const archivedMandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat de débours" });
+  await expect(archivedMandate).toContainText("Archivé");
+  await archivedMandate.getByRole("button", { name: "Restaurer depuis la corbeille" }).click();
+  await expect(archivedMandate).toContainText("À signer · 0/2 signatures");
+});
+
+test("an owner can create an individual draft with empty optional business fields and edit its active draft", async ({ page }) => {
+  await openMobileProject(page, { withInitialMandate: false });
+  const mandates = page.getByRole("region", { name: "Mandats de débours" });
+  const draftDisclosure = mandates.locator("details").filter({ hasText: "Créer un brouillon de mandat" });
+  await draftDisclosure.locator("summary").press("Enter");
+  const draftForm = draftDisclosure.locator("form");
+  await draftForm.locator('input[name="mandataireName"]').fill("Mandataire sans société");
+  await draftForm.locator('input[name="mandataireEmail"]').fill("mandataire@example.invalid");
+  await draftForm.locator('input[name="mandataireAddress"]').fill("3 rue fictive");
+  await draftForm.locator('input[name="purpose"]').fill("Travaux de peinture");
+  await draftForm.locator('input[name="amountLimit"]').fill("1 200,00");
+  await draftForm.locator('textarea[name="materials"]').fill("Peinture");
+  await draftForm.locator('input[name="expiresOn"]').fill("2027-01-31");
+  await draftForm.getByRole("button", { name: "Enregistrer le brouillon" }).click();
+
+  await expect(draftDisclosure.getByRole("status")).toContainText("Brouillon créé");
+  const mandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat de débours" });
+  await expect(mandate).toContainText("Brouillon · 0/2 signatures");
+  await mandate.locator("summary").click();
+  const editor = mandate.locator("details.mandate-editor");
+  await editor.locator("summary").click();
+  const editForm = editor.locator("form");
+  await expect(editForm.locator('input[name="mandataireName"]')).toHaveValue("Mandataire sans société");
+  await editForm.locator('input[name="title"]').fill("Mandat corrigé");
+  await editForm.locator('input[name="purpose"]').fill("Travaux corrigés");
+  await editForm.getByRole("button", { name: "Enregistrer les modifications" }).click();
+
+  const updatedMandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat corrigé" });
+  await expect(updatedMandate).toContainText("Brouillon · 0/2 signatures");
+  await updatedMandate.locator("summary").click();
+  await expect(updatedMandate).toContainText("Travaux corrigés");
+  await expect(updatedMandate.getByRole("status")).toContainText("Brouillon modifié et enregistré");
+});
+
+test("a signed mandate cannot be edited", async ({ page }) => {
+  await openMobileProject(page, { signedMandate: true });
+  const mandates = page.getByRole("region", { name: "Mandats de débours" });
+  const mandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat fictif pour la rénovation" });
+  await mandate.locator("summary").click();
+  await expect(mandate.getByText("Modifier le brouillon", { exact: true })).toHaveCount(0);
+
+  const response = await page.evaluate(async () => {
+    const result = await fetch("/api/projects/project-test/mandates/mandate-test", {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "edit", title: "Ne doit pas changer", mandateData: {} }),
+    });
+    return { status: result.status, body: await result.json() };
+  });
+  expect(response.status).toBe(409);
+  await expect(mandate).toContainText("Mandat fictif pour la rénovation");
 });
 
 test("a PDF text ceiling is editable before import and remains marked for review", async ({ page }) => {

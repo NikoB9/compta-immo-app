@@ -1,5 +1,7 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { validateMandateData } from "@/server/mandate-data";
+import { mandateDataSha256 } from "@/server/mandate-pdf";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
@@ -11,17 +13,40 @@ export async function PATCH(request: Request, { params }: Context) {
     const { projectId, mandateId } = await params;
     if (!isUuid(projectId) || !isUuid(mandateId)) throw new LedgerRequestError("Mandat introuvable.", 404);
     const body = await readBody(request);
-    if (body.action !== "archive" && body.action !== "restore" && body.action !== "ready_to_sign" && body.action !== "review_amount") {
+    if (body.action !== "archive" && body.action !== "restore" && body.action !== "ready_to_sign" && body.action !== "review_amount" && body.action !== "edit") {
       throw new LedgerRequestError("Action de mandat invalide.", 422);
     }
     const result = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
-      const row = await client.query<{ workspace_id: string; source_document_id: string | null; archived_at: string | null }>(
-        "SELECT workspace_id, source_document_id, archived_at FROM app.project_mandate WHERE id = $1 AND project_id = $2 FOR UPDATE",
+      const row = await client.query<{ workspace_id: string; source_document_id: string | null; archived_at: string | null; lifecycle_status: string; content_sha256: string; title: string }>(
+        "SELECT workspace_id, source_document_id, archived_at, lifecycle_status, content_sha256, title FROM app.project_mandate WHERE id = $1 AND project_id = $2 FOR UPDATE",
         [mandateId, projectId],
       );
       const mandate = row.rows[0];
       if (!mandate) throw new LedgerRequestError("Mandat introuvable.", 404);
       await requireOwnedWorkspace(client, mandate.workspace_id);
+      if (body.action === "edit") {
+        if (typeof body.title !== "string" || !body.title.trim() || body.title.trim().length > 200) {
+          throw new LedgerRequestError("Le titre du mandat est invalide.", 422);
+        }
+        const title = body.title.trim();
+        const mandateData = validateMandateData(body.mandateData);
+        const contentSha256 = mandateDataSha256(mandateData);
+        if (mandate.source_document_id || mandate.archived_at || !["draft", "ready_to_sign"].includes(mandate.lifecycle_status)) {
+          throw new LedgerRequestError("Seul un mandat généré actif et non signé peut être modifié.", 409);
+        }
+        const updated = await client.query(
+          `UPDATE app.project_mandate SET title = $3, mandate_data = $4::jsonb, content_sha256 = $5,
+             lifecycle_status = 'draft'
+           WHERE id = $1 AND project_id = $2 AND archived_at IS NULL AND source_document_id IS NULL
+             AND lifecycle_status IN ('draft', 'ready_to_sign')
+             AND NOT EXISTS (SELECT 1 FROM app.project_mandate_signature WHERE mandate_id = $1)
+           RETURNING id`, [mandateId, projectId, title, JSON.stringify(mandateData), contentSha256],
+        );
+        if (!updated.rows[0]) throw new LedgerRequestError("Ce mandat a été signé, archivé ou son état a changé. Il ne peut plus être modifié.", 409);
+        await appendAuditEvent(client, mandate.workspace_id, actorId, "project_mandate_updated", mandateId,
+          { previousTitle: mandate.title, previousContentSha256: mandate.content_sha256, title, contentSha256 }, "project_mandate");
+        return { action: body.action };
+      }
       if (body.action === "review_amount") {
         if (!mandate.source_document_id || !Number.isSafeInteger(body.amountLimitCents) || Number(body.amountLimitCents) <= 0) {
           throw new LedgerRequestError("Un plafond positif est requis pour valider le montant OCR.", 422);
@@ -66,7 +91,7 @@ export async function PATCH(request: Request, { params }: Context) {
 }
 
 async function readBody(request: Request) {
-  const text = await readUtf8Body(request, 8 * 1024);
+  const text = await readUtf8Body(request, 32 * 1024);
   try { const body: unknown = JSON.parse(text); if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error(); return body as Record<string, unknown>; }
   catch { throw new LedgerRequestError("Corps JSON invalide.", 400); }
 }

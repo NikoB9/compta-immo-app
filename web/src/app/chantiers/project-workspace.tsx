@@ -20,7 +20,7 @@ type ReusableProfile = {
 };
 type Project = { id: string; workspace_id: string; building_id: string; name: string; status: string; can_edit: boolean };
 type InvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: string | null; source: "native_pdf_text" | "local_ocr" | "litellm" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
-type Invoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number; documentId: string; extractionStatus: string; lineItems: InvoiceLine[] };
+type Invoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number; documentId: string; extractionStatus: "needs_review" | "confirmed"; lineItems: InvoiceLine[] };
 type Movement = {
   id: string; movementType: string; occurredOn: string; amountCents: number; invoiceId: string | null;
   evidenceDocumentId: string | null; paidInCash: boolean; note: string | null; supplierName: string | null;
@@ -41,6 +41,7 @@ type Mandate = {
   } | null; contentSha256: string | null; yourPartyRole: "mandant" | "mandataire" | null;
   signatures: Array<{ partyRole: "mandant" | "mandataire"; signerEmail: string; signerName: string; signedAt: string; signatureImageDocumentId: string | null }>;
 };
+type MandateData = NonNullable<Mandate["mandateData"]> & { version: 2 };
 type Detail = {
   project: Project;
   invoices: Invoice[];
@@ -87,6 +88,29 @@ function centsInput(value: number | null) {
   return value === null ? "" : `${Math.floor(value / 100)},${String(value % 100).padStart(2, "0")}`;
 }
 
+function mandateDataFromForm(data: FormData): MandateData {
+  const amountLimitCents = parseEuroToCents(String(data.get("amountLimit") ?? ""));
+  if (amountLimitCents <= 0) throw new RangeError("Saisissez un plafond de dépenses positif.");
+  const party = (role: "mandant" | "mandataire") => ({
+    name: String(data.get(`${role}Name`) ?? ""),
+    email: String(data.get(`${role}Email`) ?? ""),
+    address: String(data.get(`${role}Address`) ?? ""),
+    partyStatus: String(data.get(`${role}Status`) ?? "individual") as "individual" | "professional",
+    companyName: String(data.get(`${role}CompanyName`) ?? "").trim() || null,
+    siret: String(data.get(`${role}Siret`) ?? "").trim() || null,
+  });
+  return {
+    version: 2,
+    parties: { mandant: party("mandant"), mandataire: party("mandataire") },
+    project: { purpose: String(data.get("purpose") ?? ""), address: String(data.get("address") ?? "") },
+    amountLimitCents,
+    authorizedMaterials: String(data.get("materials") ?? "").split(/\r?\n/).map((item) => item.trim()).filter(Boolean),
+    terms: String(data.get("terms") ?? ""),
+    effectiveOn: String(data.get("effectiveOn") ?? ""),
+    expiresOn: String(data.get("expiresOn") ?? ""),
+  };
+}
+
 function optionalEuroInput(value: string) {
   return value.trim() ? parseEuroToCents(value) : null;
 }
@@ -116,6 +140,8 @@ export default function ProjectWorkspace() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [movementMessage, setMovementMessage] = useState("");
+  const [movementError, setMovementError] = useState("");
   const [invoiceSearch, setInvoiceSearch] = useState("");
   const [invoiceMin, setInvoiceMin] = useState("");
   const [invoiceMax, setInvoiceMax] = useState("");
@@ -131,6 +157,8 @@ export default function ProjectWorkspace() {
   const [createdInvitationUrl, setCreatedInvitationUrl] = useState("");
   const [createdInvitationEmail, setCreatedInvitationEmail] = useState("");
   const [mandates, setMandates] = useState<Mandate[]>([]);
+  const [mandateBusyKeys, setMandateBusyKeys] = useState<Set<string>>(() => new Set());
+  const [mandateFeedback, setMandateFeedback] = useState<{ key: string; kind: "success" | "error"; text: string } | null>(null);
   const [includeArchivedMandates, setIncludeArchivedMandates] = useState(false);
   const [mandateOcrProposal, setMandateOcrProposal] = useState<MandateAmountProposal | null>(null);
   const [mandateOcrBusy, setMandateOcrBusy] = useState(false);
@@ -402,6 +430,25 @@ export default function ProjectWorkspace() {
     finally { setSaving(false); }
   }
 
+  async function confirmInvoiceReview(invoice: Invoice) {
+    if (!selectedProject || !selectedProject.can_edit) return;
+    setSaving(true); setError(""); setMessage("");
+    try {
+      await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/invoices/${encodeURIComponent(invoice.id)}`, "PATCH", {
+        action: "confirm_review",
+        visibleFields: {
+          supplierName: invoice.supplierName,
+          invoiceNumber: invoice.invoiceNumber,
+          invoiceDate: invoice.invoiceDate,
+          totalCents: invoice.totalCents,
+        },
+      });
+      setDetail(await jsonRequest(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
+      setMessage("Informations de facture confirmées. Les paiements et le solde du pot n’ont pas été modifiés.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "La confirmation des informations de facture a échoué."); }
+    finally { setSaving(false); }
+  }
+
   async function deleteProjectInvoice(invoice: Invoice) {
     if (!window.confirm(`Supprimer la facture de ${invoice.supplierName} ? La suppression sera refusée si un paiement, mouvement ou écriture comptable y est lié.`)) return;
     setSaving(true); setError(""); setMessage("");
@@ -416,21 +463,23 @@ export default function ProjectWorkspace() {
   async function addMovement(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedProject) return;
+    setMovementError("");
+    setMovementMessage("");
     const form = event.currentTarget;
     const data = new FormData(form);
     const type = String(data.get("type"));
     let amountCents: number;
     try { amountCents = parseEuroToCents(String(data.get("amount"))); if (amountCents <= 0) throw new RangeError(); }
-    catch { setError("Saisissez un montant positif, avec deux décimales au maximum."); return; }
+    catch { setMovementError("Saisissez un montant positif, avec deux décimales au maximum."); return; }
     const file = data.get("proof");
     const paidInCash = data.get("paidInCash") === "on";
-    if (paidInCash && file instanceof File && file.size && type !== "supplier_refund") { setError("Ne joignez pas une preuve de virement à un paiement liquide."); return; }
-    if (type === "supplier_refund" && (!(file instanceof File) || !file.size)) { setError("Joignez un justificatif du remboursement réellement reçu."); return; }
+    if (paidInCash && file instanceof File && file.size && type !== "supplier_refund") { setMovementError("Ne joignez pas une preuve de virement à un paiement liquide."); return; }
+    if (type === "supplier_refund" && (!(file instanceof File) || !file.size)) { setMovementError("Joignez un justificatif du remboursement réellement reçu."); return; }
     const movementRequest = {
       type,
       occurredOn: String(data.get("occurredOn")),
       amountCents,
-      invoiceId: String(data.get("invoiceId")) || null,
+      invoiceId: String(data.get("invoiceId") ?? "") || null,
       ...(type === "supplier_refund" ? { receivedBy: String(data.get("receivedBy")) } : { paidBy: String(data.get("paidBy")) }),
       paidInCash,
       note: String(data.get("note")),
@@ -451,7 +500,7 @@ export default function ProjectWorkspace() {
     }
     const attempt = projectMovementAttempt.current;
     try { sessionStorage.setItem(storageKey, JSON.stringify(attempt)); } catch { /* The request still uses its in-memory key. */ }
-    setSaving(true); setError(""); setMessage("");
+    setSaving(true);
     try {
       let evidenceDocumentId = attempt.evidenceDocumentId;
       if (file instanceof File && file.size && !evidenceDocumentId) {
@@ -470,8 +519,8 @@ export default function ProjectWorkspace() {
       form.reset();
       setMovementType("advance");
       setMovementInvoiceId("");
-      setMessage("Mouvement de débours enregistré.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Enregistrement impossible."); }
+      setMovementMessage("Mouvement de débours enregistré; la situation du pot a été actualisée.");
+    } catch (cause) { setMovementError(cause instanceof Error ? cause.message : "Enregistrement impossible."); }
     finally { setSaving(false); }
   }
 
@@ -542,35 +591,21 @@ export default function ProjectWorkspace() {
     if (!selectedProject) return;
     const form = event.currentTarget;
     const data = new FormData(form);
-    let amountLimitCents: number;
-    try { amountLimitCents = parseEuroToCents(String(data.get("amountLimit"))); if (amountLimitCents <= 0) throw new RangeError(); }
-    catch { setError("Saisissez un plafond de dépenses positif."); return; }
-    const mandateData = {
-      version: 2,
-      parties: {
-        mandant: {
-          name: String(data.get("mandantName")), email: String(data.get("mandantEmail")), address: String(data.get("mandantAddress")),
-          partyStatus: String(data.get("mandantStatus")), companyName: String(data.get("mandantCompanyName")), siret: String(data.get("mandantSiret")),
-        },
-        mandataire: {
-          name: String(data.get("mandataireName")), email: String(data.get("mandataireEmail")), address: String(data.get("mandataireAddress")),
-          partyStatus: String(data.get("mandataireStatus")), companyName: String(data.get("mandataireCompanyName")), siret: String(data.get("mandataireSiret")),
-        },
-      },
-      project: { purpose: String(data.get("purpose")), address: String(data.get("address")) },
-      amountLimitCents,
-      authorizedMaterials: String(data.get("materials")).split(/\r?\n/).map((item) => item.trim()).filter(Boolean),
-      terms: String(data.get("terms")),
-      effectiveOn: String(data.get("effectiveOn")), expiresOn: String(data.get("expiresOn")),
-    };
-    setSaving(true); setError(""); setMessage("");
+    let mandateData: MandateData;
+    try { mandateData = mandateDataFromForm(data); }
+    catch (cause) {
+      setMandateFeedback({ key: "create", kind: "error", text: cause instanceof Error ? cause.message : "Vérifiez le plafond du mandat." });
+      return;
+    }
+    setMandateBusyKeys((current) => new Set(current).add("create"));
+    setMandateFeedback(null);
     try {
       await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates`, "POST", { title: String(data.get("title")), mandateData });
       setMandates(await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates${includeArchivedMandates ? "?includeArchived=1" : ""}`));
       form.reset();
-      setMessage("Brouillon créé et visible pour les parties désignées. Préparez-le à la signature après vérification.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Création du mandat impossible."); }
-    finally { setSaving(false); }
+      setMandateFeedback({ key: "create", kind: "success", text: "Brouillon créé et visible dans la liste des mandats." });
+    } catch (cause) { setMandateFeedback({ key: "create", kind: "error", text: cause instanceof Error ? cause.message : "Création du mandat impossible." }); }
+    finally { setMandateBusyKeys((current) => { const next = new Set(current); next.delete("create"); return next; }); }
   }
 
   async function importMandate(event: FormEvent<HTMLFormElement>) {
@@ -585,17 +620,19 @@ export default function ProjectWorkspace() {
           form.set("amountLimitSource", mandateOcrProposal ? "local_ocr" : "manual");
           if (mandateOcrProposal) form.set("amountLimitEvidence", `${mandateOcrProposal.source === "native_pdf_text" ? "native_pdf_text" : "local_ocr_tesseract"} · page ${mandateOcrProposal.page} · ${mandateOcrProposal.evidence}`);
         }
-      } catch { setError("Corrigez le montant proposé ou laissez-le vide."); return; }
+      } catch { setMandateFeedback({ key: "import", kind: "error", text: "Corrigez le montant proposé ou laissez-le vide." }); return; }
     }
+    const formElement = event.currentTarget;
+    setMandateBusyKeys((current) => new Set(current).add("import"));
+    setMandateFeedback(null);
     try {
-      setSaving(true); setError("");
       await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/import`, "POST", form);
       setMandates(await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates${includeArchivedMandates ? "?includeArchived=1" : ""}`));
-      event.currentTarget.reset();
+      formElement.reset();
       setMandateOcrProposal(null); setMandateOcrMessage("");
-      setMessage(mandateOcrProposal ? "PDF importé. Le plafond OCR reste à vérifier par un humain." : "PDF du mandat importé et rattaché à ce chantier.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Import du mandat impossible."); }
-    finally { setSaving(false); }
+      setMandateFeedback({ key: "import", kind: "success", text: mandateOcrProposal ? "PDF importé. Le plafond OCR reste à vérifier par un humain." : "PDF du mandat importé et rattaché à ce chantier." });
+    } catch (cause) { setMandateFeedback({ key: "import", kind: "error", text: cause instanceof Error ? cause.message : "Import du mandat impossible." }); }
+    finally { setMandateBusyKeys((current) => { const next = new Set(current); next.delete("import"); return next; }); }
   }
 
   async function reviewMandatePdf(file: File | undefined) {
@@ -611,15 +648,28 @@ export default function ProjectWorkspace() {
     finally { setMandateOcrBusy(false); }
   }
 
-  async function updateMandate(mandate: Mandate, action: "archive" | "restore" | "ready_to_sign" | "review_amount", amountLimitCents?: number) {
+  async function updateMandate(mandate: Mandate, action: "archive" | "restore" | "ready_to_sign" | "review_amount" | "edit", amountLimitCents?: number, title?: string, mandateData?: MandateData) {
     if (!selectedProject) return;
-    setSaving(true); setError(""); setMessage("");
+    setMandateBusyKeys((current) => new Set(current).add(mandate.id));
+    setMandateFeedback(null);
     try {
-      await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}`, "PATCH", { action, amountLimitCents });
+      await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}`, "PATCH", { action, amountLimitCents, title, mandateData });
       setMandates(await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates${includeArchivedMandates ? "?includeArchived=1" : ""}`));
-      setMessage(action === "archive" ? "Mandat archivé. Le PDF et les signatures sont conservés." : action === "restore" ? "Mandat restauré." : action === "ready_to_sign" ? "Mandat prêt à signer par les parties désignées." : "Plafond vérifié et confirmé.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Modification du mandat impossible."); }
-    finally { setSaving(false); }
+      const text = action === "archive" ? "Mandat déplacé dans la corbeille. Son PDF et ses signatures sont conservés." : action === "restore" ? "Mandat restauré dans la liste active." : action === "ready_to_sign" ? "Mandat prêt à signer par les parties désignées." : action === "review_amount" ? "Plafond vérifié et confirmé." : "Brouillon modifié et enregistré.";
+      setMandateFeedback({ key: mandate.id, kind: "success", text });
+    } catch (cause) { setMandateFeedback({ key: mandate.id, kind: "error", text: cause instanceof Error ? cause.message : "Modification du mandat impossible." }); }
+    finally { setMandateBusyKeys((current) => { const next = new Set(current); next.delete(mandate.id); return next; }); }
+  }
+
+  async function editMandate(event: FormEvent<HTMLFormElement>, mandate: Mandate) {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    try {
+      const mandateData = mandateDataFromForm(formData);
+      await updateMandate(mandate, "edit", undefined, String(formData.get("title") ?? ""), mandateData);
+    } catch (cause) {
+      setMandateFeedback({ key: mandate.id, kind: "error", text: cause instanceof Error ? cause.message : "Vérifiez les informations du mandat." });
+    }
   }
 
   function mandateStatusLabel(mandate: Mandate) {
@@ -668,8 +718,9 @@ export default function ProjectWorkspace() {
     if (!selectedProject || !mandate.yourPartyRole) return;
     const form = event.currentTarget;
     const data = new FormData(form);
-    if (data.get("consent") !== "on") { setError("Cochez la confirmation de lecture et de consentement pour signer."); return; }
-    setSaving(true); setError(""); setMessage("");
+    if (data.get("consent") !== "on") { setMandateFeedback({ key: mandate.id, kind: "error", text: "Cochez la confirmation de lecture et de consentement pour signer." }); return; }
+    setMandateBusyKeys((current) => new Set(current).add(mandate.id));
+    setMandateFeedback(null);
     try {
       const file = data.get("signatureImage");
       const payload = file instanceof File && file.size
@@ -684,9 +735,9 @@ export default function ProjectWorkspace() {
         : { partyRole: mandate.yourPartyRole, signerName: String(data.get("signerName")), consent: true };
       await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/sign`, "POST", payload);
       setMandates(await jsonRequest(`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates${includeArchivedMandates ? "?includeArchived=1" : ""}`));
-      setMessage("Signature enregistrée avec le compte authentifié et l’empreinte du mandat.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Signature impossible."); }
-    finally { setSaving(false); }
+      setMandateFeedback({ key: mandate.id, kind: "success", text: "Signature enregistrée avec le compte authentifié et l’empreinte du mandat." });
+    } catch (cause) { setMandateFeedback({ key: mandate.id, kind: "error", text: cause instanceof Error ? cause.message : "Signature impossible." }); }
+    finally { setMandateBusyKeys((current) => { const next = new Set(current); next.delete(mandate.id); return next; }); }
   }
 
   if (loading && !session) return <p role="status">Chargement des chantiers.</p>;
@@ -809,7 +860,8 @@ export default function ProjectWorkspace() {
 
         <section className="ledger-panel" aria-labelledby="project-mandates-title">
           <h2 id="project-mandates-title">Mandats de débours</h2>
-          {selectedProject.can_edit && <label className="checkbox-label"><input type="checkbox" checked={includeArchivedMandates} onChange={(event) => setIncludeArchivedMandates(event.currentTarget.checked)} /> Afficher les mandats archivés</label>}
+          {selectedProject.can_edit && <label className="checkbox-label"><input type="checkbox" checked={includeArchivedMandates} onChange={(event) => setIncludeArchivedMandates(event.currentTarget.checked)} /> Afficher la corbeille des mandats</label>}
+          {mandateFeedback && mandateFeedback.key !== "create" && mandateFeedback.key !== "import" && !mandates.some((item) => item.id === mandateFeedback.key) && <p role={mandateFeedback.kind === "error" ? "alert" : "status"} className={mandateFeedback.kind === "error" ? "ledger-error" : "mandate-feedback"}>{mandateFeedback.text}</p>}
           {selectedProject.can_edit && <details>
             <summary>Créer un brouillon de mandat</summary>
             {!profileLoaded ? <p role="status">Chargement des informations de profil…</p> : <form key={`${selectedProject.id}-${profile?.displayName ?? ""}`} className="ledger-bar" onSubmit={createMandate}>
@@ -834,8 +886,9 @@ export default function ProjectWorkspace() {
               <label>Conditions du mandat<textarea name="terms" rows={7} maxLength={3000} defaultValue={"Le mandataire agit au nom et pour le compte du mandant et informe chaque fournisseur de cette qualité. Les factures d’achat sont établies au nom et à l’adresse du mandant ; une facture émise au nom du mandataire est exclue du présent décompte de débours.\n\nLe montant cumulé des achats ne peut dépasser le plafond TTC, frais inclus. Tout dépassement requiert l’accord écrit préalable du mandant.\n\nLe mandataire remet un décompte détaillé, les factures fournisseurs et les preuves de paiement. Seuls les montants effectivement réglés et justifiés sont remboursés, à l’euro près, sans marge, commission ni majoration. Les avances en attente de facture et les remboursements sont rapprochés séparément."} required /></label>
               <label>Début de validité<input name="effectiveOn" type="date" defaultValue={localToday()} required /></label>
               <label>Fin de validité<input name="expiresOn" type="date" required /></label>
-              <button disabled={saving}>{saving ? "Enregistrement…" : "Enregistrer le brouillon"}</button>
+              <button disabled={mandateBusyKeys.has("create")}>{mandateBusyKeys.has("create") ? "Enregistrement…" : "Enregistrer le brouillon"}</button>
             </form>}
+            {mandateFeedback?.key === "create" && <p role={mandateFeedback.kind === "error" ? "alert" : "status"} className={mandateFeedback.kind === "error" ? "ledger-error" : "mandate-feedback"}>{mandateFeedback.text}</p>}
             <p role="note">Le brouillon est verrouillé dès la première signature. Vérifiez les noms, e-mails, achats autorisés, plafond et conditions avant de le créer.</p>
           </details>}
           {selectedProject.can_edit && <details>
@@ -850,8 +903,9 @@ export default function ProjectWorkspace() {
                 <p role="note">Proposition non confirmée. Source : {mandateOcrProposal.source === "native_pdf_text" ? "texte PDF" : "OCR local Tesseract"}, page {mandateOcrProposal.page}. Vérifiez la ligne source avant import. Aucun envoi à LiteLLM.</p>
               </> : !mandateOcrBusy && <label>Plafond TTC facultatif (€)<input name="amountLimit" inputMode="decimal" /></label>}
               <p role="note">Le document est conservé comme pièce privée importée. L’application ne vérifie pas ses signatures et ne permet pas de le signer depuis ce parcours.</p>
-              <button disabled={saving}>{saving ? "Import…" : "Importer le mandat"}</button>
+              <button disabled={mandateBusyKeys.has("import")}>{mandateBusyKeys.has("import") ? "Import…" : "Importer le mandat"}</button>
             </form>
+            {mandateFeedback?.key === "import" && <p role={mandateFeedback.kind === "error" ? "alert" : "status"} className={mandateFeedback.kind === "error" ? "ledger-error" : "mandate-feedback"}>{mandateFeedback.text}</p>}
           </details>}
           {mandates.length ? mandates.map((mandate) => mandate.mandateData ? <details className="mandate-print" key={mandate.id}>
             <summary>{mandate.title} · {mandateStatusLabel(mandate)} · {mandate.signatures.length}/2 signatures</summary>
@@ -877,26 +931,54 @@ export default function ProjectWorkspace() {
             </article>
             <a className="ledger-link" href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf?inline=1`} target="_blank" rel="noreferrer">Ouvrir / imprimer le PDF versionné</a>
             <a className="ledger-link" href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf`}>Télécharger le PDF versionné</a>
-            {mandate.status === "draft" && selectedProject.can_edit && <button type="button" disabled={saving} onClick={() => void updateMandate(mandate, "ready_to_sign")}>Préparer à la signature</button>}
+            {selectedProject.can_edit && (mandate.status === "draft" || mandate.status === "to_sign") && mandate.signatures.length === 0 && !mandate.archivedAt && <details className="mandate-editor" key={`${mandate.id}-${mandate.contentSha256 ?? ""}`}>
+              <summary>Modifier le mandat</summary>
+              <form className="ledger-bar" onSubmit={(event) => void editMandate(event, mandate)}>
+                <label>Titre<input name="title" defaultValue={mandate.title} required maxLength={200} /></label>
+                {(["mandant", "mandataire"] as const).map((role) => {
+                  const party = mandate.mandateData!.parties[role];
+                  return <fieldset className="mandate-party-fields" key={role}>
+                    <legend>{role === "mandant" ? "Mandant" : "Mandataire"}</legend>
+                    <label>Nom<input name={`${role}Name`} defaultValue={party.name} required maxLength={200} /></label>
+                    <label>E-mail<input name={`${role}Email`} type="email" defaultValue={party.email} required maxLength={320} /></label>
+                    <label>Adresse<input name={`${role}Address`} defaultValue={party.address} required maxLength={500} /></label>
+                    <label>Statut<select name={`${role}Status`} defaultValue={party.partyStatus ?? "individual"}><option value="individual">Particulier</option><option value="professional">Professionnel</option></select></label>
+                    <label>Raison sociale<input name={`${role}CompanyName`} defaultValue={party.companyName ?? ""} maxLength={200} required={party.partyStatus === "professional"} /></label>
+                    <label>SIRET<input name={`${role}Siret`} defaultValue={party.siret ?? ""} inputMode="numeric" pattern="[0-9]{14}" maxLength={14} required={party.partyStatus === "professional"} /></label>
+                  </fieldset>;
+                })}
+                <label>Adresse du chantier<input name="address" defaultValue={mandate.mandateData.project.address} required maxLength={500} /></label>
+                <label>Objet des travaux<input name="purpose" defaultValue={mandate.mandateData.project.purpose} required maxLength={1000} /></label>
+                <label>Plafond d’achat TTC (€)<input name="amountLimit" inputMode="decimal" defaultValue={centsInput(mandate.mandateData.amountLimitCents)} required /></label>
+                <label>Achats autorisés (une ligne par poste)<textarea name="materials" rows={4} defaultValue={mandate.mandateData.authorizedMaterials.join("\n")} maxLength={12000} required /></label>
+                <label>Conditions du mandat<textarea name="terms" rows={7} defaultValue={mandate.mandateData.terms} maxLength={3000} required /></label>
+                <label>Début de validité<input name="effectiveOn" type="date" defaultValue={mandate.mandateData.effectiveOn} required /></label>
+                <label>Fin de validité<input name="expiresOn" type="date" defaultValue={mandate.mandateData.expiresOn} required /></label>
+                <button disabled={mandateBusyKeys.has(mandate.id)}>{mandateBusyKeys.has(mandate.id) ? "Enregistrement…" : "Enregistrer les modifications"}</button>
+              </form>
+            </details>}
+            {mandate.status === "draft" && selectedProject.can_edit && <button type="button" disabled={mandateBusyKeys.has(mandate.id)} onClick={() => void updateMandate(mandate, "ready_to_sign")}>{mandateBusyKeys.has(mandate.id) ? "Mise à jour…" : "Préparer à la signature"}</button>}
             {mandate.yourPartyRole && mandate.status === "to_sign" && !mandate.archivedAt && !mandate.signatures.some((signature) => signature.partyRole === mandate.yourPartyRole) && <form className="ledger-bar" onSubmit={(event) => void signMandate(event, mandate)}>
               <label>Nom affiché pour la signature<input name="signerName" defaultValue={mandate.mandateData.parties[mandate.yourPartyRole].name} required maxLength={200} /></label>
               <label>Image facultative de signature (visuelle)<input name="signatureImage" type="file" accept="image/jpeg,image/png,image/webp" /></label>
               <label className="checkbox-label"><input type="checkbox" name="consent" required /> J’ai lu le mandat, j’en accepte les conditions et je souhaite le signer électroniquement.</label>
-              <button disabled={saving}>{saving ? "Signature…" : "Signer ce mandat"}</button>
+              <button disabled={mandateBusyKeys.has(mandate.id)}>{mandateBusyKeys.has(mandate.id) ? "Signature…" : "Signer ce mandat"}</button>
             </form>}
-            {selectedProject.can_edit && <button type="button" disabled={saving} onClick={() => void updateMandate(mandate, mandate.archivedAt ? "restore" : "archive")}>{mandate.archivedAt ? "Restaurer le mandat" : "Archiver le mandat"}</button>}
+            {selectedProject.can_edit && <button type="button" className="secondary-button" disabled={mandateBusyKeys.has(mandate.id)} onClick={() => void updateMandate(mandate, mandate.archivedAt ? "restore" : "archive")}>{mandateBusyKeys.has(mandate.id) ? "Mise à jour…" : mandate.archivedAt ? "Restaurer depuis la corbeille" : "Mettre à la corbeille"}</button>}
+            {mandateFeedback?.key === mandate.id && <p role={mandateFeedback.kind === "error" ? "alert" : "status"} className={mandateFeedback.kind === "error" ? "ledger-error" : "mandate-feedback"}>{mandateFeedback.text}</p>}
           </details> : <details className="mandate-print" key={mandate.id}>
             <summary>{mandate.title} · {mandateStatusLabel(mandate)}{mandate.createdAt ? ` · ${new Date(mandate.createdAt).toLocaleDateString("fr-FR")}` : ""}</summary>
             <p>Document d’origine : {mandate.originalFilename ?? "PDF du mandat"}. Il est conservé comme document importé, sans validation automatique de son contenu ou de ses signatures.</p>
             {mandate.amountLimitCents && <p><strong>Plafond TTC :</strong> {formatEuroCents(mandate.amountLimitCents)} · {mandate.amountLimitReviewStatus === "confirmed" ? "vérifié manuellement" : "proposition OCR à vérifier"}</p>}
             {mandate.amountLimitEvidence && <p><strong>Extrait source OCR :</strong> {mandate.amountLimitEvidence}</p>}
-            {mandate.amountLimitReviewStatus === "needs_review" && selectedProject.can_edit && !mandate.archivedAt && <form className="ledger-bar" onSubmit={(event) => { event.preventDefault(); try { const amount = parseMandateAmountEdit(String(new FormData(event.currentTarget).get("reviewedAmount") ?? "")); if (!amount) throw new Error(); void updateMandate(mandate, "review_amount", amount); } catch { setError("Saisissez un plafond positif avant validation."); } }}>
+            {mandate.amountLimitReviewStatus === "needs_review" && selectedProject.can_edit && !mandate.archivedAt && <form className="ledger-bar" onSubmit={(event) => { event.preventDefault(); try { const amount = parseMandateAmountEdit(String(new FormData(event.currentTarget).get("reviewedAmount") ?? "")); if (!amount) throw new Error(); void updateMandate(mandate, "review_amount", amount); } catch { setMandateFeedback({ key: mandate.id, kind: "error", text: "Saisissez un plafond positif avant validation." }); } }}>
               <label>Vérifier / corriger le plafond (€)<input name="reviewedAmount" inputMode="decimal" defaultValue={centsInput(mandate.amountLimitCents ?? null)} required /></label>
-              <button disabled={saving}>Confirmer le montant vérifié</button>
+              <button disabled={mandateBusyKeys.has(mandate.id)}>{mandateBusyKeys.has(mandate.id) ? "Validation…" : "Confirmer le montant vérifié"}</button>
             </form>}
             <a className="ledger-link" href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf?inline=1`} target="_blank" rel="noreferrer">Ouvrir le PDF importé</a>
             <a className="ledger-link" href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf`}>Télécharger le PDF importé</a>
-            {selectedProject.can_edit && <button type="button" disabled={saving} onClick={() => void updateMandate(mandate, mandate.archivedAt ? "restore" : "archive")}>{mandate.archivedAt ? "Restaurer le mandat" : "Archiver le mandat"}</button>}
+            {selectedProject.can_edit && <button type="button" className="secondary-button" disabled={mandateBusyKeys.has(mandate.id)} onClick={() => void updateMandate(mandate, mandate.archivedAt ? "restore" : "archive")}>{mandateBusyKeys.has(mandate.id) ? "Mise à jour…" : mandate.archivedAt ? "Restaurer depuis la corbeille" : "Mettre à la corbeille"}</button>}
+            {mandateFeedback?.key === mandate.id && <p role={mandateFeedback.kind === "error" ? "alert" : "status"} className={mandateFeedback.kind === "error" ? "ledger-error" : "mandate-feedback"}>{mandateFeedback.text}</p>}
           </details>) : <p>Aucun mandat enregistré pour ce chantier.</p>}
           <p role="note">La signature enregistrée est liée au compte authentifié, à l’horodatage et à l’empreinte du contenu. Une image de signature est uniquement un élément visuel. Cette fonction ne fournit pas de signature électronique qualifiée. L’impression PDF passe par la fonction d’impression du navigateur.</p>
         </section>
@@ -930,6 +1012,8 @@ export default function ProjectWorkspace() {
 
         {selectedProject.can_edit && <section className="ledger-panel" aria-labelledby="add-movement-title">
           <h2 id="add-movement-title">Ajouter un mouvement</h2>
+          {movementError && <p role="alert" className="ledger-error">{movementError}</p>}
+          {movementMessage && <p role="status">{movementMessage}</p>}
           <form className="ledger-bar" onSubmit={addMovement}>
             <label>Type<select name="type" value={movementType} onChange={(event) => { setMovementType(event.target.value); if (event.target.value !== "supplier_payment" && event.target.value !== "supplier_refund") setMovementInvoiceId(""); }}>
               <option value="advance">Avance vers le mandataire</option><option value="reimbursement">Remboursement au mandataire</option>
@@ -940,7 +1024,7 @@ export default function ProjectWorkspace() {
             <label>Montant<input name="amount" inputMode="decimal" required /></label>
             <label>Facture liée<select name="invoiceId" value={movementInvoiceId} onChange={(event) => setMovementInvoiceId(event.target.value)} disabled={movementType !== "supplier_payment" && movementType !== "supplier_refund"} required={movementType === "supplier_payment" || movementType === "supplier_refund"}>
               <option value="">{movementType === "supplier_payment" ? "Choisir la facture payée" : movementType === "supplier_refund" ? "Choisir la facture remboursée" : "Aucune facture liée"}</option>
-              {detail.invoices.map((invoice) => <option key={invoice.id} value={invoice.id}>{invoice.supplierName} — {formatEuroCents(invoice.totalCents)}</option>)}
+              {detail.allInvoices.map((invoice) => <option key={invoice.id} value={invoice.id}>{invoice.supplierName} — {formatEuroCents(invoice.totalCents)}</option>)}
             </select></label>
             {movementType === "supplier_payment" && <p>Le paiement sera ajouté au registre annuel à la date indiquée. Choisissez d&apos;abord la facture correspondante.</p>}
             {movementType === "supplier_refund" && <p>N&apos;enregistrez ce mouvement que lorsque l&apos;argent a réellement été reçu. Un avoir imputé sur une facture future n&apos;est pas un encaissement et reste à rapprocher séparément. Le remboursement reçu est plafonné aux paiements enregistrés et ajouté au registre à vérifier, sans qualification fiscale automatique.</p>}
@@ -961,7 +1045,7 @@ export default function ProjectWorkspace() {
           </div>
           {visibleInvoices.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="project-invoices-title"><table><thead><tr><th>Fournisseur</th><th>Référence</th><th>Date</th><th>Total</th><th>Document</th><th>Lignes reconnues</th></tr></thead><tbody>{visibleInvoices.map((invoice) => <tr key={invoice.id}>
             <td>{invoice.supplierName}</td><td>{invoice.invoiceNumber || "-"}</td><td>{invoice.invoiceDate || "-"}</td><td>{formatEuroCents(invoice.totalCents)}</td>
-            <td><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">Prévisualiser</a> · à vérifier{selectedProject.can_edit && <><br /><button type="button" className="secondary-button" disabled={saving} onClick={() => void deleteProjectInvoice(invoice)}>Supprimer la facture</button></>}</td>
+            <td><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">Prévisualiser</a><br /><span>{invoice.extractionStatus === "confirmed" ? "Informations vérifiées" : "Informations à vérifier"}</span>{selectedProject.can_edit && <>{invoice.extractionStatus !== "confirmed" && <><br /><button type="button" className="secondary-button" disabled={saving} onClick={() => void confirmInvoiceReview(invoice)}>Confirmer les informations affichées</button></>}<br /><button type="button" className="secondary-button" disabled={saving} onClick={() => void deleteProjectInvoice(invoice)}>Supprimer la facture</button></>}</td>
             <td><details><summary>{invoice.lineItems.length} ligne(s)</summary>
               {invoice.lineItems.length ? <div className="ledger-table" tabIndex={0} role="region" aria-label="Lignes reconnues de la facture"><table><thead><tr><th>Ligne</th><th>Désignation</th><th>Quantité</th><th>Prix unitaire</th><th>Total ligne</th><th>Base</th><th>Origine / confiance</th><th>Revue</th><th>Action</th></tr></thead><tbody>{invoice.lineItems.map((line) => <tr key={line.id}>
                 <td>{line.lineNumber}{line.sourcePage ? ` · p. ${line.sourcePage}` : ""}</td><td>{line.description}</td>
@@ -985,7 +1069,8 @@ export default function ProjectWorkspace() {
 <button disabled={saving}>Enregistrer</button></form></details>}</td>
               </tr>)}</tbody></table></div> : <p>Aucune ligne extraite pour le moment.</p>}
             </details></td>
-          </tr>)}</tbody></table></div> : <p>{detail.invoices.length ? "Aucune facture ne correspond à ces filtres." : "Aucune facture enregistrée pour ce chantier."}</p>}
+          </tr>)}</tbody></table></div> : <p>{detail.invoiceCount ? "Aucune facture ne correspond à ces filtres." : "Aucune facture enregistrée pour ce chantier."}</p>}
+          <p role="note">La confirmation porte sur le fournisseur, la référence, la date et le total affichés. Elle ne confirme pas les lignes reconnues. Les paiements enregistrés affectent le pot de débours ; confirmer les informations d’une facture ne crée ni ne modifie un paiement et ne change pas la trésorerie.</p>
         </section>
         {!!detail.attachments?.length && <section className="ledger-panel" aria-labelledby="accounting-attachments">
             <h2 id="accounting-attachments">Justificatifs de la comptabilité</h2>
