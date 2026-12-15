@@ -713,7 +713,9 @@ test("mobile project mandate draft and PDF actions stay accessible", async ({ pa
   await expect(mandates.getByRole("textbox", { name: "Adresse du chantier" })).toHaveValue(/1 rue de test/);
   await expect(mandates.getByRole("button", { name: "Enregistrer le brouillon" })).toBeVisible();
 
-  await mandates.getByText("Mandat fictif pour la rénovation · À signer · 0/2 signatures", { exact: true }).press("Enter");
+  const mandateSummary = mandates.locator("details.mandate-print summary").filter({ hasText: "Mandat fictif pour la rénovation" });
+  await expect(mandateSummary).toContainText("À signer · 0/2 signatures");
+  await mandateSummary.press("Enter");
   await expect(mandates.getByRole("heading", { name: "Mandat spécial de débours" })).toBeVisible();
   await expect(mandates.getByRole("checkbox", { name: /J’ai lu le mandat/ })).not.toBeChecked();
   await expect(mandates.getByRole("link", { name: "Ouvrir / imprimer le PDF versionné" })).toHaveAttribute(
@@ -728,17 +730,19 @@ test("mobile project mandate draft and PDF actions stay accessible", async ({ pa
 test("an owner can create a visible draft, prepare it for signing, archive it, and restore it", async ({ page }) => {
   await openMobileProject(page, { withInitialMandate: false });
   const mandates = page.getByRole("region", { name: "Mandats de débours" });
-  await mandates.getByText("Créer un brouillon de mandat", { exact: true }).press("Enter");
-  await mandates.locator('input[name="mandataireName"]').fill("Mandataire de test");
-  await mandates.locator('input[name="mandataireEmail"]').fill("mandataire@example.invalid");
-  await mandates.locator('input[name="mandataireAddress"]').fill("3 rue fictive");
-  await mandates.locator('input[name="purpose"]').fill("Travaux de peinture");
-  await mandates.locator('input[name="amountLimit"]').fill("1 200,00");
-  await mandates.locator('textarea[name="materials"]').fill("Peinture");
-  await mandates.locator('input[name="expiresOn"]').fill("2027-01-31");
-  await mandates.getByRole("button", { name: "Enregistrer le brouillon" }).click();
+  const draftDisclosure = mandates.locator("details").filter({ hasText: "Créer un brouillon de mandat" });
+  await draftDisclosure.locator("summary").press("Enter");
+  const draftForm = draftDisclosure.locator("form");
+  await draftForm.locator('input[name="mandataireName"]').fill("Mandataire de test");
+  await draftForm.locator('input[name="mandataireEmail"]').fill("mandataire@example.invalid");
+  await draftForm.locator('input[name="mandataireAddress"]').fill("3 rue fictive");
+  await draftForm.locator('input[name="purpose"]').fill("Travaux de peinture");
+  await draftForm.locator('input[name="amountLimit"]').fill("1 200,00");
+  await draftForm.locator('textarea[name="materials"]').fill("Peinture");
+  await draftForm.locator('input[name="expiresOn"]').fill("2027-01-31");
+  await draftForm.getByRole("button", { name: "Enregistrer le brouillon" }).click();
 
-  const mandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat de débours - Rénovation d’un appartement fictif" });
+  const mandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat de débours" });
   await expect(mandate).toContainText("Brouillon · 0/2 signatures");
   await mandate.getByRole("button", { name: "Préparer à la signature" }).click();
   await expect(mandate).toContainText("À signer · 0/2 signatures");
@@ -753,19 +757,21 @@ test("an owner can create a visible draft, prepare it for signing, archive it, a
 test("a PDF text ceiling is editable before import and remains marked for review", async ({ page }) => {
   await openMobileProject(page, { withInitialMandate: false });
   const mandates = page.getByRole("region", { name: "Mandats de débours" });
-  await mandates.getByText("Importer un mandat PDF déjà reçu", { exact: true }).press("Enter");
-  await mandates.locator('input[name="title"]').fill("Mandat avec plafond fictif");
-  await mandates.locator('input[name="file"]').setInputFiles({
+  const importDisclosure = mandates.locator("details").filter({ hasText: "Importer un mandat PDF déjà reçu" });
+  await importDisclosure.locator("summary").press("Enter");
+  const importForm = importDisclosure.locator("form");
+  await importForm.locator('input[name="title"]').fill("Mandat avec plafond fictif");
+  await importForm.locator('input[name="file"]').setInputFiles({
     name: "mandate.pdf",
     mimeType: "application/pdf",
     buffer: makeTextPdf("Plafond maximal autorise TTC : 250,00 EUR"),
   });
-  await expect(mandates.getByText(/Proposition OCR locale, page 1/)).toBeVisible({ timeout: 15_000 });
-  await expect(mandates.locator('input[name="amountLimit"]')).toHaveValue("250,00");
-  await expect(mandates.getByText(/Source : texte PDF, page 1/)).toBeVisible();
+  await expect(importForm.getByText(/Proposition OCR locale, page 1/)).toBeVisible({ timeout: 15_000 });
+  await expect(importForm.locator('input[name="amountLimit"]')).toHaveValue("250,00");
+  await expect(importForm.getByText(/Source : texte PDF, page 1/)).toBeVisible();
 
-  await mandates.locator('input[name="amountLimit"]').fill("275,00");
-  await mandates.getByRole("button", { name: "Importer le mandat" }).click();
+  await importForm.locator('input[name="amountLimit"]').fill("275,00");
+  await importForm.getByRole("button", { name: "Importer le mandat" }).click();
 
   const imported = mandates.locator("details.mandate-print").filter({ hasText: "Mandat avec plafond fictif" });
   await expect(imported).toContainText("Importé");
