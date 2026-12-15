@@ -6,7 +6,7 @@ import type { FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
-import { extractInvoiceLocally, extractInvoiceWithLiteLLM, extractMandateAmountProposal, invoiceOcrNeedsSecondPass, parseMandateAmountEdit, type InvoiceOcrResult } from "./invoice-ocr";
+import { extractInvoiceLocally, extractInvoiceWithLiteLLM, extractMandateAmountProposal, invoiceOcrNeedsSecondPass, parseMandateAmountEdit, type InvoiceOcrResult, type MandateAmountProposal } from "./invoice-ocr";
 
 type Session = {
   workspaces: Array<{ workspace_id: string; workspace_name: string; role: "owner" | "administrator" }>;
@@ -132,7 +132,7 @@ export default function ProjectWorkspace() {
   const [createdInvitationEmail, setCreatedInvitationEmail] = useState("");
   const [mandates, setMandates] = useState<Mandate[]>([]);
   const [includeArchivedMandates, setIncludeArchivedMandates] = useState(false);
-  const [mandateOcrProposal, setMandateOcrProposal] = useState<{ amountCents: number; page: number; evidence: string } | null>(null);
+  const [mandateOcrProposal, setMandateOcrProposal] = useState<MandateAmountProposal | null>(null);
   const [mandateOcrBusy, setMandateOcrBusy] = useState(false);
   const [mandateOcrMessage, setMandateOcrMessage] = useState("");
   const projectMovementAttempt = useRef<{ fingerprint: string; key: string; evidenceDocumentId: string | null } | null>(null);

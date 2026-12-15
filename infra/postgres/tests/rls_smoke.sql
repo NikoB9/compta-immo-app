@@ -168,6 +168,8 @@ SET ROLE app_runtime;
 SET app.actor_user_id = '10000000-0000-4000-8000-000000000001';
 UPDATE app.project_mandate SET archived_at = now(), archived_by = '10000000-0000-4000-8000-000000000001'
 WHERE id = '80000000-0000-4000-8000-000000000002';
+UPDATE app.project_mandate SET archived_at = now(), archived_by = '10000000-0000-4000-8000-000000000001'
+WHERE id = '80000000-0000-4000-8000-000000000001';
 DO $$ BEGIN
   BEGIN
     UPDATE app.project_mandate SET title = 'Changed after signing' WHERE id = '80000000-0000-4000-8000-000000000002';
@@ -197,6 +199,8 @@ DO $$ BEGIN
   END;
 END $$;
 SET app.actor_user_id = '10000000-0000-4000-8000-000000000001';
+UPDATE app.project_mandate SET archived_at = NULL, archived_by = NULL
+WHERE id = '80000000-0000-4000-8000-000000000001';
 UPDATE app.project_mandate SET archived_at = NULL, archived_by = NULL
 WHERE id = '80000000-0000-4000-8000-000000000002';
 INSERT INTO app.project_mandate_signature

@@ -1,6 +1,29 @@
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
+function makeTextPdf(text: string) {
+  const escapedText = text.replaceAll("\\", "\\\\").replaceAll("(", "\\(").replaceAll(")", "\\)");
+  const stream = `BT /F1 14 Tf 50 750 Td (${escapedText}) Tj ET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Length ${Buffer.byteLength(stream, "ascii")} >>\nstream\n${stream}\nendstream`,
+  ];
+  let document = "%PDF-1.4\n";
+  const offsets = [0];
+  for (const [index, object] of objects.entries()) {
+    offsets.push(Buffer.byteLength(document, "ascii"));
+    document += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  const xrefOffset = Buffer.byteLength(document, "ascii");
+  document += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets.slice(1)) document += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  document += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+  return Buffer.from(document, "ascii");
+}
+
 const session = {
   email: "test@example.invalid",
   workspaces: [{ workspace_id: "workspace-test", workspace_name: "Espace fictif", role: "owner" }],
@@ -403,7 +426,7 @@ test("mobile action links remain easy to tap and stay within the viewport", asyn
   expect(await link.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 });
 
-async function openMobileProject(page: Page) {
+async function openMobileProject(page: Page, options: { withInitialMandate?: boolean } = {}) {
   const project = {
     id: "project-test",
     workspace_id: "workspace-test",
@@ -464,6 +487,23 @@ async function openMobileProject(page: Page) {
     yourPartyRole: "mandant",
     signatures: [],
   };
+  type MandateMock = {
+    id: string;
+    title: string;
+    status: string;
+    mandateData: unknown;
+    contentSha256: string | null;
+    yourPartyRole: "mandant" | "mandataire" | null;
+    signatures: Array<{ partyRole: "mandant" | "mandataire"; signerEmail: string; signerName: string; signedAt: string; signatureImageDocumentId: string | null }>;
+    imported?: boolean;
+    archivedAt?: string | null;
+    sourceDocumentId?: string | null;
+    originalFilename?: string;
+    amountLimitCents?: number | null;
+    amountLimitReviewStatus?: "needs_review" | "confirmed" | null;
+    amountLimitEvidence?: string | null;
+  };
+  const mandateRecords: MandateMock[] = options.withInitialMandate === false ? [] : [mandate];
   const projectPath = `/api/projects/${project.id}`;
 
   await page.setViewportSize({ width: 320, height: 740 });
@@ -474,7 +514,61 @@ async function openMobileProject(page: Page) {
     if (pathname === "/api/profile") return route.fulfill({ json: profile });
     if (pathname === "/api/projects") return route.fulfill({ json: [project] });
     if (pathname === `${projectPath}/invitations`) return route.fulfill({ json: { invitations: [] } });
-    if (pathname === `${projectPath}/mandates`) return route.fulfill({ json: [mandate] });
+    if (pathname === `${projectPath}/mandates` && request.method() === "GET") return route.fulfill({ json: mandateRecords });
+    if (pathname === `${projectPath}/mandates` && request.method() === "POST") {
+      const body = request.postDataJSON();
+      const created = {
+        ...mandate,
+        id: "mandate-created",
+        title: body.title,
+        mandateData: body.mandateData,
+        status: "draft",
+        imported: false,
+        archivedAt: null,
+        yourPartyRole: "mandant",
+        signatures: [],
+      };
+      mandateRecords.unshift(created);
+      return route.fulfill({ status: 201, json: created });
+    }
+    if (pathname === `${projectPath}/mandates/import` && request.method() === "POST") {
+      const multipart = request.postDataBuffer()?.toString("utf8") ?? "";
+      const amountMatch = multipart.match(/name="amountLimitCents"\r\n\r\n(\d+)/);
+      const evidenceMatch = multipart.match(/name="amountLimitEvidence"\r\n\r\n([^\r\n]+)/);
+      const imported = {
+        ...mandate,
+        id: "mandate-imported",
+        title: multipart.match(/name="title"\r\n\r\n([^\r\n]+)/)?.[1] ?? "PDF importé",
+        mandateData: null,
+        contentSha256: null,
+        status: "imported",
+        imported: true,
+        sourceDocumentId: "mandate-pdf",
+        originalFilename: "mandate.pdf",
+        amountLimitCents: amountMatch ? Number(amountMatch[1]) : null,
+        amountLimitReviewStatus: amountMatch ? "needs_review" as const : null,
+        amountLimitEvidence: evidenceMatch?.[1] ?? null,
+        archivedAt: null,
+        yourPartyRole: null,
+        signatures: [],
+      };
+      mandateRecords.unshift(imported);
+      return route.fulfill({ status: 201, json: imported });
+    }
+    if (pathname.startsWith(`${projectPath}/mandates/`) && request.method() === "PATCH") {
+      const id = pathname.split("/").at(-1);
+      const target = mandateRecords.find((item) => item.id === id);
+      if (!target) return route.fulfill({ status: 404, json: { error: "Mandat introuvable" } });
+      const body = request.postDataJSON();
+      if (body.action === "ready_to_sign") target.status = "to_sign";
+      if (body.action === "archive") target.archivedAt = "2026-12-15T12:00:00.000Z";
+      if (body.action === "restore") target.archivedAt = null;
+      if (body.action === "review_amount") {
+        target.amountLimitCents = body.amountLimitCents;
+        target.amountLimitReviewStatus = "confirmed";
+      }
+      return route.fulfill({ json: { action: body.action } });
+    }
     if (pathname === `${projectPath}/invoices/${invoice.id}/lines/${line.id}` && request.method() === "PATCH") {
       const { description, reviewStatus } = request.postDataJSON();
       Object.assign(line, { description, reviewStatus });
@@ -629,4 +723,53 @@ test("mobile project mandate draft and PDF actions stay accessible", async ({ pa
     "href", "/api/projects/project-test/mandates/mandate-test/pdf",
   );
   await expectAccessibleMobileProject(page);
+});
+
+test("an owner can create a visible draft, prepare it for signing, archive it, and restore it", async ({ page }) => {
+  await openMobileProject(page, { withInitialMandate: false });
+  const mandates = page.getByRole("region", { name: "Mandats de débours" });
+  await mandates.getByText("Créer un brouillon de mandat", { exact: true }).press("Enter");
+  await mandates.locator('input[name="mandataireName"]').fill("Mandataire de test");
+  await mandates.locator('input[name="mandataireEmail"]').fill("mandataire@example.invalid");
+  await mandates.locator('input[name="mandataireAddress"]').fill("3 rue fictive");
+  await mandates.locator('input[name="purpose"]').fill("Travaux de peinture");
+  await mandates.locator('input[name="amountLimit"]').fill("1 200,00");
+  await mandates.locator('textarea[name="materials"]').fill("Peinture");
+  await mandates.locator('input[name="expiresOn"]').fill("2027-01-31");
+  await mandates.getByRole("button", { name: "Enregistrer le brouillon" }).click();
+
+  const mandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat de débours - Rénovation d’un appartement fictif" });
+  await expect(mandate).toContainText("Brouillon · 0/2 signatures");
+  await mandate.getByRole("button", { name: "Préparer à la signature" }).click();
+  await expect(mandate).toContainText("À signer · 0/2 signatures");
+
+  await mandates.getByLabel("Afficher les mandats archivés").check();
+  await mandate.getByRole("button", { name: "Archiver le mandat" }).click();
+  await expect(mandate).toContainText("Archivé");
+  await mandate.getByRole("button", { name: "Restaurer le mandat" }).click();
+  await expect(mandate).toContainText("À signer · 0/2 signatures");
+});
+
+test("a PDF text ceiling is editable before import and remains marked for review", async ({ page }) => {
+  await openMobileProject(page, { withInitialMandate: false });
+  const mandates = page.getByRole("region", { name: "Mandats de débours" });
+  await mandates.getByText("Importer un mandat PDF déjà reçu", { exact: true }).press("Enter");
+  await mandates.locator('input[name="title"]').fill("Mandat avec plafond fictif");
+  await mandates.locator('input[name="file"]').setInputFiles({
+    name: "mandate.pdf",
+    mimeType: "application/pdf",
+    buffer: makeTextPdf("Plafond maximal autorise TTC : 250,00 EUR"),
+  });
+  await expect(mandates.getByText(/Proposition OCR locale, page 1/)).toBeVisible({ timeout: 15_000 });
+  await expect(mandates.locator('input[name="amountLimit"]')).toHaveValue("250,00");
+  await expect(mandates.getByText(/Source : texte PDF, page 1/)).toBeVisible();
+
+  await mandates.locator('input[name="amountLimit"]').fill("275,00");
+  await mandates.getByRole("button", { name: "Importer le mandat" }).click();
+
+  const imported = mandates.locator("details.mandate-print").filter({ hasText: "Mandat avec plafond fictif" });
+  await expect(imported).toContainText("Importé");
+  await expect(imported).toContainText("275,00");
+  await expect(imported).toContainText("proposition OCR à vérifier");
+  await expect(imported.getByRole("textbox", { name: "Vérifier / corriger le plafond (€)" })).toHaveValue("275,00");
 });
