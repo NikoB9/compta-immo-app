@@ -14,13 +14,13 @@ export async function DELETE(request: Request, { params }: RouteContext) {
       if (!project.rows[0]) throw new LedgerRequestError("Chantier introuvable.", 404);
       await requireOwnedWorkspace(client, project.rows[0].workspace_id);
       const deleted = await client.query(
-        `DELETE FROM app.project_invitation
-         WHERE id = $1 AND project_id = $2 AND accepted_at IS NULL
+        `UPDATE app.project_invitation SET revoked_at = now(), expires_at = least(expires_at, now())
+         WHERE id = $1 AND project_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL
          RETURNING id`,
         [invitationId, projectId],
       );
       if (!deleted.rows[0]) throw new LedgerRequestError("Invitation en attente introuvable.", 404);
-      await appendAuditEvent(client, project.rows[0].workspace_id, actorId, "project_invitation_revoked", invitationId, {}, "project_invitation");
+      await appendAuditEvent(client, project.rows[0].workspace_id, actorId, "project_invitation_revoked", invitationId, { projectId }, "project_invitation");
       return { revoked: true };
     });
     return Response.json(result, { headers: { "Cache-Control": "private, no-store" } });

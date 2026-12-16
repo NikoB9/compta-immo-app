@@ -7,6 +7,7 @@ import Image from "next/image";
 import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
 import { extractInvoiceLocally, extractMandateAmountProposal, parseMandateAmountEdit, type MandateAmountProposal } from "./invoice-ocr";
 import { InvoiceCorrection, InvoiceProjectChange, type RunAction } from "../invoice-actions";
+import InvitationLink, { type CreatedInvitation } from "../invitation-link";
 import { InvoiceReaderStatus, ocrPayload, useInvoiceReader } from "../invoice-reader";
 import { centsInput, requestJson } from "../request-json";
 import type { Building, Project, ReusableProfile } from "./project-types";
@@ -21,7 +22,7 @@ type Movement = {
   paidBy: "owner" | "mandatary" | "other";
   receivedBy: "owner" | "mandatary" | "other" | null;
 };
-type ProjectInvitation = { id: string; email: string; expiresAt: string; acceptedAt: string | null; createdAt: string; userId: string | null };
+type ProjectInvitation = { id: string; email: string; expiresAt: string; acceptedAt: string | null; revokedAt?: string | null; createdAt: string; userId: string | null };
 type Mandate = {
   id: string; title: string; status?: "imported" | "draft" | "to_sign" | "signed"; imported?: boolean; archivedAt?: string | null; sourceDocumentId?: string | null; originalFilename?: string | null; createdAt?: string; amountLimitCents?: number | null; amountLimitReviewStatus?: "needs_review" | "confirmed" | null; amountLimitEvidence?: string | null; mandateData: {
     parties: Record<"mandant" | "mandataire", {
@@ -125,8 +126,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
   const [movementInvoiceId, setMovementInvoiceId] = useState("");
   const [projectInvitations, setProjectInvitations] = useState<ProjectInvitation[]>([]);
   const [inviteEmail, setInviteEmail] = useState("");
-  const [createdInvitationUrl, setCreatedInvitationUrl] = useState("");
-  const [createdInvitationEmail, setCreatedInvitationEmail] = useState("");
+  const [createdInvitation, setCreatedInvitation] = useState<CreatedInvitation | null>(null);
   const [mandates, setMandates] = useState<Mandate[]>([]);
   const [mandateBusyKeys, setMandateBusyKeys] = useState<Set<string>>(() => new Set());
   const [mandateFeedback, setMandateFeedback] = useState<{ key: string; kind: "success" | "error"; text: string } | null>(null);
@@ -235,7 +235,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
         idempotencyKey: attempt.key,
       }) as { id: string };
       if (reader.ocr) {
-        await requestJson(`/api/projects/${encodeURIComponent(selectedProject.id)}/invoices/${encodeURIComponent(invoice.id)}/ocr`, "POST", ocrPayload(reader.ocr, invoiceInput));
+        await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/ocr`, "POST", { workspaceId, ...ocrPayload(reader.ocr, invoiceInput) });
       }
       setDetail(await requestJson(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
       projectInvoiceAttempt.current = null;
@@ -267,7 +267,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
         reviewStatus: status,
       });
       setDetail(await requestJson(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
-      setMessage("Ligne mise à jour; le statut de revue est enregistré.");
+      setMessage("Ligne mise à jour. Le statut de revue est enregistré.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "La correction de la ligne a échoué."); }
     finally { setSaving(false); }
   }
@@ -368,6 +368,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
       projectMovementAttempt.current = { fingerprint, key: crypto.randomUUID(), evidenceDocumentId: null };
     }
     const attempt = projectMovementAttempt.current;
+    setMessage("");
     try { sessionStorage.setItem(storageKey, JSON.stringify(attempt)); } catch { /* The request still uses its in-memory key. */ }
     setSaving(true);
     try {
@@ -388,7 +389,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
       form.reset();
       setMovementType("advance");
       setMovementInvoiceId("");
-      setMovementMessage("Mouvement de débours enregistré; la situation du pot a été actualisée.");
+      setMovementMessage("Mouvement enregistré. La situation du pot est à jour.");
     } catch (cause) { setMovementError(cause instanceof Error ? cause.message : "Enregistrement impossible."); }
     finally { setSaving(false); }
   }
@@ -405,16 +406,12 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     } finally { setSaving(false); }
   }
 
-  async function inviteToProject(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setSaving(true); setError(""); setMessage(""); setCreatedInvitationUrl("");
+  async function invite(email: string, renew: boolean) {
+    setSaving(true); setError(""); setMessage(""); setCreatedInvitation(null);
     try {
-      const result = await requestJson(`/api/projects/${encodeURIComponent(selectedProject.id)}/invitations`, "POST", { email: inviteEmail }) as {
-        id: string; email: string; expiresAt: string; invitationUrl: string;
-      };
-      setProjectInvitations((current) => [{ id: result.id, email: result.email, expiresAt: result.expiresAt, acceptedAt: null, createdAt: new Date().toISOString(), userId: null }, ...current]);
-      setCreatedInvitationUrl(result.invitationUrl);
-      setCreatedInvitationEmail(result.email);
+      const path = `/api/projects/${encodeURIComponent(selectedProject.id)}/invitations`;
+      setCreatedInvitation(await requestJson<CreatedInvitation>(path, "POST", { email, renew }));
+      setProjectInvitations((await requestJson<{ invitations: ProjectInvitation[] }>(path)).invitations);
       setInviteEmail("");
       setMessage("Invitation créée. Transmettez le lien uniquement à l’adresse invitée.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Création de l’invitation impossible."); }
@@ -425,7 +422,8 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     setSaving(true); setError(""); setMessage("");
     try {
       await requestJson(`/api/projects/${encodeURIComponent(selectedProject.id)}/invitations/${encodeURIComponent(invitationId)}`, "DELETE");
-      setProjectInvitations((current) => current.filter((invitation) => invitation.id !== invitationId));
+      setCreatedInvitation(null);
+      setProjectInvitations((current) => current.map((invitation) => invitation.id === invitationId ? { ...invitation, revokedAt: new Date().toISOString() } : invitation));
       setMessage("Invitation en attente révoquée.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Révocation impossible."); }
     finally { setSaving(false); }
@@ -439,16 +437,6 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
       setMessage("Accès retiré de ce chantier.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Retrait de l'accès impossible."); }
     finally { setSaving(false); }
-  }
-
-  async function copyInvitationLink() {
-    if (!createdInvitationUrl) return;
-    try {
-      await navigator.clipboard.writeText(createdInvitationUrl);
-      setMessage("Lien copié.");
-    } catch {
-      setError("Copie impossible. Sélectionnez le lien et copiez-le manuellement.");
-    }
   }
 
   async function createMandate(event: FormEvent<HTMLFormElement>) {
@@ -728,7 +716,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
           {visibleInvoices.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="project-invoices-title"><table><thead><tr><th>Fournisseur</th><th>Référence</th><th>Date</th><th>Total</th><th>Document et actions</th><th>Lignes reconnues</th></tr></thead><tbody>{visibleInvoices.map((invoice) => <tr key={invoice.id}>
             <td>{invoice.supplierName}</td><td>{invoice.invoiceNumber || "-"}</td><td>{invoice.invoiceDate || "-"}</td><td>{formatEuroCents(invoice.totalCents)}</td>
             <td><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">Prévisualiser</a><br /><span>{invoice.extractionStatus === "confirmed" ? "Informations vérifiées" : "Informations à vérifier"}</span>{selectedProject.can_edit && <>{invoice.extractionStatus !== "confirmed" && <><br /><button type="button" className="secondary-button" disabled={saving} onClick={() => void confirmInvoiceReview(invoice)}>Confirmer les informations affichées</button></>}<br /><button type="button" className="secondary-button" disabled={saving} onClick={() => void deleteProjectInvoice(invoice)}>Supprimer la facture</button>
-              <InvoiceCorrection invoice={invoice} workspaceId={workspaceId} busy={saving} run={run} />
+              <InvoiceCorrection invoice={invoice} workspaceId={workspaceId} aiAvailable={reader.ai.available} busy={saving} run={run} />
               <InvoiceProjectChange invoiceId={invoice.id} workspaceId={workspaceId} projectId={selectedProject.id} projects={projects.filter((item) => item.building_id === selectedProject.building_id && item.status === "active")} busy={saving} run={run} />
             </>}</td>
             <td><details><summary>{invoice.lineItems.length} ligne(s)</summary>
@@ -932,19 +920,18 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
 
         {selectedProject.can_edit && <section className="ledger-panel" aria-labelledby="project-invitations-title">
           <h2 id="project-invitations-title">Accès invités à ce chantier</h2>
-          <form className="ledger-bar" onSubmit={inviteToProject}>
+          <form className="ledger-bar" onSubmit={(event) => { event.preventDefault(); void invite(inviteEmail, false); }}>
             <label>Adresse e-mail<input type="email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} required maxLength={320} /></label>
             <button disabled={saving || !inviteEmail.trim()}>{saving ? "Création…" : "Créer une invitation"}</button>
           </form>
-          <p role="note">L’adresse doit aussi être autorisée dans la politique Cloudflare Access du site. L’invité ne verra que ce chantier et y disposera d’un accès en lecture seule.</p>
-          {createdInvitationUrl && <div className="ledger-bar">
-            <label>Lien à transmettre<input readOnly value={createdInvitationUrl} onFocus={(event) => event.currentTarget.select()} /></label>
-            <button type="button" onClick={() => void copyInvitationLink()}>Copier le lien</button>
-            <a href={`mailto:${encodeURIComponent(createdInvitationEmail)}?subject=${encodeURIComponent(`Invitation au chantier ${selectedProject.name}`)}&body=${encodeURIComponent(`Acceptez l'invitation avec ce lien : ${createdInvitationUrl}`)}`}>Préparer un e-mail</a>
-          </div>}
+          <p role="note">L’adresse doit aussi être autorisée dans la politique Cloudflare Access du site. L’invité ne verra que ce chantier et y disposera d’un accès en lecture seule. <a href="/administration">Gérer tous les utilisateurs</a></p>
+          {createdInvitation && <InvitationLink key={createdInvitation.invitationUrl} invitation={createdInvitation} projectName={selectedProject.name} />}
           {projectInvitations.length ? <ul>{projectInvitations.map((invitation) => <li key={invitation.id}>
-            {invitation.email} — {invitation.acceptedAt ? invitation.userId ? "Acceptée" : "Accès retiré" : new Date(invitation.expiresAt) <= new Date() ? "Expirée" : "En attente"}
-            {!invitation.acceptedAt && <button type="button" disabled={saving} onClick={() => void revokeProjectInvitation(invitation.id)}>Révoquer</button>}
+            {invitation.email} — {invitation.acceptedAt ? invitation.userId ? "Acceptée" : "Accès retiré" : invitation.revokedAt ? "Révoquée" : new Date(invitation.expiresAt) <= new Date() ? "Expirée" : "En attente"}
+            {!invitation.acceptedAt && <>
+              {" "}<button type="button" className="secondary-button" disabled={saving} onClick={() => void invite(invitation.email, true)}>Renouveler</button>
+              {!invitation.revokedAt && <>{" "}<button type="button" className="secondary-button" disabled={saving} onClick={() => void revokeProjectInvitation(invitation.id)}>Révoquer</button></>}
+            </>}
             {invitation.acceptedAt && invitation.userId && <button type="button" disabled={saving} onClick={() => void revokeProjectMember(invitation.userId!)}>Retirer l&apos;accès</button>}
           </li>)}</ul> : <p>Aucune invitation créée pour ce chantier.</p>}
         </section>}

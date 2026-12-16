@@ -9,6 +9,7 @@ export const runtime = "nodejs";
 export async function GET(request: Request) {
   try {
     const session = await withAuthenticatedActor(request, async (client, identity) => {
+      await client.query("SELECT app_private.note_visit()");
       const workspaces = await client.query<{
         workspace_id: string;
         workspace_name: string;

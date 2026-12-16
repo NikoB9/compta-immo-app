@@ -79,7 +79,7 @@ test("the debours pot refreshes after an advance and follows the selected suppli
   await form.getByLabel("Paiement en liquide").check();
   await form.getByRole("button", { name: "Ajouter le mouvement" }).click();
   await expect(potCash()).toContainText("100,00");
-  await expect(page.locator("section[aria-labelledby='add-movement-title']").getByRole("status")).toContainText("situation du pot a été actualisée");
+  await expect(page.locator("section[aria-labelledby='add-movement-title']").getByRole("status")).toContainText("situation du pot est à jour");
 
   await page.getByLabel("Fournisseur, référence ou produit").fill("aucun résultat");
   await expect(page.getByRole("heading", { name: "Factures (0 / 1)" })).toBeVisible();

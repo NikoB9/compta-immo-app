@@ -344,7 +344,7 @@ test("profile fields have programmatic labels and pass the WCAG 2.2 A/AA audit",
   await expect(skipLink).toBeVisible();
   const navigation = page.getByRole("navigation", { name: "Navigation principale" });
   const links = await navigation.getByRole("link").all();
-  expect(links).toHaveLength(6);
+  expect(links).toHaveLength(7);
   for (const link of links) {
     await expect(link).toBeInViewport({ ratio: 1 });
     await page.keyboard.press("Tab");

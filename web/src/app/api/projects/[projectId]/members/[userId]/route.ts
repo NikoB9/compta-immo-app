@@ -18,7 +18,7 @@ export async function DELETE(request: Request, { params }: RouteContext) {
         [projectId, userId],
       );
       if (!removed.rows[0]) throw new LedgerRequestError("Membre invité introuvable dans ce chantier.", 404);
-      await appendAuditEvent(client, project.rows[0].workspace_id, actorId, "project_membership_revoked", projectId, {}, "construction_project");
+      await appendAuditEvent(client, project.rows[0].workspace_id, actorId, "project_membership_revoked", projectId, { userId, projectId }, "construction_project");
       return { revoked: true };
     });
     return Response.json(result, { headers: { "Cache-Control": "private, no-store" } });

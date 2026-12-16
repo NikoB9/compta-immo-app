@@ -17,15 +17,15 @@ export async function GET(request: Request, { params }: RouteContext) {
     if (!isUuid(projectId)) throw new LedgerRequestError("Chantier introuvable.", 404);
     const invitations = await withAuthenticatedActor(request, async (client) => {
       await ownerProjectWorkspace(client, projectId);
-      const result = await client.query<{ id: string; email: string; expires_at: string; accepted_at: string | null; created_at: string; user_id: string | null }>(
-        `SELECT i.id, i.email, i.expires_at::text, i.accepted_at::text, i.created_at::text, m.user_id
+      const result = await client.query<{ id: string; email: string; expires_at: string; accepted_at: string | null; revoked_at: string | null; created_at: string; user_id: string | null }>(
+        `SELECT i.id, i.email, i.expires_at::text, i.accepted_at::text, i.revoked_at::text, i.created_at::text, m.user_id
          FROM app.project_invitation i
          LEFT JOIN app.project_membership m ON m.project_id = i.project_id AND m.user_id = i.accepted_user_id
          WHERE i.project_id = $1
          ORDER BY i.created_at DESC LIMIT 100`,
         [projectId],
       );
-      return result.rows.map((row) => ({ id: row.id, email: row.email, expiresAt: row.expires_at, acceptedAt: row.accepted_at, createdAt: row.created_at, userId: row.user_id }));
+      return result.rows.map((row) => ({ id: row.id, email: row.email, expiresAt: row.expires_at, acceptedAt: row.accepted_at, revokedAt: row.revoked_at, createdAt: row.created_at, userId: row.user_id }));
     });
     return json({ invitations });
   } catch (error) { return errorResponse(error); }
@@ -37,13 +37,10 @@ export async function POST(request: Request, { params }: RouteContext) {
     if (!isUuid(projectId)) throw new LedgerRequestError("Chantier introuvable.", 404);
     const body = await readJson(request);
     const email = parseEmail(body.email);
+    // A renewed invitation gets a new link, and the previous link stops working.
+    const renew = body.renew === true;
     const invitation = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
       const workspaceId = await ownerProjectWorkspace(client, projectId);
-      await client.query(
-        `DELETE FROM app.project_invitation
-         WHERE project_id = $1 AND accepted_at IS NULL AND expires_at <= now()`,
-        [projectId],
-      );
       const member = await client.query(
         `SELECT 1 FROM app.project_membership m
          JOIN app.user_account u ON u.id = m.user_id
@@ -51,22 +48,22 @@ export async function POST(request: Request, { params }: RouteContext) {
         [projectId, email],
       );
       if (member.rows.length) throw new LedgerRequestError("Cette adresse a déjà accès à ce chantier.", 409);
-      const pending = await client.query(
-        `SELECT 1 FROM app.project_invitation
-         WHERE project_id = $1 AND lower(email) = $2 AND accepted_at IS NULL AND expires_at > now() LIMIT 1`,
-        [projectId, email],
-      );
-      if (pending.rows.length) throw new LedgerRequestError("Une invitation active existe déjà pour cette adresse.", 409);
 
       const token = randomBytes(32).toString("base64url");
       const tokenHash = createHash("sha256").update(token, "utf8").digest("hex");
+      // One open row per address and project: a revoked or expired invitation is renewed in place.
       const result = await client.query<{ id: string; expires_at: string }>(
-        `INSERT INTO app.project_invitation (project_id, email, token_hash, invited_by, expires_at)
+        `INSERT INTO app.project_invitation AS i (project_id, email, token_hash, invited_by, expires_at)
          VALUES ($1, $2, $3, $4, now() + interval '7 days')
+         ON CONFLICT (project_id, lower(email)) WHERE accepted_at IS NULL DO UPDATE SET
+           token_hash = EXCLUDED.token_hash, invited_by = EXCLUDED.invited_by, expires_at = EXCLUDED.expires_at,
+           created_at = now(), revoked_at = NULL, opened_at = NULL
+         WHERE $5 OR i.expires_at <= now()
          RETURNING id, expires_at::text`,
-        [projectId, email, tokenHash, actorId],
+        [projectId, email, tokenHash, actorId, renew],
       );
-      await appendAuditEvent(client, workspaceId, actorId, "project_invitation_created", result.rows[0].id, {}, "project_invitation");
+      if (!result.rows[0]) throw new LedgerRequestError("Une invitation active existe déjà pour cette adresse. Renouvelez-la pour obtenir un nouveau lien.", 409);
+      await appendAuditEvent(client, workspaceId, actorId, "project_invitation_created", result.rows[0].id, { projectId, email, renewed: renew }, "project_invitation");
       return {
         id: result.rows[0].id,
         email,

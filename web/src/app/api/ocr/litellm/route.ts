@@ -1,5 +1,6 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { resolveAiReader, type AiReader } from "@/server/ocr/ai-reading";
 import { isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -11,9 +12,23 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const IMAGE_PATTERN = /^data:image\/(?:jpeg|png|webp);base64,([A-Za-z0-9+/]*={0,2})$/;
 
 class LiteLlmRequestError extends Error {
-  constructor(message: string, readonly status: 413 | 503) {
+  constructor(message: string, readonly status: 413 | 502 | 503 | 504) {
     super(message);
     this.name = "LiteLlmRequestError";
+  }
+}
+
+/** Tells the invoice forms whether the agent can be used, and when. */
+export async function GET(request: Request) {
+  try {
+    const workspaceId = new URL(request.url).searchParams.get("workspaceId");
+    const result = await withAuthenticatedActor(request, async (client) => resolveAiReader(client, await requireOwnedWorkspace(client, workspaceId)));
+    return Response.json(result.reader ? { available: true, mode: result.reader.mode } : { available: false, mode: "manual" },
+      { headers: { "Cache-Control": "private, no-store" } });
+  } catch (error) {
+    if (error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return jsonError(error.message, error.status);
+    if (error instanceof AccessConfigurationError) return jsonError("Authentication is not configured.", 503);
+    return jsonError("L’état de l’agent IA est indisponible.", 503);
   }
 }
 
@@ -30,12 +45,9 @@ export async function POST(request: Request) {
       throw new LedgerRequestError(`Fournissez entre 1 et ${MAX_PAGES} pages.`, 422);
     }
     const pages = validatePages(body.pages);
-    await withAuthenticatedActor(request, async (client) => {
-      await requireOwnedWorkspace(client, body.workspaceId);
-    });
-    const config = liteLlmConfig();
-    if (!config) throw new LiteLlmRequestError("L’analyse distante n’est pas configurée. Contactez l’administrateur.", 503);
-    const result = await callLiteLlm(config, pages);
+    const config = await withAuthenticatedActor(request, async (client) => resolveAiReader(client, await requireOwnedWorkspace(client, body.workspaceId)));
+    if (!config.reader) throw new LiteLlmRequestError(config.reason, 503);
+    const result = await callLiteLlm(config.reader, pages);
     return Response.json(result, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof LiteLlmRequestError) return jsonError(error.message, error.status);
@@ -44,21 +56,6 @@ export async function POST(request: Request) {
     if (error instanceof AccessConfigurationError) return jsonError("Authentication is not configured.", 503);
     return jsonError("L’analyse LiteLLM a échoué. Vérifiez la configuration ou réessayez.", 502);
   }
-}
-
-function liteLlmConfig() {
-  const baseUrl = process.env.LITELLM_BASE_URL?.trim().replace(/\/+$/, "");
-  const apiKey = process.env.LITELLM_API_KEY?.trim();
-  const model = process.env.LITELLM_VISION_MODEL?.trim();
-  if (!baseUrl || !apiKey || !model) return null;
-  let url: URL;
-  try { url = new URL(baseUrl); } catch { return null; }
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "::1"].includes(url.hostname))) return null;
-  if (url.search || url.hash) return null;
-  const apiUrl = new URL(url);
-  const apiBasePath = url.pathname.replace(/\/$/, "");
-  apiUrl.pathname = `${apiBasePath.endsWith("/v1") ? apiBasePath : `${apiBasePath}/v1`}/chat/completions`;
-  return { endpoint: apiUrl.toString(), apiKey, model };
 }
 
 function validatePages(values: unknown[]) {
@@ -100,17 +97,18 @@ async function readBoundedBody(request: Request, limit: number) {
   return result;
 }
 
-async function callLiteLlm(config: { endpoint: string; apiKey: string; model: string }, pages: string[]) {
+async function callLiteLlm(config: AiReader, pages: string[]) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 75_000);
   try {
     const response = await fetch(config.endpoint, {
-      method: "POST", signal: controller.signal,
+      method: "POST", signal: controller.signal, redirect: "error",
       headers: { Authorization: `Bearer ${config.apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         model: config.model, temperature: 0, response_format: { type: "json_object" },
         messages: [
           { role: "system", content: "Tu lis des factures françaises à partir des images fournies. Retourne uniquement un JSON avec pages (tableau de texte reconnu, un élément par image), supplierName, invoiceNumber, invoiceDate (YYYY-MM-DD ou chaîne vide), totalCents (entier en centimes ou null), lines (tableau d’objets {description,lineTotalCents,sourcePage}). N’invente jamais une valeur illisible ou absente : utilise chaîne vide, null ou omets la ligne. Les lignes sont des produits ou prestations, sans sous-total, taxe ou total général." },
+          ...(config.instructions ? [{ role: "system", content: `Consignes de l’administrateur, sans changer le format JSON demandé : ${config.instructions}` }] : []),
           { role: "user", content: [
             { type: "text", text: `Analyse ces ${pages.length} page(s), dans l’ordre. sourcePage commence à 1.` },
             ...pages.map((image_url) => ({ type: "image_url", image_url: { url: image_url, detail: "high" } })),
@@ -118,16 +116,36 @@ async function callLiteLlm(config: { endpoint: string; apiKey: string; model: st
         ],
       }),
     });
-    if (!response.ok) throw new Error("LiteLLM response error");
+    if (!response.ok) throw new LiteLlmRequestError(upstreamMessage(response.status), 502);
     const responseBody = await response.json() as { choices?: Array<{ message?: { content?: unknown } }> };
     const content = responseBody.choices?.[0]?.message?.content;
-    const parsed = typeof content === "string" ? JSON.parse(content) as Record<string, unknown> : null;
-    if (!parsed || typeof parsed !== "object") throw new Error("LiteLLM response invalid");
-    return normalizeResult(parsed, pages.length);
+    return normalizeResult(parseAnswer(content), pages.length, config.model);
+  } catch (error) {
+    if (error instanceof LiteLlmRequestError) throw error;
+    if (controller.signal.aborted) throw new LiteLlmRequestError("L’agent IA n’a pas répondu en 75 secondes. Réessayez avec moins de pages.", 504);
+    throw new LiteLlmRequestError("L’agent IA est injoignable. Vérifiez son adresse dans l’administration.", 502);
   } finally { clearTimeout(timeout); }
 }
 
-function normalizeResult(value: Record<string, unknown>, pageCount: number) {
+function upstreamMessage(status: number) {
+  if (status === 401 || status === 403) return "L’agent IA refuse la clé. Vérifiez-la dans l’administration.";
+  if (status === 404) return "L’adresse ou le modèle de l’agent IA est introuvable.";
+  if (status === 429) return "L’agent IA a atteint sa limite d’utilisation. Réessayez plus tard.";
+  if (status === 400 || status === 413 || status === 422) return "L’agent IA refuse la demande. Vérifiez que le modèle accepte les images.";
+  return `L’agent IA a répondu par une erreur (${status}).`;
+}
+
+/** Some models wrap the JSON in a Markdown block despite the requested format. */
+function parseAnswer(content: unknown) {
+  try {
+    const text = String(content).trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+    const value: unknown = JSON.parse(text);
+    if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  } catch { /* Reported below with the other unusable answers. */ }
+  throw new LiteLlmRequestError("L’agent IA n’a pas renvoyé le format attendu. Essayez un autre modèle.", 502);
+}
+
+function normalizeResult(value: Record<string, unknown>, pageCount: number, model: string) {
   const pageTexts = Array.isArray(value.pages)
     ? value.pages.slice(0, pageCount).map((text) => typeof text === "string" ? text.slice(0, 20_000) : "")
     : typeof value.recognizedText === "string"
@@ -151,7 +169,7 @@ function normalizeResult(value: Record<string, unknown>, pageCount: number) {
   const total = value.totalCents;
   return {
     engine: "litellm" as const,
-    engineVersion: process.env.LITELLM_VISION_MODEL?.trim() || "LiteLLM vision model",
+    engineVersion: model.slice(0, 120),
     pages, recognizedText, lines,
     supplierName: typeof value.supplierName === "string" ? value.supplierName.trim().slice(0, 300) : "",
     invoiceNumber: typeof value.invoiceNumber === "string" ? value.invoiceNumber.trim().slice(0, 120) : "",

@@ -885,7 +885,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
           const remaining = Math.max(0, invoice.totalCents - invoice.paidCents);
           return <tr key={invoice.id}>
             <td>{invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""}<br />{invoice.invoiceDate || "Date à préciser"} · {reviewStatusLabel(invoice.reviewStatus)}<br /><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a><br /><button type="button" className="secondary-button" disabled={invoiceBusy} onClick={() => void deleteAccountingInvoice(invoice)}>Supprimer la facture</button>
-              <InvoiceCorrection invoice={invoice} workspaceId={workspaceId} busy={invoiceBusy} run={run} />
+              <InvoiceCorrection invoice={invoice} workspaceId={workspaceId} aiAvailable={reader.ai.available} busy={invoiceBusy} run={run} />
             </td>
             <td>{session?.buildings.find((building) => building.building_id === invoice.buildingId)?.building_label ?? "Bien"}{invoice.unitRef ? ` · lot ${invoice.unitRef}` : ""}
               <ProjectLink options={links} source={{ documentId: invoice.documentId, buildingId: invoice.buildingId, invoiceId: invoice.id, projectId: invoice.projectId }} />

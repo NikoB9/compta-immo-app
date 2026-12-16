@@ -3,13 +3,9 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import Image from "next/image";
+import ProfileFields, { type ProfileValues } from "./profile-fields";
 
-type Profile = {
-  displayName: string; email: string; addressLine1: string | null; addressLine2: string | null;
-  postalCode: string | null; locality: string | null; countryCode: string;
-  partyStatus: "individual" | "professional"; companyName: string | null; siret: string | null;
-  signatureImageAvailable?: boolean; signatureImageUpdatedAt?: string | null;
-};
+type Profile = ProfileValues & { email: string; signatureImageAvailable?: boolean; signatureImageUpdatedAt?: string | null };
 
 export default function ProfileForm() {
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -44,7 +40,7 @@ export default function ProfileForm() {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Enregistrement impossible.");
-      setProfile(result as Profile);
+      setProfile((current) => ({ ...current, ...result as Profile }));
       setMessage("Profil enregistré. Il sera proposé dans vos prochains mandats.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Enregistrement impossible."); }
     finally { setSaving(false); }
@@ -91,22 +87,7 @@ export default function ProfileForm() {
       <label>Nom affiché<input name="displayName" defaultValue={profile.displayName} required maxLength={160} /></label>
       <label>E-mail vérifié<input type="email" value={profile.email} readOnly aria-describedby="profile-email-note" /></label>
       <p id="profile-email-note" className="initial-setup-hint">L’adresse de connexion est gérée par le fournisseur d’authentification.</p>
-      <fieldset className="profile-fieldset">
-        <legend>Adresse de correspondance (facultatif)</legend>
-        <label>Adresse<input name="addressLine1" defaultValue={profile.addressLine1 ?? ""} maxLength={200} /></label>
-        <label>Complément<input name="addressLine2" defaultValue={profile.addressLine2 ?? ""} maxLength={200} /></label>
-        <div className="initial-setup-address-row">
-          <label>Code postal<input name="postalCode" defaultValue={profile.postalCode ?? ""} maxLength={20} /></label>
-          <label>Ville<input name="locality" defaultValue={profile.locality ?? ""} maxLength={120} /></label>
-        </div>
-        <label>Pays (code ISO à deux lettres)<input name="countryCode" defaultValue={profile.countryCode || "FR"} pattern="[A-Za-z]{2}" maxLength={2} required /></label>
-      </fieldset>
-      <label>Statut<select name="partyStatus" defaultValue={profile.partyStatus}>
-        <option value="individual">Particulier</option><option value="professional">Professionnel</option>
-      </select></label>
-      <label>Raison sociale<input name="companyName" defaultValue={profile.companyName ?? ""} maxLength={200} /></label>
-      <label>SIRET<input name="siret" defaultValue={profile.siret ?? ""} inputMode="numeric" pattern="[0-9]{14}" maxLength={14} aria-describedby="profile-siret-note" /></label>
-      <p id="profile-siret-note" className="initial-setup-hint">Pour un profil professionnel, la raison sociale et le SIRET à 14 chiffres sont requis.</p>
+      <ProfileFields profile={profile} />
       <button disabled={saving}>{saving ? "Enregistrement…" : "Enregistrer le profil"}</button>
     </form>
     <section className="profile-signature" aria-labelledby="profile-signature-title">

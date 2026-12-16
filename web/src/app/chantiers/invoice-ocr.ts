@@ -1,3 +1,4 @@
+import type { PDFDocumentProxy } from "pdfjs-dist";
 import { createWorker } from "tesseract.js";
 import { extractInvoiceFields, extractLineItems, parsePrintedEuroAmount } from "../../../../packages/domain/src/invoice-fields.js";
 import { parseEuroToCents } from "../../../../packages/domain/src/money.js";
@@ -62,8 +63,10 @@ const MAX_PAGE_PIXELS = 16_000_000;
 const LOCAL_OCR_SCALE = 2;
 const MAX_LITELLM_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_LITELLM_PAGES = 20;
+// Sharpest first. A long document falls back to a lighter rendering that fits the size limit.
+const AI_PAGE_RENDERINGS = [{ scale: 2, quality: 0.85 }, { scale: 1.5, quality: 0.78 }];
 
-/** Prepare page images only after the user explicitly chooses the remote OCR action. */
+/** Sends page images to the configured agent. Callers run it on a user action, or when the administrator chose the automatic mode. */
 export async function extractInvoiceWithLiteLLM(file: File, workspaceId: string): Promise<InvoiceOcrResult> {
   if (!file.size || file.size > MAX_FILE_BYTES) throw new Error("Le fichier doit faire entre 1 octet et 25 Mio.");
   let pageImages: string[];
@@ -73,29 +76,18 @@ export async function extractInvoiceWithLiteLLM(file: File, workspaceId: string)
     const loadingTask = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
     const pdf = await loadingTask.promise;
     try {
-      if (pdf.numPages > MAX_LITELLM_PAGES) throw new Error(`Le PDF dépasse la limite de ${MAX_LITELLM_PAGES} pages pour l’analyse LiteLLM.`);
-      pageImages = [];
-      let totalBytes = 0;
-      for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
-        const page = await pdf.getPage(pageNumber);
-        const base = page.getViewport({ scale: 1.5 });
-        const scale = base.width * base.height > MAX_PAGE_PIXELS ? 1.5 * Math.sqrt(MAX_PAGE_PIXELS / (base.width * base.height)) : 1.5;
-        const viewport = page.getViewport({ scale });
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
-        const context = canvas.getContext("2d", { alpha: false });
-        if (!context) throw new Error("Le navigateur ne peut pas préparer la page pour LiteLLM.");
-        await page.render({ canvas, canvasContext: context, viewport }).promise;
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.78);
-        totalBytes += Math.floor(dataUrl.length * 3 / 4);
-        if (totalBytes > MAX_LITELLM_IMAGE_BYTES) throw new Error("Les pages converties dépassent 8 Mio. Utilisez l’OCR local ou un PDF plus léger.");
-        pageImages.push(dataUrl);
-        canvas.width = 1; canvas.height = 1; page.cleanup();
+      if (pdf.numPages > MAX_LITELLM_PAGES) throw new Error(`Le PDF dépasse la limite de ${MAX_LITELLM_PAGES} pages pour l’agent IA.`);
+      let rendered: string[] | null = null;
+      for (const rendering of AI_PAGE_RENDERINGS) {
+        rendered = await renderPages(pdf, rendering);
+        if (rendered) break;
       }
+      if (!rendered) throw new Error("Les pages converties dépassent 8 Mio. Utilisez l’OCR local ou un PDF plus léger.");
+      pageImages = rendered;
     } finally { await loadingTask.destroy(); }
   } else if (["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
     const dataUrl = await fileToDataUrl(file);
-    if (file.size > MAX_LITELLM_IMAGE_BYTES) throw new Error("L’image dépasse 8 Mio pour l’analyse LiteLLM.");
+    if (file.size > MAX_LITELLM_IMAGE_BYTES) throw new Error("L’image dépasse 8 Mio pour l’agent IA.");
     pageImages = [dataUrl];
   } else throw new Error("Formats pris en charge : PDF, JPEG, PNG et WebP.");
 
@@ -104,8 +96,40 @@ export async function extractInvoiceWithLiteLLM(file: File, workspaceId: string)
     body: JSON.stringify({ workspaceId, pages: pageImages }),
   });
   const body = await response.json();
-  if (!response.ok) throw new Error(body.error || "L’analyse LiteLLM a échoué.");
-  return body as InvoiceOcrResult;
+  if (!response.ok) throw new Error(body.error || "L’agent IA n’a pas pu lire ce document.");
+  const result = body as InvoiceOcrResult;
+  // The agent leaves a field blank when it is unsure. Its own transcription may still contain it.
+  const fallback = extractInvoiceFields(result.pages);
+  return {
+    ...result,
+    supplierName: result.supplierName || fallback.supplierName,
+    invoiceNumber: result.invoiceNumber || fallback.invoiceNumber,
+    invoiceDate: result.invoiceDate || fallback.invoiceDate,
+    totalCents: result.totalCents ?? fallback.totalCents,
+  };
+}
+
+/** Returns null when the images exceed the size limit. */
+async function renderPages(pdf: PDFDocumentProxy, { scale: wanted, quality }: { scale: number; quality: number }) {
+  const images: string[] = [];
+  let totalBytes = 0;
+  for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+    const page = await pdf.getPage(pageNumber);
+    const base = page.getViewport({ scale: wanted });
+    const scale = base.width * base.height > MAX_PAGE_PIXELS ? wanted * Math.sqrt(MAX_PAGE_PIXELS / (base.width * base.height)) : wanted;
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+    const context = canvas.getContext("2d", { alpha: false });
+    if (!context) throw new Error("Le navigateur ne peut pas préparer la page pour l’agent IA.");
+    await page.render({ canvas, canvasContext: context, viewport }).promise;
+    const dataUrl = canvas.toDataURL("image/jpeg", quality);
+    canvas.width = 1; canvas.height = 1; page.cleanup();
+    totalBytes += Math.floor(dataUrl.length * 3 / 4);
+    if (totalBytes > MAX_LITELLM_IMAGE_BYTES) return null;
+    images.push(dataUrl);
+  }
+  return images;
 }
 
 function fileToDataUrl(file: File): Promise<string> {

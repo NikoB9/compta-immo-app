@@ -14,6 +14,12 @@ export class RequestAuthorizationError extends Error {
   }
 }
 
+const UNPROVISIONED = {
+  invited: "Une invitation vous attend. Ouvrez le lien reçu de l’administrateur pour activer votre accès.",
+  suspended: "Votre accès est suspendu. Contactez l’administrateur.",
+  unknown: "Cette adresse n’a pas encore d’accès. Demandez une invitation à l’administrateur.",
+};
+
 export async function withAuthenticatedActor<T>(
   request: Request,
   operation: (client: PoolClient, identity: AccessIdentity, actorId: string) => Promise<T>,
@@ -36,7 +42,12 @@ export async function withAuthenticatedActor<T>(
       [identity.email],
     );
     const actorId = userResult.rows[0]?.user_id;
-    if (!actorId) throw new RequestAuthorizationError("This account has not been provisioned.", 403);
+    if (!actorId) {
+      const visit = await client.query<{ state: keyof typeof UNPROVISIONED }>("SELECT app_private.note_unprovisioned_visit($1) AS state", [identity.email]);
+      await client.query("COMMIT");
+      transactionOpen = false;
+      throw new RequestAuthorizationError(UNPROVISIONED[visit.rows[0].state], 403);
+    }
 
     await client.query("SELECT set_config('app.actor_user_id', $1, true)", [actorId]);
     const result = await operation(client, identity, actorId);

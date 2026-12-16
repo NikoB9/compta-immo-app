@@ -1,14 +1,44 @@
 "use client";
 
+import { useState } from "react";
 import type { FormEvent } from "react";
 import { formatEuroCents, parseEuroToCents } from "../../../packages/domain/src/money.js";
+import { extractInvoiceLocally, extractInvoiceWithLiteLLM } from "./chantiers/invoice-ocr";
+import { ocrPayload } from "./invoice-reader";
 import { centsInput, requestJson } from "./request-json";
 
-export type EditableInvoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number };
+export type EditableInvoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number; documentId: string };
 /** Runs a change, shows its message, then reloads what the page displays. */
 export type RunAction = (task: () => Promise<string>) => void;
 
-export function InvoiceCorrection({ invoice, workspaceId, busy, run }: { invoice: EditableInvoice; workspaceId: string; busy: boolean; run: RunAction }) {
+export function InvoiceCorrection({ invoice, workspaceId, aiAvailable, busy, run }: { invoice: EditableInvoice; workspaceId: string; aiAvailable: boolean; busy: boolean; run: RunAction }) {
+  const [proposal, setProposal] = useState<EditableInvoice | null>(null);
+  const [progress, setProgress] = useState("");
+  const shown = proposal ?? invoice;
+
+  /** Reads the stored document again, saves its text and lines, and proposes the fields without applying them. */
+  function reread(withAi: boolean) {
+    run(async () => {
+      try {
+        setProgress("Ouverture du document…");
+        const response = await fetch(`/api/documents/${encodeURIComponent(invoice.documentId)}`, { cache: "no-store" });
+        if (!response.ok) throw new Error("Le document d’origine est indisponible.");
+        const blob = await response.blob();
+        const file = new File([blob], "facture", { type: blob.type });
+        if (withAi) setProgress("Lecture par l’agent IA…");
+        const result = withAi ? await extractInvoiceWithLiteLLM(file, workspaceId) : await extractInvoiceLocally(file, setProgress);
+        await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/ocr`, "POST", {
+          workspaceId, ...ocrPayload(result, { supplierName: invoice.supplierName, invoiceNumber: invoice.invoiceNumber ?? "", invoiceDate: invoice.invoiceDate ?? "", totalCents: invoice.totalCents }),
+        });
+        setProposal({
+          ...invoice, supplierName: result.supplierName || invoice.supplierName, invoiceNumber: result.invoiceNumber || invoice.invoiceNumber,
+          invoiceDate: result.invoiceDate || invoice.invoiceDate, totalCents: result.totalCents ?? invoice.totalCents,
+        });
+        return `Document relu, ${result.lines.length} ligne(s) détectée(s). Contrôlez les champs proposés dans « Corriger la facture », puis enregistrez.`;
+      } finally { setProgress(""); }
+    });
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -20,18 +50,24 @@ export function InvoiceCorrection({ invoice, workspaceId, busy, run }: { invoice
         invoiceDate: String(data.get("invoiceDate")),
         totalCents: parseEuroToCents(String(data.get("total"))),
       });
+      setProposal(null);
       return "Facture corrigée. Le libellé des écritures liées a suivi.";
     });
   }
   return <details>
     <summary>Corriger la facture</summary>
-    <form className="ledger-bar" key={[invoice.supplierName, invoice.invoiceNumber, invoice.invoiceDate, invoice.totalCents].join("|")} onSubmit={submit}>
-      <label>Fournisseur corrigé<input name="supplierName" defaultValue={invoice.supplierName} required maxLength={300} /></label>
-      <label>Numéro corrigé<input name="invoiceNumber" defaultValue={invoice.invoiceNumber ?? ""} maxLength={120} /></label>
-      <label>Date corrigée<input name="invoiceDate" type="date" defaultValue={invoice.invoiceDate ?? ""} /></label>
-      <label>Total corrigé (€)<input name="total" inputMode="decimal" defaultValue={centsInput(invoice.totalCents)} required maxLength={32} /></label>
+    <form className="ledger-bar" key={[shown.supplierName, shown.invoiceNumber, shown.invoiceDate, shown.totalCents].join("|")} onSubmit={submit}>
+      <label>Fournisseur corrigé<input name="supplierName" defaultValue={shown.supplierName} required maxLength={300} /></label>
+      <label>Numéro corrigé<input name="invoiceNumber" defaultValue={shown.invoiceNumber ?? ""} maxLength={120} /></label>
+      <label>Date corrigée<input name="invoiceDate" type="date" defaultValue={shown.invoiceDate ?? ""} /></label>
+      <label>Total corrigé (€)<input name="total" inputMode="decimal" defaultValue={centsInput(shown.totalCents)} required maxLength={32} /></label>
       <button disabled={busy}>Enregistrer la correction</button>
     </form>
+    <div className="ledger-bar">
+      <button type="button" className="secondary-button" disabled={busy} onClick={() => reread(false)}>Relire le document</button>
+      {aiAvailable && <button type="button" className="secondary-button" disabled={busy} onClick={() => reread(true)}>Relire avec l’agent IA</button>}
+    </div>
+    {progress && <p role="status">{progress}</p>}
   </details>;
 }
 

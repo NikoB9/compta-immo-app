@@ -1,9 +1,9 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatEuroCents } from "../../../packages/domain/src/money.js";
 import { extractInvoiceLocally, extractInvoiceWithLiteLLM, invoiceOcrNeedsSecondPass, type InvoiceOcrResult } from "./chantiers/invoice-ocr";
-import { centsInput } from "./request-json";
+import { centsInput, requestJson } from "./request-json";
 
 export type InvoiceReaderFields = { supplierName: string; invoiceNumber: string; invoiceDate: string; total: string };
 const EMPTY_FIELDS: InvoiceReaderFields = { supplierName: "", invoiceNumber: "", invoiceDate: "", total: "" };
@@ -18,8 +18,25 @@ function merge(current: InvoiceReaderFields, previous: InvoiceReaderFields, next
   return { supplierName: pick("supplierName"), invoiceNumber: pick("invoiceNumber"), invoiceDate: pick("invoiceDate"), total: pick("total") };
 }
 
+type AiState = { available: boolean; mode: "manual" | "automatic" };
+const AI_OFF: AiState = { available: false, mode: "manual" };
+
+/** Whether the administrator configured the agent. An unreachable answer counts as "not available". */
+function useAiReader(workspaceId: string) {
+  const [state, setState] = useState<AiState>(AI_OFF);
+  useEffect(() => {
+    if (!workspaceId) return;
+    const controller = new AbortController();
+    requestJson<AiState>(`/api/ocr/litellm?workspaceId=${encodeURIComponent(workspaceId)}`, "GET", undefined, controller.signal)
+      .then(setState).catch(() => { if (!controller.signal.aborted) setState(AI_OFF); });
+    return () => controller.abort();
+  }, [workspaceId]);
+  return state;
+}
+
 /** Reads an invoice file and proposes the form fields. Shared by the accounting and project pages. */
 export function useInvoiceReader(workspaceId: string) {
+  const ai = useAiReader(workspaceId);
   const [fields, setFields] = useState(EMPTY_FIELDS);
   const [ocr, setOcr] = useState<InvoiceOcrResult | null>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -29,6 +46,9 @@ export function useInvoiceReader(workspaceId: string) {
   const [error, setError] = useState("");
   // A slow reading of a replaced file must not overwrite the current one.
   const reading = useRef(0);
+  // The local reading takes seconds. The automatic mode looks at the settings known when it ends.
+  const latestAi = useRef(ai);
+  useEffect(() => { latestAi.current = ai; }, [ai]);
 
   async function run(id: number, start: string, task: () => Promise<void>, failure: string) {
     setBusy(true); setProgress(start); setError(""); setMessage("");
@@ -47,21 +67,24 @@ export function useInvoiceReader(workspaceId: string) {
     setFile(next);
     if (!next) return;
     const id = reading.current;
+    let local: InvoiceOcrResult | null = null;
     await run(id, "Préparation de l’OCR local…", async () => {
       const result = await extractInvoiceLocally(next, (text) => { if (reading.current === id) setProgress(text); });
       if (reading.current !== id) return;
+      local = result;
       setOcr(result);
       setFields((current) => merge(current, EMPTY_FIELDS, fieldsFrom(result)));
       setMessage(`Lecture faite sur cet appareil. ${result.lines.length} ligne(s) détectée(s). Contrôlez les champs avant d’enregistrer.`);
     }, "La lecture locale a échoué.");
+    if (latestAi.current.available && latestAi.current.mode === "automatic" && reading.current === id && (!local || invoiceOcrNeedsSecondPass(local))) await readWithAi(next, local);
   }
 
-  async function readWithAi() {
-    if (!file || !workspaceId) return;
+  async function readWithAi(source = file, basis = ocr) {
+    if (!source) return;
     const id = reading.current;
-    const previous = ocr ? fieldsFrom(ocr) : EMPTY_FIELDS;
+    const previous = basis ? fieldsFrom(basis) : EMPTY_FIELDS;
     await run(id, "Envoi des pages à l’agent IA…", async () => {
-      const result = await extractInvoiceWithLiteLLM(file, workspaceId);
+      const result = await extractInvoiceWithLiteLLM(source, workspaceId);
       if (reading.current !== id) return;
       setOcr(result);
       setFields((current) => merge(current, previous, fieldsFrom(result)));
@@ -70,7 +93,7 @@ export function useInvoiceReader(workspaceId: string) {
   }
 
   return {
-    fields, ocr, file, busy, progress, message, error, read, readWithAi, reset,
+    ai, fields, ocr, file, busy, progress, message, error, read, readWithAi, reset,
     setField: (name: keyof InvoiceReaderFields, value: string) => setFields((current) => ({ ...current, [name]: value })),
   };
 }
@@ -96,10 +119,10 @@ export function InvoiceReaderStatus({ reader }: { reader: ReturnType<typeof useI
   return <>
     {reader.error && <p role="alert" className="ledger-error">{reader.error}</p>}
     {reader.progress ? <p role="status">{reader.progress}</p> : reader.message && <p role="status">{reader.message}</p>}
-    {ocr && invoiceOcrNeedsSecondPass(ocr) && <>
-      <p>La lecture locale semble incomplète. Vous pouvez envoyer les pages en images à l’agent IA configuré par l’administrateur. Aucun envoi n’a lieu sans votre action.</p>
-      <button type="button" className="secondary-button" disabled={reader.busy} onClick={() => void reader.readWithAi()}>Envoyer les pages à l’agent IA</button>
-    </>}
+    {ocr && ocr.engine !== "litellm" && invoiceOcrNeedsSecondPass(ocr) && <p>{reader.ai.available
+      ? "La lecture locale semble incomplète. L’agent IA peut relire les pages. Elles seront envoyées au fournisseur choisi dans l’administration."
+      : <>La lecture locale semble incomplète. Complétez les champs à la main, ou <a href="/administration#ai-title">configurez l’agent IA</a>.</>}</p>}
+    {reader.file && reader.ai.available && !reader.busy && <button type="button" className="secondary-button" onClick={() => void reader.readWithAi()}>Relire avec l’agent IA</button>}
     {ocr && ocr.lines.length > 0 && <details>
       <summary>{ocr.lines.length} ligne(s) détectée(s) à contrôler</summary>
       <ul>{ocr.lines.slice(0, 40).map((line, index) => <li key={`${line.sourcePage}-${index}`}>Page {line.sourcePage} · {line.description} · {formatEuroCents(line.lineTotalCents)}</li>)}</ul>
