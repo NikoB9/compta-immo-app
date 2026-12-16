@@ -34,11 +34,12 @@ const MONTH_PATTERN = "janv(?:ier)?|fevr(?:ier)?|mars|avr(?:il)?|mai|juin|juil(?
 const DATE_PATTERN = `(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[/.\\-]\\d{1,2}[/.\\-](?:\\d{4}|\\d{2})(?!\\d)|\\d{1,2}(?:er)?\\s+(?:${MONTH_PATTERN})\\.?\\s+\\d{4})`;
 const AMOUNT = /(?<![\d.,])-?(?:\d{1,3}(?:[ .\u00a0\u202f]\d{3})+|\d+)[.,]\d{2}(?![\d]|[.,]\d)/gu;
 const LEGAL_FORM = "(?:S\\.?A\\.?R\\.?L\\.?|S\\.?A\\.?S\\.?U?\\.?|S\\.?N\\.?C\\.?|E\\.?U\\.?R\\.?L\\.?|GmbH|Ltd|Limited|S\\.?R\\.?L\\.?)";
+const HEADER_LINES = 12;
 const PUBLIC_MAIL = /^(?:gmail|hotmail|outlook|orange|wanadoo|free|yahoo|laposte|sfr|icloud|live)$/;
 
 /** @param {Page[]} pages */
 export function extractInvoiceFields(pages) {
-  const lines = pages.flatMap((page) => page.text.split(/\r?\n/)).map((raw) => raw.replace(/\p{C}/gu, "").trim()).filter(Boolean);
+  const lines = pages.flatMap((page) => page.text.split(/\r?\n/)).map((raw) => raw.replace(/\t/g, "  ").replace(/\p{C}/gu, "").trim()).filter(Boolean);
   const plain = lines.map(fold);
   return {
     supplierName: findSupplier(lines, plain).slice(0, 300),
@@ -67,18 +68,18 @@ function findSupplier(lines, plain) {
   const text = plain.join("\n");
   const digits = text.replace(/(?<=\d)[ .\u00a0\u202f](?=\d)/g, "");
   const bySiren = MERCHANTS.find(({ siren }) => siren && digits.includes(siren));
-  const merchant = bySiren?.name ?? merchantIn(text);
-  if (merchant) return merchant;
+  if (bySiren) return bySiren.name;
+  // A shop can also be named because it supplied the material, on a row with a price. The issuer then wins.
+  const company = legalName(lines);
+  const shop = plain.slice(0, HEADER_LINES).findIndex((line) => merchantIn(line));
+  if (shop >= 0 && !(company && company.index < shop && amountsIn(plain[shop]).length)) return merchantIn(plain[shop]);
 
   const issuer = text.match(/^(.{2,80}?) is raising this invoice\b/m) ?? text.match(/\.(.{2,80}?) is raising this invoice\b/);
   if (issuer) return original(lines, plain, issuer[1].replace(/^\d+\./, "").trim());
 
-  for (const line of lines) {
-    const before = line.match(new RegExp(`^(\\p{Lu}[\\p{L}\\d&' .-]{1,60}?)\\s+${LEGAL_FORM}(?=\\s|,|$)`, "u"));
-    const after = line.match(new RegExp(`(?:^|\\s)${LEGAL_FORM}\\s+(\\p{Lu}[\\p{L}\\d&' -]{2,60})`, "u"));
-    const name = (before?.[1] ?? after?.[1] ?? "").split(/\s+-\s+/)[0].trim();
-    if (name && !/\b(?:capital|societe|siret|rcs)\b/.test(fold(name))) return name;
-  }
+  if (company) return merchantIn(fold(company.name)) ?? company.name;
+  const mentioned = merchantIn(text);
+  if (mentioned) return mentioned;
   const site = text.match(/(?:[\w.+-]+@|www\.|https?:\/\/(?:www\.)?|^)([a-z0-9-]{3,60})\.(?:fr|com|eu|de|net)\b/m)?.[1];
   if (site && !PUBLIC_MAIL.test(site)) return site.replaceAll("-", " ").replace(/(^|\s)\p{L}/gu, (letter) => letter.toUpperCase());
   for (let index = 0; index < Math.min(lines.length, 12); index += 1) {
@@ -88,6 +89,17 @@ function findSupplier(lines, plain) {
       && !/^\d/.test(company)) return company;
   }
   return "";
+}
+
+/** First company name printed next to its legal form. */
+function legalName(lines) {
+  for (let index = 0; index < lines.length; index += 1) {
+    const before = lines[index].match(new RegExp(`^(\\p{Lu}[\\p{L}\\d&' .-]{1,60}?)\\s+${LEGAL_FORM}(?=\\s|,|$)`, "u"));
+    const after = lines[index].match(new RegExp(`(?:^|\\s)${LEGAL_FORM}\\s+(\\p{Lu}[\\p{L}\\d&' -]{2,60})`, "u"));
+    const name = (before?.[1] ?? after?.[1] ?? "").split(/\s+-\s+/)[0].trim();
+    if (name && !/\b(?:capital|societe|siret|rcs)\b/.test(fold(name))) return { name, index };
+  }
+  return null;
 }
 
 function merchantIn(text) {
@@ -188,9 +200,10 @@ function normalizeDate(value) {
 }
 
 /** Most explicit wording first. Tesseract often reads TTC as TIC. */
+const AMOUNT_DUE = /\bnet a (?:payer|regler)\b|\b(?:total|somme|montant)\s*a (?:payer|regler)\b|\btotal\s*payable\b/;
 const BARE_TOTAL = /^total\b(?!.*\b(?:ht|tva|hors|eco)\b)|\btotal\s+-?\d[\d .]*[.,]\d{2}\s*(?:eur|€)/;
 const TOTAL_LABELS = [
-  /\bnet a (?:payer|regler)\b|\b(?:total|somme|montant)\s*a (?:payer|regler)\b|\btotal\s*payable\b/,
+  AMOUNT_DUE,
   /\b(?:montant )?total(?: eur)?\s*\(?\s*(?:ttc|tic)\b/,
   /\b(?:montant )?total en (?:ttc|euros?)\b|\bgran[dt] total\b|\breceipt\s*total\b|\bgesamtwert\b|\bfacture total\b|\btotal forfaitaire\b|\btotal\s*regle\b/,
   /\bmontant preleve\b/,
@@ -200,24 +213,34 @@ const NOT_A_TOTAL = /\b(?:sans remise|remises?|acompte|eco-?part\w*|sous-total|h
 
 function findTotal(plain) {
   const amounts = plain.map(amountsIn);
-  for (const label of TOTAL_LABELS) {
-    const found = [];
+  // With a deposit, the amount due is only the remaining part of the invoice.
+  const deposit = plain.some((line) => /\b(?:acomptes?|deja (?:regle|paye|verse))\b/.test(line) && amountsIn(line).some((value) => value !== 0));
+  const labels = deposit ? [...TOTAL_LABELS.filter((label) => label !== AMOUNT_DUE), AMOUNT_DUE] : TOTAL_LABELS;
+  for (const label of labels) {
+    const found = [], headed = [];
     for (let index = 0; index < plain.length; index += 1) {
       const match = plain[index].match(label);
       if (!match || NOT_A_TOTAL.test(plain[index])) continue;
       const after = amountsIn(plain[index].slice(match.index));
-      // A label at the end of a row can head a column whose amount is on the next row.
-      const values = after.length ? after : /^\W*\d/.test(plain[index + 1] ?? "") ? amounts[index + 1].slice(0, 1) : [];
+      // A label can head a column whose amount is on the next row. Item tables do too, so these count only as a last resort.
+      const values = after.length ? after : /^\W*\d/.test(plain[index + 1] ?? "") ? headedAmount(amounts[index + 1]) : [];
       // A bare total followed by words often prints other amounts after its own.
       const ownAmountFirst = label === BARE_TOTAL && !/^total\s+-?\d/.test(plain[index]);
       const value = ownAmountFirst ? values[0] : values.at(-1);
-      if (value > 0) found.push(value);
+      if (value > 0) (after.length ? found : headed).push(value);
     }
+    if (!found.length) found.push(...headed);
     if (!found.length) continue;
     const confirmed = found.find((value) => isTaxInclusive(value, amounts.flat()));
     return confirmed ?? misreadOf(found[0], amounts) ?? found[0];
   }
   return taxRowTotals(amounts).at(0) ?? null;
+}
+
+/** In a row of totals, the amount that includes the two others. Otherwise the first one. */
+function headedAmount(row) {
+  const inclusive = row.find((value) => isTaxInclusive(value, row));
+  return inclusive ? [inclusive] : row.slice(0, 1);
 }
 
 /** Net and tax printed side by side at a French VAT rate, added together. */

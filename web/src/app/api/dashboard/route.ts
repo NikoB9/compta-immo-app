@@ -40,7 +40,10 @@ export async function GET(request: Request) {
         ),
         client.query<{ count: string }>(
           `SELECT count(*)::text AS count FROM app.supplier_invoice i
-           WHERE i.workspace_id = $1 AND i.deleted_at IS NULL AND i.extraction_status = 'needs_review'`,
+           WHERE i.workspace_id = $1 AND i.deleted_at IS NULL
+             AND EXISTS (SELECT 1 FROM app.invoice_extraction_run r WHERE r.workspace_id = i.workspace_id AND r.invoice_id = i.id)
+             AND (i.extraction_status = 'needs_review' OR EXISTS (SELECT 1 FROM app.invoice_line_item l
+               WHERE l.workspace_id = i.workspace_id AND l.invoice_id = i.id AND l.review_status = 'needs_review'))`,
           [ownerWorkspaceId],
         ),
         client.query<{ count: string }>(

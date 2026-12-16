@@ -74,6 +74,25 @@ test("names an unlisted company from its legal form or its website", () => {
   assert.equal(read("FACTURE N°2024-39\ntoiture-exemple.fr").supplierName, "Toiture Exemple");
 });
 
+test("proposes the full total when a deposit was paid", () => {
+  assert.equal(read("Total HT 1000,00\nTVA 200,00\nTotal TTC 1200,00\nAcompte 400,00\nNet à payer 800,00").totalCents, 120_000);
+});
+
+test("finds the tax-inclusive amount in a row of totals", () => {
+  assert.equal(read("Total HT Total TVA Total TTC\n345,00 € 69,00 € 414,00 €").totalCents, 41_400);
+  assert.equal(read("Total HT TVA Total TTC\n250,00 50,00 300,00").totalCents, 30_000);
+});
+
+test("keeps the issuer when a known shop is only mentioned", () => {
+  assert.equal(read(`MARTIN FICTIF SARL\n1 rue Exemple\n${"Ligne\n".repeat(12)}Pose de carrelage fourni par Leroy Merlin 500,00`).supplierName, "MARTIN FICTIF");
+  assert.equal(read("MARTIN FICTIF SARL\nPose de carrelage fourni par Leroy Merlin 500,00").supplierName, "MARTIN FICTIF");
+});
+
+test("reads columns separated by tabs", () => {
+  assert.equal(read("Net à payer\t120,00 €").totalCents, 12_000);
+  assert.equal(read("Total TTC\t2\t120,00 €").totalCents, 12_000);
+});
+
 test("reads widely spaced columns without freezing the page", () => {
   const started = performance.now();
   const [line] = extractLineItems(page(`Ref${"          12".repeat(12)}          abc          12,00`));

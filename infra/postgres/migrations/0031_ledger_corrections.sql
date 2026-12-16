@@ -7,6 +7,17 @@ GRANT DELETE ON app.invoice_payment, app.entry_document, app.project_document TO
 -- Renaming, closing and reopening a project.
 GRANT UPDATE (name, status) ON app.construction_project TO app_runtime;
 
+-- Until now a proof added on a project stayed on the movement. Detaching the invoice would have lost it.
+INSERT INTO app.entry_document (workspace_id, entry_id, document_id)
+  SELECT m.workspace_id, p.financial_entry_id, m.evidence_document_id
+  FROM app.project_movement m JOIN app.invoice_payment p ON p.workspace_id = m.workspace_id AND p.id = m.invoice_payment_id
+  WHERE m.evidence_document_id IS NOT NULL AND p.financial_entry_id IS NOT NULL
+  ON CONFLICT DO NOTHING;
+UPDATE app.invoice_payment p SET proof_document_id = m.evidence_document_id
+  FROM app.project_movement m
+  WHERE m.workspace_id = p.workspace_id AND m.invoice_payment_id = p.id
+    AND m.evidence_document_id IS NOT NULL AND p.proof_document_id IS NULL;
+
 -- A linked invoice brings the proofs of its payments, not only their amounts.
 CREATE OR REPLACE FUNCTION app_private.link_accounting_document(
   ws uuid, doc uuid, target uuid, invoice uuid, entry_ref text

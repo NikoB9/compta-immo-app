@@ -139,7 +139,7 @@ export default function AdministrationWorkspace() {
         projects={projects.map((item) => ({ id: item.project_id, name: item.project_name }))} busy={busy} run={run} />)}
     </section>
 
-    <AiReadingSettings key={workspaceId} workspaceId={workspaceId} />
+    {workspace.role === "owner" && <AiReadingSettings key={workspaceId} workspaceId={workspaceId} />}
   </>;
 }
 

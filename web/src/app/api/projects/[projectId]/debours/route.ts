@@ -50,7 +50,7 @@ export async function GET(request: Request, { params }: RouteContext) {
         `SELECT m.id, m.movement_type, m.occurred_on::text, m.amount_cents::text,
                 m.invoice_id, m.evidence_document_id, m.paid_in_cash, m.note,
                 i.supplier_name, i.invoice_number, i.invoice_total_cents::text, i.invoice_document_id,
-                m.received_by, m.financial_entry_id, ip.paid_by
+                m.received_by, COALESCE(m.financial_entry_id, ip.financial_entry_id) AS financial_entry_id, ip.paid_by
          FROM app.project_movement m
          LEFT JOIN app.supplier_invoice i ON i.workspace_id = m.workspace_id AND i.id = m.invoice_id
          LEFT JOIN app.invoice_payment ip ON ip.workspace_id = m.workspace_id AND ip.id = m.invoice_payment_id
@@ -401,6 +401,12 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       );
       if (!project.rows[0]) throw new LedgerRequestError("Chantier introuvable.", 404);
       const workspaceId = await requireOwnedWorkspace(client, project.rows[0].workspace_id);
+      // The invoice is always locked before its movements.
+      await client.query(
+        `SELECT 1 FROM app.supplier_invoice WHERE workspace_id = $1
+           AND id = (SELECT invoice_id FROM app.project_movement WHERE workspace_id = $1 AND id = $2) FOR UPDATE`,
+        [workspaceId, body.movementId],
+      );
       const current = await client.query<{ id: string; evidence_document_id: string | null; paid_in_cash: boolean }>(
         `SELECT id, evidence_document_id, paid_in_cash FROM app.project_movement
          WHERE workspace_id = $1 AND project_id = $2 AND id = $3 FOR UPDATE`,

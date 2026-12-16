@@ -11,13 +11,15 @@ export type EditableInvoice = { id: string; supplierName: string; invoiceNumber:
 /** Runs a change, shows its message, then reloads what the page displays. */
 export type RunAction = (task: () => Promise<string>) => void;
 
-export function InvoiceCorrection({ invoice, workspaceId, aiAvailable, busy, run }: { invoice: EditableInvoice; workspaceId: string; aiAvailable: boolean; busy: boolean; run: RunAction }) {
+export function InvoiceCorrection({ invoice, lines, workspaceId, aiAvailable, busy, run }: { invoice: EditableInvoice; lines: Array<{ reviewStatus: string }>; workspaceId: string; aiAvailable: boolean; busy: boolean; run: RunAction }) {
   const [proposal, setProposal] = useState<EditableInvoice | null>(null);
   const [progress, setProgress] = useState("");
   const shown = proposal ?? invoice;
 
-  /** Reads the stored document again, saves its text and lines, and proposes the fields without applying them. */
+  /** Reads the stored document again and proposes the fields without applying them. Confirmed lines are kept, others are replaced. */
   function reread(withAi: boolean) {
+    const keepLines = lines.some((line) => line.reviewStatus === "confirmed");
+    if (!keepLines && lines.length && !window.confirm(`Relire le document remplace ses ${lines.length} ligne(s), y compris celles que vous avez corrigées ou exclues. Continuer ?`)) return;
     run(async () => {
       try {
         setProgress("Ouverture du document…");
@@ -27,12 +29,13 @@ export function InvoiceCorrection({ invoice, workspaceId, aiAvailable, busy, run
         const file = new File([blob], "facture", { type: blob.type });
         if (withAi) setProgress("Lecture par l’agent IA…");
         const result = withAi ? await extractInvoiceWithLiteLLM(file, workspaceId) : await extractInvoiceLocally(file, setProgress);
-        await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/ocr`, "POST", {
-          workspaceId, ...ocrPayload(result, { supplierName: invoice.supplierName, invoiceNumber: invoice.invoiceNumber ?? "", invoiceDate: invoice.invoiceDate ?? "", totalCents: invoice.totalCents }),
-        });
         setProposal({
           ...invoice, supplierName: result.supplierName || invoice.supplierName, invoiceNumber: result.invoiceNumber || invoice.invoiceNumber,
           invoiceDate: result.invoiceDate || invoice.invoiceDate, totalCents: result.totalCents ?? invoice.totalCents,
+        });
+        if (keepLines) return "Document relu. Les lignes déjà confirmées sont conservées. Contrôlez les champs proposés, puis enregistrez.";
+        await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/ocr`, "POST", {
+          workspaceId, ...ocrPayload(result, { supplierName: invoice.supplierName, invoiceNumber: invoice.invoiceNumber ?? "", invoiceDate: invoice.invoiceDate ?? "", totalCents: invoice.totalCents }),
         });
         return `Document relu, ${result.lines.length} ligne(s) détectée(s). Contrôlez les champs proposés dans « Corriger la facture », puis enregistrez.`;
       } finally { setProgress(""); }
@@ -90,7 +93,7 @@ export function InvoiceProjectChange({ invoiceId, workspaceId, projectId, projec
         {targets.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
         <option value="">Aucun chantier (détacher)</option>
       </select></label>
-      <p>Les membres du nouveau chantier verront la facture et ses paiements. Ceux de l’ancien ne les verront plus.</p>
+      <p>Les membres du nouveau chantier verront la facture et ses paiements. Ceux de l’ancien ne les verront plus. Détacher la facture efface la note et la mention « liquide » de ses mouvements.</p>
       <button disabled={busy}>Confirmer le changement</button>
     </form>
   </details>;

@@ -78,6 +78,8 @@ type AiReadingInput = {
 };
 
 export async function saveAiReading(client: PoolClient, workspaceId: string, actorId: string, input: AiReadingInput) {
+  const owner = await client.query<{ owner: boolean }>("SELECT app_private.is_workspace_owner($1) AS owner", [workspaceId]);
+  if (!owner.rows[0].owner) throw new LedgerRequestError("Seul le propriétaire de l’espace règle l’agent IA.", 403);
   const before = await readRow(client, workspaceId);
   let baseUrl: string | null = null;
   let encrypted: string | null = null;

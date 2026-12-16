@@ -101,9 +101,9 @@ export async function linkInvoiceToProject(client: PoolClient, workspaceId: stri
 
 /** Moves an invoice and its movements to another project of the same property, or out of any project. */
 export async function assignInvoiceProject(client: PoolClient, workspaceId: string, actorId: string, invoiceId: string, projectId: string | null) {
+  // Same locks in the same order as link_accounting_document: the document, then the invoice.
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended(invoice_document_id::text, 0)) FROM app.supplier_invoice WHERE workspace_id = $1 AND id = $2", [workspaceId, invoiceId]);
   const invoice = await lockInvoice(client, workspaceId, invoiceId);
-  // Same lock as link_accounting_document, so two assignments cannot both succeed.
-  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [invoice.invoice_document_id]);
   const links = await client.query<{ project_id: string }>(
     "SELECT project_id FROM app.project_document WHERE workspace_id = $1 AND document_id = $2", [workspaceId, invoice.invoice_document_id],
   );

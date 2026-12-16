@@ -16,9 +16,11 @@ CREATE TABLE app.ai_reading_settings (
 );
 
 ALTER TABLE app.ai_reading_settings ENABLE ROW LEVEL SECURITY;
-CREATE POLICY ai_reading_settings_owner_all ON app.ai_reading_settings
-  USING (app_private.owns_workspace(workspace_id))
-  WITH CHECK (app_private.owns_workspace(workspace_id) AND updated_by = app_private.actor_user_id());
+-- The address makes the server send requests, so only the owner chooses it. Administrators only use the agent.
+CREATE POLICY ai_reading_settings_read ON app.ai_reading_settings FOR SELECT USING (app_private.owns_workspace(workspace_id));
+CREATE POLICY ai_reading_settings_owner_write ON app.ai_reading_settings
+  USING (app_private.is_workspace_owner(workspace_id))
+  WITH CHECK (app_private.is_workspace_owner(workspace_id) AND updated_by = app_private.actor_user_id());
 GRANT SELECT, INSERT, UPDATE ON app.ai_reading_settings TO app_runtime;
 
 COMMIT;
