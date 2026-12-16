@@ -60,7 +60,7 @@ function parseBody(body: Record<string, unknown>) {
   if (typeof body.description !== "string" || !body.description.trim() || body.description.length > 500 || body.description.includes("\0")) {
     throw new LedgerRequestError("Désignation invalide.", 422);
   }
-  const quantity = body.quantity == null || body.quantity === "" ? null : String(body.quantity);
+  const quantity = body.quantity == null || body.quantity === "" ? null : String(body.quantity).trim().replace(",", ".");
   if (quantity !== null && (!/^\d{1,12}(?:\.\d{1,6})?$/.test(quantity) || Number(quantity) <= 0)) {
     throw new LedgerRequestError("Quantité invalide.", 422);
   }

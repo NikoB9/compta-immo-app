@@ -3,6 +3,8 @@ import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth
 import { RequestBodyError, readUtf8Body } from "@/server/http/request-body";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
+import { readLineDetails, type LineDetails } from "../../../../../../../../packages/domain/src/invoice-lines.js";
+
 export const runtime = "nodejs";
 const MAX_BODY_BYTES = 3 * 1024 * 1024;
 const MAX_LINES = 200;
@@ -11,7 +13,7 @@ const ENGINE = "pdfjs+tesseract.js";
 const ENGINE_VERSION = "pdfjs-dist 6.5.438; tesseract.js 7.0.0";
 
 type RouteContext = { params: Promise<{ invoiceId: string }> };
-type RecognizedLine = { description: string; lineTotalCents: number; sourcePage: number; confidence: number | null; source: "native_pdf_text" | "local_ocr" | "litellm" };
+type RecognizedLine = LineDetails & { description: string; lineTotalCents: number; sourcePage: number; confidence: number | null; source: "native_pdf_text" | "local_ocr" | "litellm" };
 
 export async function POST(request: Request, { params }: RouteContext) {
   try {
@@ -67,11 +69,12 @@ export async function POST(request: Request, { params }: RouteContext) {
         await client.query(
           `INSERT INTO app.invoice_line_item (
             workspace_id, invoice_id, extraction_run_id, line_number, description,
-            amount_basis, line_total_cents, source_page, source_text, confidence,
-            extracted_fields, review_status
-          ) VALUES ($1, $2, $3, $4, $5, 'unknown', $6, $7, $8, $9, $10::jsonb, 'needs_review')`,
+            line_total_cents, source_page, source_text, confidence, extracted_fields,
+            quantity, unit, unit_price_cents, amount_basis, tax_rate_basis_points, tax_amount_cents, review_status
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14, $15, $16, 'needs_review')`,
           [workspaceId, invoiceId, run.rows[0].id, index + 1, line.description, line.lineTotalCents, line.sourcePage,
-            line.description, line.confidence, JSON.stringify({ source: line.source, pageCount })],
+            line.description, line.confidence, JSON.stringify({ source: line.source, pageCount }),
+            line.quantity, line.unit, line.unitPriceCents, line.amountBasis, line.taxRateBasisPoints, line.taxAmountCents],
         );
       }
       await appendAuditEvent(client, workspaceId, actorId, "invoice_ocr_completed", invoiceId, {
@@ -102,7 +105,7 @@ function parseLine(value: unknown): RecognizedLine {
     throw new LedgerRequestError("Confiance OCR invalide.", 422);
   }
   if (line.source !== "native_pdf_text" && line.source !== "local_ocr" && line.source !== "litellm") throw new LedgerRequestError("Provenance OCR invalide.", 422);
-  return { description: line.description.trim(), lineTotalCents: line.lineTotalCents as number, sourcePage: line.sourcePage as number, confidence: line.confidence, source: line.source };
+  return { description: line.description.trim(), lineTotalCents: line.lineTotalCents as number, sourcePage: line.sourcePage as number, confidence: line.confidence, source: line.source, ...readLineDetails(line) };
 }
 
 function parseFields(value: unknown) {

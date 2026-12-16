@@ -2,6 +2,7 @@ import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { errorResponse, isIsoDate, json } from "@/server/http/json-route";
 import { AGENT_FAILURE, resolveAiReader, type AiReader } from "@/server/ocr/ai-reading";
+import { readLineDetails } from "../../../../../../packages/domain/src/invoice-lines.js";
 import { isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -105,7 +106,7 @@ async function callLiteLlm(config: AiReader, pages: string[]) {
       body: JSON.stringify({
         model: config.model, response_format: { type: "json_object" },
         messages: [
-          { role: "system", content: "Tu lis des factures françaises à partir des images fournies. Retourne uniquement un JSON avec pages (tableau de texte reconnu, un élément par image), supplierName, invoiceNumber, invoiceDate (YYYY-MM-DD ou chaîne vide), totalCents (entier en centimes ou null), lines (tableau d’objets {description,lineTotalCents,sourcePage}). N’invente jamais une valeur illisible ou absente : utilise chaîne vide, null ou omets la ligne. Les lignes sont des produits ou prestations, sans sous-total, taxe ou total général." },
+          { role: "system", content: "Tu lis des factures françaises à partir des images fournies. Retourne uniquement un JSON avec pages (tableau de texte reconnu, un élément par image), supplierName, invoiceNumber, invoiceDate (YYYY-MM-DD ou chaîne vide), totalCents (entier en centimes ou null), lines (tableau d’objets {description,quantity,unit,unitPriceCents,lineTotalCents,amountBasis,taxRatePercent,taxAmountCents,sourcePage}). Pour chaque ligne : quantity est la quantité facturée (nombre, 2.5 par exemple), unit son unité imprimée (m², h, L, pièce…), unitPriceCents le prix unitaire et lineTotalCents le total de la ligne après remise, tous deux en centimes et dans la même base. amountBasis vaut \"before_tax\" si ces montants sont HT, \"after_tax\" s’ils sont TTC, sinon chaîne vide : regarde l’en-tête des colonnes et les totaux. Si la ligne montre les deux bases, prends les montants TTC. taxRatePercent est le taux de TVA de la ligne (20, 10, 5.5…), retrouvé par son code TVA ou par le taux unique de la facture. taxAmountCents est la TVA de la ligne seulement si elle est imprimée. Relève toutes les lignes facturées, y compris main-d’œuvre, livraison et éco-contribution quand elles s’ajoutent au total. N’invente jamais une valeur illisible ou absente : utilise chaîne vide, null ou omets la ligne. Les lignes sont des produits ou prestations, sans sous-total, taxe ou total général." },
           ...(config.instructions ? [{ role: "system", content: `Consignes de l’administrateur, sans changer le format JSON demandé : ${config.instructions}` }] : []),
           { role: "user", content: [
             { type: "text", text: `Analyse ces ${pages.length} page(s), dans l’ordre. sourcePage commence à 1.` },
@@ -171,7 +172,8 @@ function normalizeResult(value: Record<string, unknown>, pageCount: number, mode
       || !Number.isSafeInteger(item.lineTotalCents) || Number(item.lineTotalCents) <= 0) return [];
     if (!Number.isSafeInteger(item.sourcePage) || Number(item.sourcePage) < 1 || Number(item.sourcePage) > pageCount) return [];
     const sourcePage = Number(item.sourcePage);
-    return [{ description: item.description.trim().slice(0, 500), lineTotalCents: Number(item.lineTotalCents), sourcePage, confidence: null, source: "litellm" as const }];
+    const details = readLineDetails({ ...item, taxRateBasisPoints: typeof item.taxRatePercent === "number" ? item.taxRatePercent * 100 : null });
+    return [{ description: item.description.trim().slice(0, 500), lineTotalCents: Number(item.lineTotalCents), ...details, sourcePage, confidence: null, source: "litellm" as const }];
   });
   const total = value.totalCents;
   return {

@@ -7,6 +7,8 @@ import Image from "next/image";
 import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
 import { extractInvoiceLocally, extractMandateAmountProposal, parseMandateAmountEdit, type MandateAmountProposal } from "./invoice-ocr";
 import { InvoiceCorrection, InvoiceProjectChange, PAYERS, type RunAction } from "../invoice-actions";
+import { lineAmountsDiffer } from "../../../../packages/domain/src/invoice-lines.js";
+import { basisLabel, LINE_AMOUNTS_WARNING, LinesTotalCheck, quantityLabel } from "../invoice-lines";
 import InvitationLink, { type CreatedInvitation } from "../invitation-link";
 import { InvoiceReaderStatus, ocrPayload, useInvoiceReader } from "../invoice-reader";
 import { centsInput, requestJson } from "../request-json";
@@ -274,7 +276,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
         unit: String(data.get("unit")) || null,
         unitPriceCents: optionalEuroInput(String(data.get("unitPrice"))),
         amountBasis,
-        taxRateBasisPoints: String(data.get("taxRate")) === "" ? null : Math.round(Number(data.get("taxRate")) * 100),
+        taxRateBasisPoints: String(data.get("taxRate")) === "" ? null : Math.round(Number(String(data.get("taxRate")).replace(",", ".")) * 100),
         taxAmountCents: optionalEuroInput(String(data.get("taxAmount"))),
         lineTotalCents: optionalEuroInput(String(data.get("lineTotal"))),
         reviewStatus: status,
@@ -707,10 +709,10 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
             <td><details><summary>{invoice.lineItems.length} ligne(s)</summary>
               {invoice.lineItems.length ? <div className="ledger-table" tabIndex={0} role="region" aria-label="Lignes reconnues de la facture"><table><thead><tr><th>Ligne</th><th>Désignation</th><th>Quantité</th><th>Prix unitaire</th><th>Total ligne</th><th>Base</th><th>Origine / confiance</th><th>Revue</th><th>Action</th></tr></thead><tbody>{invoice.lineItems.map((line) => <tr key={line.id}>
                 <td>{line.lineNumber}{line.sourcePage ? ` · p. ${line.sourcePage}` : ""}</td><td>{line.description}</td>
-                <td>{line.quantity ? `${line.quantity}${line.unit ? ` ${line.unit}` : ""}` : "-"}</td>
+                <td>{quantityLabel(line) || "-"}</td>
                 <td>{line.unitPriceCents === null ? "-" : formatEuroCents(line.unitPriceCents)}</td>
-                <td>{line.lineTotalCents === null ? "-" : formatEuroCents(line.lineTotalCents)}</td>
-                <td>{line.amountBasis === "before_tax" ? "HT" : line.amountBasis === "after_tax" ? "TTC" : "à préciser"}</td>
+                <td>{line.lineTotalCents === null ? "-" : formatEuroCents(line.lineTotalCents)}{lineAmountsDiffer(line) && <><br />{LINE_AMOUNTS_WARNING}</>}</td>
+                <td>{basisLabel(line) || "à préciser"}</td>
                 <td>{line.source === "native_pdf_text" ? "Texte PDF" : line.source === "local_ocr" ? "OCR local" : line.source === "litellm" ? "LiteLLM" : "Inconnu"}{line.confidence !== null ? ` · ${Math.round(Number(line.confidence) * 100)} %` : ""}</td>
                 <td>{line.reviewStatus === "confirmed" ? "Confirmée" : line.reviewStatus === "excluded" ? "Exclue" : "À vérifier"}</td>
 <td>{selectedProject.can_edit && <details><summary>Corriger</summary><form className="ledger-bar" onSubmit={saveInvoiceLine}>
@@ -726,6 +728,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
 <label>Revue<select name="reviewStatus" defaultValue={line.reviewStatus}><option value="needs_review">À vérifier</option><option value="confirmed">Confirmer</option><option value="excluded">Exclure</option></select></label>
 <button disabled={saving}>Enregistrer</button></form></details>}</td>
               </tr>)}</tbody></table></div> : <p>Aucune ligne extraite pour le moment.</p>}
+              <LinesTotalCheck lines={invoice.lineItems} totalCents={invoice.totalCents} />
             </details></td>
           </tr>)}</tbody></table></div> : <p>{detail.invoiceCount ? "Aucune facture ne correspond à ces filtres." : "Aucune facture enregistrée pour ce chantier."}</p>}
           <p role="note">La confirmation porte sur le fournisseur, la référence, la date et le total affichés. Elle ne confirme pas les lignes reconnues. Les paiements enregistrés affectent le pot de débours ; confirmer les informations d’une facture ne crée ni ne modifie un paiement et ne change pas la trésorerie.</p>

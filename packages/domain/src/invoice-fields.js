@@ -1,4 +1,5 @@
 import { parseEuroToCents } from "./money.js";
+import { readLineDetails } from "./invoice-lines.js";
 
 /**
  * Reads supplier, number, date, total and lines out of recognised invoice text.
@@ -283,6 +284,26 @@ export function parsePrintedEuroAmount(value) {
 
 const NOT_AN_ITEM = /^(?:ttc|ht)\b|\b(?:total|sous-total|tva|dont|payer|regler|regle|reglement|montant|acompte|solde|iban|siret|capital|carte|cartes|especes?|avoir|rendu|remise|penalite|indemnite|escompte|eco-?part\w*|frais de recouvrement|echeance|base ht|reprise|appelez|summe|umsatzsteuer|gesamtwert|taux)\b/;
 
+/**
+ * Columns are not labelled in a text line. Only a quantity and a unit price that give the printed total are kept.
+ * @param {string} columns @param {number} lineTotalCents
+ */
+function quantityAndPrice(columns, lineTotalCents) {
+  const values = [...columns.matchAll(/(?<![\d.,])\d{1,7}(?:[.,]\d{1,3})?(?![\d.,])/g)].map(([printed]) => printed.replace(",", ".")).slice(-12);
+  const isPrice = (value) => /\.\d{2}$/.test(value);
+  const found = new Map();
+  values.forEach((quantity, index) => values.forEach((price, other) => {
+    if (index === other || !isPrice(price) || !(Number(quantity) > 0)) return;
+    // When both could be the price, the quantity is printed first.
+    if (other < index && isPrice(quantity)) return;
+    const unitPriceCents = Math.round(Number(price) * 100);
+    // A price of 1.00 makes any total look like a quantity.
+    if (unitPriceCents === 100 && !Number.isInteger(Number(quantity))) return;
+    if (Math.round(Number(quantity) * unitPriceCents) === lineTotalCents) found.set(`${Number(quantity)}|${unitPriceCents}`, { quantity, unitPriceCents });
+  }));
+  return found.size === 1 ? [...found.values()][0] : {};
+}
+
 /** @param {Page} page */
 export function extractLineItems(page) {
   return page.text.split(/\r?\n/).flatMap((raw) => {
@@ -295,6 +316,8 @@ export function extractLineItems(page) {
     // Quantities, unit prices and rates sit between the description and the total.
     const description = line.slice(0, tail.index).replace(/(?:\s+(?:-?[\d.,]+(?:\s*(?:€|%|EUR))?|€|%|x|\|))+\s*$/iu, "").replace(/[|:;\s-]+$/, "").trim();
     if ((description.match(/\p{L}/gu) ?? []).length < 3) return [];
-    return [{ description: description.slice(0, 500), lineTotalCents, sourcePage: page.page, confidence: page.confidence, source: page.source }];
+    // A quantity printed with its unit stays in the description: « Parquet 2,50 m² ».
+    const withUnit = description.search(/\s\d{1,7}(?:[.,]\d{1,3})? ?(?:m[²2³3l]?|h|kg|l|u|pces?)$/iu);
+    return [{ description: description.slice(0, 500), lineTotalCents, ...readLineDetails(quantityAndPrice(line.slice(withUnit < 0 ? description.length : withUnit), lineTotalCents)), sourcePage: page.page, confidence: page.confidence, source: page.source }];
   });
 }

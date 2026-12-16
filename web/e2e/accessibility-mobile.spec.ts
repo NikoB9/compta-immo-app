@@ -719,6 +719,8 @@ test("mobile project invoice and OCR review controls stay accessible", async ({ 
   await disclosure.focus();
   await disclosure.press("Enter");
   const lines = page.getByRole("region", { name: "Lignes reconnues de la facture" });
+  await expect(lines.getByRole("cell", { name: "2 L", exact: true })).toBeVisible();
+  await expect(page.getByText("Les lignes correspondent au total de la facture.")).toBeVisible();
   await expect(lines.getByRole("cell", { name: "À vérifier", exact: true })).toBeVisible();
   await lines.getByText("Corriger", { exact: true }).press("Enter");
 

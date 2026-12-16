@@ -88,6 +88,8 @@ export default function AiReadingSettings({ workspaceId }: { workspaceId: string
       ["date", result.invoiceDate === "2026-03-12", result.invoiceDate],
       ["total", result.totalCents === 4200, result.totalCents === null ? "" : `${result.totalCents / 100} €`],
     ];
+    const [line] = result.lines;
+    expected.push(["quantité", line?.quantity === "2", line?.quantity ?? ""], ["prix unitaire", line?.unitPriceCents === 1750, line?.unitPriceCents == null ? "" : `${line.unitPriceCents / 100} €`]);
     const wrong = expected.filter(([, ok]) => !ok).map(([name, , read]) => `${name} lu « ${read || "rien"} »`);
     if (wrong.length) throw new Error(`L’agent répond, mais lit mal la facture d’essai : ${wrong.join(", ")}. Essayez un autre modèle.`);
     return "L’agent répond et lit correctement la facture d’essai.";
@@ -144,8 +146,8 @@ async function sampleInvoice() {
   if (!context) throw new Error("Le navigateur ne peut pas préparer la facture d’essai.");
   context.fillStyle = "white"; context.fillRect(0, 0, canvas.width, canvas.height);
   context.fillStyle = "black"; context.font = "32px sans-serif";
-  ["ENTREPRISE FICTIVE", "Facture n° TEST-2718", "Date : 12/03/2026", "Peinture blanche 35,00 €", "Total HT 35,00 €", "TVA 20 % 7,00 €", "Total TTC 42,00 €"]
-    .forEach((line, index) => context.fillText(line, 60, 80 + index * 70));
+  ["ENTREPRISE FICTIVE", "Facture n° TEST-2718", "Date : 12/03/2026", "Désignation        Qté    PU HT      Total HT", "Peinture blanche   2    17,50 €    35,00 €", "Total HT 35,00 €", "TVA 20 % 7,00 €", "Total TTC 42,00 €"]
+    .forEach((line, index) => context.fillText(line, 60, 70 + index * 62));
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   if (!blob) throw new Error("Le navigateur ne peut pas préparer la facture d’essai.");
   return new File([blob], "facture-essai.png", { type: "image/png" });

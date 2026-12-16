@@ -49,7 +49,7 @@ export async function GET(request: Request) {
          LEFT JOIN LATERAL (
            SELECT json_agg(json_build_object(
              'id', li.id, 'lineNumber', li.line_number, 'description', li.description,
-             'quantity', li.quantity::text, 'unit', li.unit,
+             'quantity', trim_scale(li.quantity)::text, 'unit', li.unit,
              'unitPriceCents', li.unit_price_cents::text, 'amountBasis', li.amount_basis,
              'taxRateBasisPoints', li.tax_rate_basis_points,
              'taxAmountCents', li.tax_amount_cents::text, 'lineTotalCents', li.line_total_cents::text,

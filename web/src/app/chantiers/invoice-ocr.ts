@@ -1,10 +1,11 @@
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { createWorker } from "tesseract.js";
 import { extractInvoiceFields, extractLineItems, parsePrintedEuroAmount } from "../../../../packages/domain/src/invoice-fields.js";
+import type { LineDetails } from "../../../../packages/domain/src/invoice-lines.js";
 import { parseEuroToCents } from "../../../../packages/domain/src/money.js";
 
 export type InvoiceOcrPage = { page: number; text: string; confidence: number | null; source: "native_pdf_text" | "local_ocr" | "litellm" };
-export type InvoiceOcrLine = {
+export type InvoiceOcrLine = LineDetails & {
   description: string;
   lineTotalCents: number;
   sourcePage: number;

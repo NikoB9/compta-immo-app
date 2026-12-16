@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { formatEuroCents } from "../../../packages/domain/src/money.js";
 import { extractInvoiceLocally, extractInvoiceWithLiteLLM, invoiceOcrNeedsSecondPass, type InvoiceOcrResult } from "./chantiers/invoice-ocr";
+import { lineAmounts, LinesTotalCheck } from "./invoice-lines";
 import { centsInput, requestJson } from "./request-json";
 
 export type InvoiceReaderFields = { supplierName: string; invoiceNumber: string; invoiceDate: string; total: string };
@@ -125,7 +125,8 @@ export function InvoiceReaderStatus({ reader }: { reader: ReturnType<typeof useI
     {reader.file && reader.ai.available && !reader.busy && <button type="button" className="secondary-button" onClick={() => void reader.readWithAi()}>Relire avec l’agent IA</button>}
     {ocr && ocr.lines.length > 0 && <details>
       <summary>{ocr.lines.length} ligne(s) détectée(s) à contrôler</summary>
-      <ul>{ocr.lines.slice(0, 40).map((line, index) => <li key={`${line.sourcePage}-${index}`}>Page {line.sourcePage} · {line.description} · {formatEuroCents(line.lineTotalCents)}</li>)}</ul>
+      <ul>{ocr.lines.slice(0, 40).map((line, index) => <li key={`${line.sourcePage}-${index}`}>Page {line.sourcePage} · {line.description} · {lineAmounts(line)}</li>)}</ul>
+      <LinesTotalCheck lines={ocr.lines} totalCents={ocr.totalCents} />
     </details>}
   </>;
 }

@@ -6,6 +6,7 @@ import type { ChangeEvent, FormEvent } from "react";
 import { parseAnnualLedgerCsv, serializeAnnualLedgerCsv } from "../../../../packages/domain/src/annual-csv.js";
 import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
 import { InvoiceCorrection, InvoicePayments, InvoiceProjectChange, type InvoicePayment, type RunAction } from "../invoice-actions";
+import { lineAmounts, LinesTotalCheck } from "../invoice-lines";
 import { InvoiceReaderStatus, ocrPayload, useInvoiceReader } from "../invoice-reader";
 import { centsInput, requestJson } from "../request-json";
 
@@ -595,7 +596,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
         unit: String(data.get("unit")) || null,
         unitPriceCents: euroField("unitPrice"),
         amountBasis: String(data.get("amountBasis")),
-        taxRateBasisPoints: String(data.get("taxRate")) === "" ? null : Math.round(Number(data.get("taxRate")) * 100),
+        taxRateBasisPoints: String(data.get("taxRate")) === "" ? null : Math.round(Number(String(data.get("taxRate")).replace(",", ".")) * 100),
         taxAmountCents: euroField("taxAmount"),
         lineTotalCents: euroField("lineTotal"),
         reviewStatus: String(data.get("reviewStatus")),
@@ -890,8 +891,9 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
             <td>{invoice.ocrText || invoice.ocrLines.length ? <details>
               <summary>{invoice.ocrLines.length} ligne(s) · {invoice.ocrLines.some((line) => line.reviewStatus === "needs_review") ? "à vérifier" : "revue effectuée"}</summary>
               {invoice.ocrText && <details><summary>Extrait du texte OCR reconnu</summary><pre className="invoice-ocr-text">{invoice.ocrText.slice(0, 6000)}{invoice.ocrText.length > 6000 ? "…" : ""}</pre></details>}
+              <LinesTotalCheck lines={invoice.ocrLines} totalCents={invoice.totalCents} />
               {invoice.ocrLines.map((line) => <details key={line.id}>
-                <summary>Page {line.sourcePage ?? "?"} · {line.description} · {line.lineTotalCents === null ? "montant à préciser" : formatEuroCents(line.lineTotalCents)} · {reviewStatusLabel(line.reviewStatus)}</summary>
+                <summary>Page {line.sourcePage ?? "?"} · {line.description} · {lineAmounts(line)} · {reviewStatusLabel(line.reviewStatus)}</summary>
                 <form className="ledger-bar" onSubmit={(event) => saveAccountingInvoiceLine(event, invoice, line)}>
                   <label>Désignation<input name="description" defaultValue={line.description} required maxLength={500} /></label>
                   <label>Quantité<input name="quantity" inputMode="decimal" defaultValue={line.quantity ?? ""} /></label>
