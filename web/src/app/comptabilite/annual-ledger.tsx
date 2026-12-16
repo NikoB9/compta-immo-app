@@ -5,7 +5,9 @@ import { useRefreshOnReturn } from "../use-refresh-on-return";
 import type { ChangeEvent, FormEvent } from "react";
 import { parseAnnualLedgerCsv, serializeAnnualLedgerCsv } from "../../../../packages/domain/src/annual-csv.js";
 import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
-import { extractInvoiceLocally, extractInvoiceWithLiteLLM, invoiceOcrNeedsSecondPass, type InvoiceOcrResult } from "../chantiers/invoice-ocr";
+import { InvoiceCorrection, InvoicePayments, InvoiceProjectChange, type InvoicePayment, type RunAction } from "../invoice-actions";
+import { InvoiceReaderStatus, ocrPayload, useInvoiceReader } from "../invoice-reader";
+import { centsInput, requestJson } from "../request-json";
 
 type Preview = ReturnType<typeof parseAnnualLedgerCsv>;
 type Attachment = { id: string; originalFilename: string; invoiceId?: string | null; projectId?: string | null };
@@ -13,7 +15,7 @@ type Entry = Preview["rows"][number] & { documents?: Attachment[]; categoryLabel
 type Category = { code: string; label: string; entryType: "income" | "expense" };
 type TaxProfile = { id: string; rentalType: "unfurnished" | "furnished" | "other"; taxRegime: string; status: "draft" | "needs_review" | "confirmed"; effectiveYear: number; confirmedAt: string | null };
 type AccountingInvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: number | null; source: "native_pdf_text" | "local_ocr" | "litellm" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
-type AccountingInvoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number; paidCents: number; buildingId: string; unitId: string | null; unitRef: string | null; documentId: string; filename: string; reviewStatus: string; projectId: string | null; projectName: string | null; ocrText: string | null; ocrLines: AccountingInvoiceLine[] };
+type AccountingInvoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number; paidCents: number; refundedCents?: number; payments?: InvoicePayment[]; buildingId: string; unitId: string | null; unitRef: string | null; documentId: string; filename: string; reviewStatus: string; projectId: string | null; projectName: string | null; ocrText: string | null; ocrLines: AccountingInvoiceLine[] };
 type DeletedAccountingInvoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number; documentId: string; filename: string; deletedAt: string; buildingLabel: string };
 type Session = {
   email: string;
@@ -34,10 +36,6 @@ const MAX_CSV_BYTES = 2 * 1024 * 1024;
 function localToday() {
   const date = new Date();
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
-
-function centsInput(value: number | null) {
-  return value === null ? "" : `${Math.floor(value / 100)},${String(value % 100).padStart(2, "0")}`;
 }
 
 async function fetchLedgerEntries(workspaceId: string, year: string, signal?: AbortSignal, archived = false): Promise<Entry[]> {
@@ -64,26 +62,24 @@ async function fetchDeletedAccountingInvoices(workspaceId: string, signal?: Abor
   return body as DeletedAccountingInvoice[];
 }
 
-async function postJson(url: string, method: string, body: unknown) {
-  const response = await fetch(url, {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    cache: "no-store",
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "La requête n’a pas abouti.");
-  return result;
-}
-
 type LinkSource = { documentId: string; buildingId?: string | null; invoiceId?: string | null; entryRef?: string; projectId?: string | null };
-type LinkOptions = { projects: Session["projects"]; busy: boolean; submit: (source: LinkSource, project: string) => void };
+type LinkOptions = { projects: Session["projects"]; workspaceId: string; busy: boolean; submit: (source: LinkSource, project: string) => void; run: RunAction };
 
 function ProjectLink({ source, options }: { source: LinkSource; options: LinkOptions }) {
   const projects = options.projects.filter((p) => p.building_id === source.buildingId && p.status === "active");
   if (source.projectId) return <div><a href={`/chantiers?projectId=${encodeURIComponent(source.projectId)}`}>
     {options.projects.find((p) => p.project_id === source.projectId)?.project_name ?? "Voir le chantier"}
-  </a></div>;
+  </a>
+    {source.invoiceId ? <InvoiceProjectChange invoiceId={source.invoiceId} workspaceId={options.workspaceId} projectId={source.projectId}
+      projects={projects.map((p) => ({ id: p.project_id, name: p.project_name }))} busy={options.busy} run={options.run} />
+      : <button type="button" className="secondary-button" disabled={options.busy} onClick={() => {
+        if (!window.confirm("Retirer ce justificatif du chantier ? Il restera attaché à l’écriture comptable.")) return;
+        options.run(async () => {
+          await requestJson(`/api/documents/${encodeURIComponent(source.documentId)}/project`, "DELETE", { workspaceId: options.workspaceId, projectId: source.projectId });
+          return "Justificatif retiré du chantier.";
+        });
+      }}>Retirer du chantier</button>}
+  </div>;
   if (!projects.length) return <small>Aucun chantier actif pour ce bien.</small>;
   return <details>
     <summary>Rattacher au chantier</summary>
@@ -170,16 +166,12 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
   const [showArchived, setShowArchived] = useState(false);
   const [invoices, setInvoices] = useState<AccountingInvoice[]>([]);
   const [deletedInvoicesState, setDeletedInvoicesState] = useState<{ workspaceId: string; invoices: DeletedAccountingInvoice[] } | null>(null);
-  const [invoiceFields, setInvoiceFields] = useState({ supplierName: "", invoiceNumber: "", invoiceDate: "", total: "" });
-  const [invoiceOcr, setInvoiceOcr] = useState<InvoiceOcrResult | null>(null);
-  const [selectedAccountingInvoiceFile, setSelectedAccountingInvoiceFile] = useState<File | null>(null);
-  const [invoiceOcrProgress, setInvoiceOcrProgress] = useState("");
-  const [invoiceOcrBusy, setInvoiceOcrBusy] = useState(false);
   const [categories, setCategories] = useState<Category[]>([]);
   const [taxProfile, setTaxProfile] = useState<TaxProfile | null>(null);
   const [taxProfileLoadedKey, setTaxProfileLoadedKey] = useState("");
   const [session, setSession] = useState<Session | null>(null);
   const [workspaceId, setWorkspaceId] = useState("");
+  const reader = useInvoiceReader(workspaceId);
   const [buildingId, setBuildingId] = useState("");
   const [unitRef, setUnitRef] = useState("");
   const [loadingEntries, setLoadingEntries] = useState(true);
@@ -403,7 +395,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     setError("");
     setMessage("");
     try {
-      const result = await postJson("/api/accounting/import", "POST", {
+      const result = await requestJson<{ imported: number }>("/api/accounting/import", "POST", {
         workspaceId,
         defaultBuildingId: buildingId,
         year: Number(year),
@@ -459,7 +451,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     };
     setSaving(true);
     try {
-      await postJson("/api/accounting/entries", editing ? "PATCH" : "POST", { workspaceId, entry });
+      await requestJson("/api/accounting/entries", editing ? "PATCH" : "POST", { workspaceId, entry });
       setEntries(await fetchLedgerEntries(workspaceId, year));
       setMessage(editing ? "Écriture modifiée." : "Écriture enregistrée.");
       setEditing(null);
@@ -525,48 +517,6 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     }
   }
 
-  async function readAccountingInvoice(file: File | null) {
-    setSelectedAccountingInvoiceFile(file);
-    setInvoiceOcr(null);
-    if (!file) return;
-    setInvoiceOcrBusy(true); setInvoiceOcrProgress("Préparation de l’OCR local…"); setError(""); setMessage("");
-    try {
-      const result = await extractInvoiceLocally(file, setInvoiceOcrProgress);
-      setInvoiceOcr(result);
-      setInvoiceFields({
-        supplierName: result.supplierName,
-        invoiceNumber: result.invoiceNumber,
-        invoiceDate: result.invoiceDate,
-        total: result.totalCents === null ? "" : formatEuroCents(result.totalCents),
-      });
-      setMessage(`OCR exécuté sur cet appareil. ${result.lines.length} ligne(s) détectée(s), à contrôler.`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "La lecture OCR locale a échoué.");
-    } finally {
-      setInvoiceOcrBusy(false); setInvoiceOcrProgress("");
-    }
-  }
-
-  async function retryAccountingInvoiceWithLiteLLM() {
-    if (!selectedAccountingInvoiceFile || !workspaceId) return;
-    setInvoiceOcrBusy(true); setInvoiceOcrProgress("Envoi explicite des pages au service LiteLLM configuré…"); setError(""); setMessage("");
-    try {
-      const result = await extractInvoiceWithLiteLLM(selectedAccountingInvoiceFile, workspaceId);
-      const previous = invoiceOcr;
-      const previousTotal = previous?.totalCents == null ? "" : formatEuroCents(previous.totalCents);
-      const remoteTotal = result.totalCents === null ? "" : formatEuroCents(result.totalCents);
-      setInvoiceOcr(result);
-      setInvoiceFields((current) => ({
-        supplierName: !current.supplierName || current.supplierName === previous?.supplierName ? result.supplierName || current.supplierName : current.supplierName,
-        invoiceNumber: !current.invoiceNumber || current.invoiceNumber === previous?.invoiceNumber ? result.invoiceNumber || current.invoiceNumber : current.invoiceNumber,
-        invoiceDate: !current.invoiceDate || current.invoiceDate === previous?.invoiceDate ? result.invoiceDate || current.invoiceDate : current.invoiceDate,
-        total: !current.total || current.total === previousTotal ? remoteTotal || current.total : current.total,
-      }));
-      setMessage(`Propositions LiteLLM reçues. ${result.lines.length} ligne(s) à vérifier dans le document original.`);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "L’analyse LiteLLM a échoué."); }
-    finally { setInvoiceOcrBusy(false); setInvoiceOcrProgress(""); }
-  }
-
   async function createAccountingInvoice(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!workspaceId || !buildingId) return;
@@ -577,7 +527,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     try { totalCents = parseEuroToCents(String(data.get("invoiceTotal"))); if (totalCents <= 0) throw new RangeError(); }
     catch { setError("Saisissez un total de facture positif."); return; }
     if (!(file instanceof File) || !file.size) { setError("Choisissez le fichier de la facture."); return; }
-    if (invoiceOcrBusy) { setError("Attendez la fin de la lecture OCR locale."); return; }
+    if (reader.busy) { setError("Attendez la fin de la lecture OCR locale."); return; }
     setInvoiceBusy(true); setError(""); setMessage("");
     const invoiceInput = {
       workspaceId, buildingId,
@@ -616,34 +566,14 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       const response = await fetch("/api/accounting/invoices", { method: "POST", body: payload, cache: "no-store" });
       const result = await response.json() as { id: string; documentId: string; filename: string; error?: string };
       if (!response.ok) throw new Error(result.error || "L’ajout de la facture a échoué.");
-      if (invoiceOcr) {
-        await postJson(`/api/accounting/invoices/${encodeURIComponent(result.id)}/ocr`, "POST", {
-          workspaceId,
-          engine: invoiceOcr.engine,
-          engineVersion: invoiceOcr.engineVersion,
-          recognizedText: invoiceOcr.recognizedText,
-          pageCount: invoiceOcr.pages.length,
-          lines: invoiceOcr.lines.slice(0, 200),
-          extractedFields: {
-            supplierName: invoiceOcr.supplierName,
-            invoiceNumber: invoiceOcr.invoiceNumber,
-            invoiceDate: invoiceOcr.invoiceDate,
-            totalCents: invoiceOcr.totalCents,
-          },
-          reviewedFields: {
-            supplierName: String(data.get("supplierName")),
-            invoiceNumber: String(data.get("invoiceNumber") || "") || null,
-            invoiceDate: String(data.get("invoiceDate") || "") || null,
-            totalCents,
-          },
-        });
+      if (reader.ocr) {
+        await requestJson(`/api/accounting/invoices/${encodeURIComponent(result.id)}/ocr`, "POST", { workspaceId, ...ocrPayload(reader.ocr, invoiceInput) });
       }
       setInvoices(await fetchAccountingInvoices(workspaceId, year));
       invoiceCreateAttempts.current.delete(storageKey);
       try { sessionStorage.removeItem(storageKey); } catch { /* Ignore unavailable browser storage. */ }
       form.reset();
-      setInvoiceFields({ supplierName: "", invoiceNumber: "", invoiceDate: "", total: "" });
-      setInvoiceOcr(null);
+      reader.reset();
       setMessage("Facture enregistrée et document indexé. L’écriture comptable sera créée à la saisie du paiement réel.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "L’ajout de la facture a échoué."); }
     finally { setInvoiceBusy(false); }
@@ -659,7 +589,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     };
     setInvoiceBusy(true); setError(""); setMessage("");
     try {
-      await postJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/lines/${encodeURIComponent(line.id)}`, "PATCH", {
+      await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/lines/${encodeURIComponent(line.id)}`, "PATCH", {
         workspaceId,
         description: String(data.get("description")),
         quantity: String(data.get("quantity")) || null,
@@ -677,23 +607,26 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     finally { setInvoiceBusy(false); }
   }
 
+  const run: RunAction = (task) => void (async () => {
+    setInvoiceBusy(true); setError(""); setMessage("");
+    try {
+      const done = await task();
+      const [updated, ledger] = await Promise.all([fetchAccountingInvoices(workspaceId, year), fetchLedgerEntries(workspaceId, year)]);
+      setInvoices(updated); setEntries(ledger); setMessage(done);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "L’opération n’a pas abouti."); }
+    finally { setInvoiceBusy(false); }
+  })();
+
   const links: LinkOptions = {
+    workspaceId, run,
     projects: (session?.projects ?? []).filter((p) => p.workspace_id === workspaceId),
     busy: invoiceBusy || saving || uploading,
-    submit: async (source, projectId) => {
-      setInvoiceBusy(true); setError(""); setMessage("");
-      try {
-        const result = await postJson(`/api/documents/${encodeURIComponent(source.documentId)}/project`, "POST", {
-          workspaceId, projectId, ...(source.invoiceId ? { invoiceId: source.invoiceId } : { entryRef: source.entryRef }),
-        });
-        setMessage(source.invoiceId ? `Facture rattachée. Paiements repris : ${result.payments}.` : "Justificatif partagé sans créer de mouvement.");
-        const [updated, ledger] = await Promise.all([fetchAccountingInvoices(workspaceId, year), fetchLedgerEntries(workspaceId, year)]);
-        setInvoices(updated);
-        setEntries(ledger);
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "Rattachement impossible.");
-      } finally { setInvoiceBusy(false); }
-    },
+    submit: (source, projectId) => run(async () => {
+      const result = await requestJson<{ payments: number }>(`/api/documents/${encodeURIComponent(source.documentId)}/project`, "POST", {
+        workspaceId, projectId, ...(source.invoiceId ? { invoiceId: source.invoiceId } : { entryRef: source.entryRef }),
+      });
+      return source.invoiceId ? `Facture rattachée. Paiements repris : ${result.payments}.` : "Justificatif partagé sans créer de mouvement.";
+    }),
   };
 
   async function recordInvoicePayment(event: FormEvent<HTMLFormElement>, invoice: AccountingInvoice) {
@@ -724,7 +657,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     invoicePaymentAttempts.current.set(invoice.id, { fingerprint, key: idempotencyKey });
     try { sessionStorage.setItem(storageKey, JSON.stringify({ fingerprint, key: idempotencyKey })); } catch { /* The request still uses its in-memory key. */ }
     try {
-      await postJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/payments`, "POST", {
+      await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/payments`, "POST", {
         ...paymentRequest,
         idempotencyKey,
       });
@@ -772,7 +705,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     const data = new FormData(form);
     setSaving(true); setError(""); setMessage("");
     try {
-      const category = await postJson("/api/accounting/categories", "POST", {
+      const category = await requestJson("/api/accounting/categories", "POST", {
         workspaceId, code: String(data.get("categoryCode")), label: String(data.get("categoryLabel")),
         entryType: String(data.get("categoryType")),
       }) as Category;
@@ -792,7 +725,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     const status = submitter?.value === "confirmed" ? "confirmed" : "needs_review";
     setSaving(true); setError(""); setMessage("");
     try {
-      const result = await postJson("/api/accounting/tax-profiles", "PUT", {
+      const result = await requestJson("/api/accounting/tax-profiles", "PUT", {
         workspaceId, buildingId, unitId: selectedUnitId || null, year: Number(year),
         rentalType: String(data.get("rentalType")), taxRegime: String(data.get("taxRegime")), status,
       }) as TaxProfile;
@@ -806,7 +739,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     if (!workspaceId) return;
     setSaving(true); setError(""); setMessage("");
     try {
-      await postJson(`/api/accounting/entries/${encodeURIComponent(entry.id)}/review`, "PATCH", { workspaceId, status, categoryCode });
+      await requestJson(`/api/accounting/entries/${encodeURIComponent(entry.id)}/review`, "PATCH", { workspaceId, status, categoryCode });
       setEntries(await fetchLedgerEntries(workspaceId, year));
       setMessage(status === "confirmed" ? "Revue humaine confirmée et journalisée." : status === "excluded" ? "Écriture exclue et journalisée." : "Écriture remise à vérifier.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Mise à jour de la revue impossible."); }
@@ -823,7 +756,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     setError("");
     setMessage("");
     try {
-      await postJson("/api/accounting/entries", "DELETE", { workspaceId, id });
+      await requestJson("/api/accounting/entries", "DELETE", { workspaceId, id });
       setEntries(await fetchLedgerEntries(workspaceId, year));
       if (editing?.id === id) setEditing(null);
       setMessage("Écriture archivée. Elle peut être restaurée depuis les écritures archivées.");
@@ -838,7 +771,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     if (!workspaceId) return;
     setSaving(true); setError(""); setMessage("");
     try {
-      await postJson(`/api/accounting/entries/${encodeURIComponent(id)}/restore`, "POST", { workspaceId });
+      await requestJson(`/api/accounting/entries/${encodeURIComponent(id)}/restore`, "POST", { workspaceId });
       setEntries(await fetchLedgerEntries(workspaceId, year));
       setArchivedEntries((current) => current.filter((entry) => entry.id !== id));
       setMessage("Écriture restaurée et journalisée.");
@@ -902,7 +835,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       </section>
 
       <section className="ledger-panel" aria-labelledby="add-entry-title">
-        <h2 id="add-entry-title">{editing ? "Modifier l&apos;écriture" : "Ajouter une écriture"}</h2>
+        <h2 id="add-entry-title">{editing ? "Modifier l’écriture" : "Ajouter une écriture"}</h2>
         <form key={editing?.id ?? "new"} className="ledger-bar" onSubmit={saveEntry}>
           <label>Date de paiement ou d&apos;encaissement<input type="date" name="date" defaultValue={editing?.occurredOn} required /></label>
           <label>Type<select name="type" value={entryType} onChange={(event) => { const nextType = event.target.value as "income" | "expense"; setEntryType(nextType); if (nextType !== entryType) setEntryCategoryCode(""); }}><option value="expense">Dépense</option><option value="income">Recette</option></select></label>
@@ -925,27 +858,20 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
 
       <section className="ledger-panel" aria-labelledby="accounting-invoices-title">
         <h2 id="accounting-invoices-title">Factures et paiements de {year}</h2>
-        <p>Enregistrez la facture et son bien. Chaque paiement réel crée une seule dépense à sa date de paiement et, si la facture est liée à un chantier, alimente aussi son suivi.</p>
+        <p>Les factures plus anciennes encore à payer restent affichées. Enregistrez la facture et son bien. Chaque paiement réel crée une seule dépense à sa date de paiement et, si la facture est liée à un chantier, alimente aussi son suivi.</p>
         {selectedBuilding ? <form className="ledger-bar" onSubmit={(event) => void createAccountingInvoice(event)}>
-          <label>Fournisseur<input name="supplierName" value={invoiceFields.supplierName} onChange={(event) => setInvoiceFields((current) => ({ ...current, supplierName: event.target.value }))} required maxLength={300} /></label>
-          <label>Numéro de facture<input name="invoiceNumber" value={invoiceFields.invoiceNumber} onChange={(event) => setInvoiceFields((current) => ({ ...current, invoiceNumber: event.target.value }))} maxLength={120} /></label>
-          <label>Date de facture<input name="invoiceDate" type="date" value={invoiceFields.invoiceDate} onChange={(event) => setInvoiceFields((current) => ({ ...current, invoiceDate: event.target.value }))} /></label>
-          <label>Total TTC (€)<input name="invoiceTotal" inputMode="decimal" value={invoiceFields.total} onChange={(event) => setInvoiceFields((current) => ({ ...current, total: event.target.value }))} required maxLength={32} /></label>
+          <label>Fournisseur<input name="supplierName" value={reader.fields.supplierName} onChange={(event) => reader.setField("supplierName", event.target.value)} required maxLength={300} /></label>
+          <label>Numéro de facture<input name="invoiceNumber" value={reader.fields.invoiceNumber} onChange={(event) => reader.setField("invoiceNumber", event.target.value)} maxLength={120} /></label>
+          <label>Date de facture<input name="invoiceDate" type="date" value={reader.fields.invoiceDate} onChange={(event) => reader.setField("invoiceDate", event.target.value)} /></label>
+          <label>Total TTC (€)<input name="invoiceTotal" inputMode="decimal" value={reader.fields.total} onChange={(event) => reader.setField("total", event.target.value)} required maxLength={32} /></label>
           <label>Lot<select name="unitId" defaultValue=""><option value="">Adresse entière</option>{selectedBuilding.units.filter((unit) => unit.active).map((unit) => <option key={unit.id} value={unit.id}>{unit.reference}</option>)}</select></label>
           <label>Chantier lié<select name="projectId" defaultValue=""><option value="">Aucun chantier</option>{links.projects.filter((project) => project.building_id === buildingId && project.status === "active").map((project) => <option key={project.project_id} value={project.project_id}>{project.project_name}</option>)}</select></label>
           <label>Facture PDF ou image<input name="invoiceFile" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required onChange={(event) => {
-            setInvoiceFields({ supplierName: "", invoiceNumber: "", invoiceDate: "", total: "" });
-            void readAccountingInvoice(event.currentTarget.files?.[0] ?? null);
+            void reader.read(event.currentTarget.files?.[0] ?? null);
           }} /></label>
-          <button disabled={invoiceBusy || invoiceOcrBusy || saving || !workspaceId}>{invoiceBusy ? "Enregistrement…" : invoiceOcrBusy ? "Lecture OCR en cours…" : "Ajouter la facture"}</button>
+          <button disabled={invoiceBusy || reader.busy || saving || !workspaceId}>{invoiceBusy ? "Enregistrement…" : reader.busy ? "Lecture OCR en cours…" : "Ajouter la facture"}</button>
         </form> : <p>Sélectionnez une adresse pour ajouter une facture.</p>}
-        {invoiceOcrProgress && <p role="status">{invoiceOcrProgress}</p>}
-        {invoiceOcr && selectedAccountingInvoiceFile && invoiceOcrNeedsSecondPass(invoiceOcr) && <p>La lecture locale semble incomplète. Vous pouvez envoyer les pages converties en images au LiteLLM configuré par l’administrateur. Aucun envoi n’a lieu sans votre action.</p>}
-        {invoiceOcr && selectedAccountingInvoiceFile && invoiceOcrNeedsSecondPass(invoiceOcr) && <button type="button" className="secondary-button" disabled={invoiceBusy || invoiceOcrBusy} onClick={() => void retryAccountingInvoiceWithLiteLLM()}>{invoiceOcrBusy ? "Analyse en cours…" : "Envoyer les pages à LiteLLM pour une seconde lecture"}</button>}
-        {invoiceOcr && <details>
-          <summary>{invoiceOcr.lines.length} ligne(s) OCR à contrôler avant l’ajout</summary>
-          {invoiceOcr.lines.length ? <ul>{invoiceOcr.lines.slice(0, 40).map((line, index) => <li key={`${line.sourcePage}-${index}`}>Page {line.sourcePage} · {line.description} · {formatEuroCents(line.lineTotalCents)}</li>)}</ul> : <p>Aucune ligne de montant détectée; le texte intégral restera indexé pour la recherche.</p>}
-        </details>}
+        <InvoiceReaderStatus reader={reader} />
         <details>
           <summary>Factures supprimées ({deletedInvoices.length})</summary>
           {deletedInvoices.length ? <ul>{deletedInvoices.map((invoice) => <li key={invoice.id}>
@@ -958,12 +884,16 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
         {invoices.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="accounting-invoices-title"><table><thead><tr><th>Facture</th><th>Bien / chantier</th><th>Total</th><th>Payé / reste</th><th>OCR / revue</th><th>Paiement à enregistrer</th></tr></thead><tbody>{invoices.map((invoice) => {
           const remaining = Math.max(0, invoice.totalCents - invoice.paidCents);
           return <tr key={invoice.id}>
-            <td>{invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""}<br />{invoice.invoiceDate || "Date à préciser"} · {reviewStatusLabel(invoice.reviewStatus)}<br /><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a><br /><button type="button" className="secondary-button" disabled={invoiceBusy} onClick={() => void deleteAccountingInvoice(invoice)}>Supprimer la facture</button></td>
+            <td>{invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""}<br />{invoice.invoiceDate || "Date à préciser"} · {reviewStatusLabel(invoice.reviewStatus)}<br /><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a><br /><button type="button" className="secondary-button" disabled={invoiceBusy} onClick={() => void deleteAccountingInvoice(invoice)}>Supprimer la facture</button>
+              <InvoiceCorrection invoice={invoice} workspaceId={workspaceId} busy={invoiceBusy} run={run} />
+            </td>
             <td>{session?.buildings.find((building) => building.building_id === invoice.buildingId)?.building_label ?? "Bien"}{invoice.unitRef ? ` · lot ${invoice.unitRef}` : ""}
               <ProjectLink options={links} source={{ documentId: invoice.documentId, buildingId: invoice.buildingId, invoiceId: invoice.id, projectId: invoice.projectId }} />
             </td>
             <td>{formatEuroCents(invoice.totalCents)}</td>
-            <td>{formatEuroCents(invoice.paidCents)} / {formatEuroCents(remaining)}</td>
+            <td>{formatEuroCents(invoice.paidCents)} / {formatEuroCents(remaining)}{invoice.refundedCents ? <><br />Remboursé {formatEuroCents(invoice.refundedCents)}</> : null}
+              <InvoicePayments invoiceId={invoice.id} workspaceId={workspaceId} payments={invoice.payments ?? []} busy={invoiceBusy} run={run} />
+            </td>
             <td>{invoice.ocrText || invoice.ocrLines.length ? <details>
               <summary>{invoice.ocrLines.length} ligne(s) · {invoice.ocrLines.some((line) => line.reviewStatus === "needs_review") ? "à vérifier" : "revue effectuée"}</summary>
               {invoice.ocrText && <details><summary>Extrait du texte OCR reconnu</summary><pre className="invoice-ocr-text">{invoice.ocrText.slice(0, 6000)}{invoice.ocrText.length > 6000 ? "…" : ""}</pre></details>}
@@ -991,7 +921,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
               <button disabled={invoiceBusy || saving}>{invoiceBusy ? "Enregistrement…" : "Enregistrer le paiement"}</button>
             </form> : <span>Soldée</span>}</td>
           </tr>;
-        })}</tbody></table></div> : <p>Aucune facture pour ce bien et cette année.</p>}
+        })}</tbody></table></div> : <p>Aucune facture de cette année ni facture plus ancienne à payer.</p>}
       </section>
 
       <section className="ledger-panel" aria-labelledby="import-title">

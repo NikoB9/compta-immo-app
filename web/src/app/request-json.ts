@@ -1,0 +1,18 @@
+/** Calls a JSON endpoint and turns its `error` message into an exception. */
+export async function requestJson<T>(url: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
+  const multipart = body instanceof FormData;
+  const response = await fetch(url, {
+    method,
+    headers: body === undefined || multipart ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : multipart ? body : JSON.stringify(body),
+    cache: "no-store",
+    signal,
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "La requête n’a pas abouti.");
+  return result as T;
+}
+
+export function centsInput(value: number | null) {
+  return value === null ? "" : `${Math.floor(value / 100)},${String(value % 100).padStart(2, "0")}`;
+}

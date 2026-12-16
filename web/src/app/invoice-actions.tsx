@@ -1,0 +1,80 @@
+"use client";
+
+import type { FormEvent } from "react";
+import { formatEuroCents, parseEuroToCents } from "../../../packages/domain/src/money.js";
+import { centsInput, requestJson } from "./request-json";
+
+export type EditableInvoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number };
+/** Runs a change, shows its message, then reloads what the page displays. */
+export type RunAction = (task: () => Promise<string>) => void;
+
+export function InvoiceCorrection({ invoice, workspaceId, busy, run }: { invoice: EditableInvoice; workspaceId: string; busy: boolean; run: RunAction }) {
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    run(async () => {
+      await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}`, "PATCH", {
+        workspaceId,
+        supplierName: String(data.get("supplierName")),
+        invoiceNumber: String(data.get("invoiceNumber")),
+        invoiceDate: String(data.get("invoiceDate")),
+        totalCents: parseEuroToCents(String(data.get("total"))),
+      });
+      return "Facture corrigée. Le libellé des écritures liées a suivi.";
+    });
+  }
+  return <details>
+    <summary>Corriger la facture</summary>
+    <form className="ledger-bar" key={[invoice.supplierName, invoice.invoiceNumber, invoice.invoiceDate, invoice.totalCents].join("|")} onSubmit={submit}>
+      <label>Fournisseur corrigé<input name="supplierName" defaultValue={invoice.supplierName} required maxLength={300} /></label>
+      <label>Numéro corrigé<input name="invoiceNumber" defaultValue={invoice.invoiceNumber ?? ""} maxLength={120} /></label>
+      <label>Date corrigée<input name="invoiceDate" type="date" defaultValue={invoice.invoiceDate ?? ""} /></label>
+      <label>Total corrigé (€)<input name="total" inputMode="decimal" defaultValue={centsInput(invoice.totalCents)} required maxLength={32} /></label>
+      <button disabled={busy}>Enregistrer la correction</button>
+    </form>
+  </details>;
+}
+
+/** Moves an invoice that already belongs to a project, or takes it out of the project. */
+export function InvoiceProjectChange({ invoiceId, workspaceId, projectId, projects, busy, run }: {
+  invoiceId: string; workspaceId: string; projectId: string; projects: Array<{ id: string; name: string }>; busy: boolean; run: RunAction;
+}) {
+  const targets = projects.filter((project) => project.id !== projectId);
+  return <details>
+    <summary>Changer de chantier</summary>
+    <form className="ledger-bar" onSubmit={(event) => {
+      event.preventDefault();
+      const target = String(new FormData(event.currentTarget).get("projectId")) || null;
+      run(async () => {
+        await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoiceId)}/project`, "PUT", { workspaceId, projectId: target });
+        return target ? "Facture déplacée avec ses paiements et leurs preuves." : "Facture détachée du chantier. Ses paiements restent en comptabilité.";
+      });
+    }}>
+      <label>Nouveau chantier<select name="projectId" defaultValue={targets[0]?.id ?? ""}>
+        {targets.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+        <option value="">Aucun chantier (détacher)</option>
+      </select></label>
+      <p>Les membres du nouveau chantier verront la facture et ses paiements. Ceux de l’ancien ne les verront plus.</p>
+      <button disabled={busy}>Confirmer le changement</button>
+    </form>
+  </details>;
+}
+
+const PAYERS = { owner: "le propriétaire", mandatary: "le mandataire", other: "un tiers" } as const;
+export type InvoicePayment = { id: string; paidOn: string; amountCents: number; paidBy: keyof typeof PAYERS };
+
+export function InvoicePayments({ invoiceId, workspaceId, payments, busy, run }: {
+  invoiceId: string; workspaceId: string; payments: InvoicePayment[]; busy: boolean; run: RunAction;
+}) {
+  if (!payments.length) return null;
+  return <ul>{payments.map((payment) => <li key={payment.id}>
+    {formatEuroCents(payment.amountCents)} le {payment.paidOn}, par {PAYERS[payment.paidBy]}{" "}
+    <button type="button" className="secondary-button" disabled={busy} aria-label={`Annuler le paiement de ${formatEuroCents(payment.amountCents)} du ${payment.paidOn}`} onClick={() => {
+      if (!window.confirm(`Annuler le paiement de ${formatEuroCents(payment.amountCents)} du ${payment.paidOn} ? Son écriture comptable et son mouvement de chantier seront supprimés.`)) return;
+      run(async () => {
+        await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoiceId)}/payments`, "DELETE", { workspaceId, paymentId: payment.id });
+        return "Paiement annulé, avec son écriture et son mouvement de chantier.";
+      });
+    }}>Annuler ce paiement</button>
+  </li>)}</ul>;
+}
