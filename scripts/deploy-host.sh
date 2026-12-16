@@ -13,6 +13,20 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
+# The owner's AI agent key is encrypted with this secret. Create it once and never
+# replace an existing value: the stored agent key would become unreadable.
+env_file=infra/deploy/.env
+if ! grep -qE '^SETTINGS_ENCRYPTION_KEY=.+' "$env_file"; then
+  settings_key=$(openssl rand -base64 32)
+  env_next=$(mktemp "$env_file.XXXXXX")
+  chmod 600 "$env_next"
+  { sed -e '/^SETTINGS_ENCRYPTION_KEY=/d' -e '$a\' "$env_file"; printf 'SETTINGS_ENCRYPTION_KEY=%s\n' "$settings_key"; } > "$env_next"
+  chown --reference="$env_file" "$env_next"
+  mv "$env_next" "$env_file"
+  unset settings_key
+  printf 'Generated SETTINGS_ENCRYPTION_KEY in %s.\n' "$env_file"
+fi
+
 compose=(docker compose --env-file infra/deploy/.env)
 "${compose[@]}" build app
 "${compose[@]}" --profile ops run --rm migrate
