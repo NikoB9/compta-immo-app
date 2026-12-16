@@ -1,4 +1,5 @@
 import { createWorker } from "tesseract.js";
+import { extractInvoiceFields, extractLineItems, parsePrintedEuroAmount } from "../../../../packages/domain/src/invoice-fields.js";
 import { parseEuroToCents } from "../../../../packages/domain/src/money.js";
 
 export type InvoiceOcrPage = { page: number; text: string; confidence: number | null; source: "native_pdf_text" | "local_ocr" | "litellm" };
@@ -57,6 +58,8 @@ export function invoiceOcrNeedsSecondPass(result: InvoiceOcrResult) {
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_PDF_PAGES = 20;
 const MAX_PAGE_PIXELS = 16_000_000;
+// Measured on scanned receipts: 2.5x, 3x and 300 dpi all misread more digits than 2x.
+const LOCAL_OCR_SCALE = 2;
 const MAX_LITELLM_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_LITELLM_PAGES = 20;
 
@@ -188,9 +191,9 @@ async function recognizePdf(file: File, onProgress: (message: string) => void) {
       }
 
       onProgress(`Rendu de la page ${pageNumber}/${pdf.numPages} pour l’OCR…`);
-      const baseViewport = page.getViewport({ scale: 2 });
+      const baseViewport = page.getViewport({ scale: LOCAL_OCR_SCALE });
       const pixels = baseViewport.width * baseViewport.height;
-      const scale = pixels > MAX_PAGE_PIXELS ? 2 * Math.sqrt(MAX_PAGE_PIXELS / pixels) : 2;
+      const scale = pixels > MAX_PAGE_PIXELS ? LOCAL_OCR_SCALE * Math.sqrt(MAX_PAGE_PIXELS / pixels) : LOCAL_OCR_SCALE;
       const viewport = page.getViewport({ scale });
       const canvas = document.createElement("canvas");
       canvas.width = Math.ceil(viewport.width);
@@ -238,62 +241,6 @@ function hasReadableNativeText(text: string) {
   const compact = text.replace(/\s+/g, " ").trim();
   const readableCharacters = (compact.match(/[\p{L}\p{N}]/gu) ?? []).length;
   return compact.length >= 32 && readableCharacters >= 16 && readableCharacters / compact.length >= 0.3;
-}
-
-function extractLineItems(page: InvoiceOcrPage): InvoiceOcrLine[] {
-  const output: InvoiceOcrLine[] = [];
-  const moneyPattern = /(-?\d[\d .\u00a0\u202f]*[,.]\d{2})\s*(?:\u20ac)?\s*$/u;
-  for (const rawLine of page.text.split(/\r?\n/)) {
-    const match = rawLine.match(moneyPattern);
-    if (!match) continue;
-    const description = rawLine.slice(0, match.index).replace(/[|:;\s-]+$/, "").trim();
-    if (description.length < 3 || /\b(total|sous-total|tva|dont|net\s+a\s+payer|montant\s+a\s+payer|acompte|solde|iban|siret)\b/i.test(description)) continue;
-    const amount = parsePrintedEuroAmount(match[1]);
-    if (amount === null || amount <= 0) continue;
-    output.push({ description: description.slice(0, 500), lineTotalCents: amount, sourcePage: page.page, confidence: page.confidence, source: page.source });
-  }
-  return output;
-}
-
-function extractInvoiceFields(pages: InvoiceOcrPage[]) {
-  const text = pages.map((page) => page.text).join("\n");
-  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const reference = text.match(/\b(?:facture|invoice)\s*(?:n(?:\u00b0|\u00ba|o|\.)|num(?:e|\u00e9)ro|#)\s*[:#-]?\s*([A-Z0-9][A-Z0-9./_-]{1,39})/i)?.[1] ?? "";
-  const dateLine = text.match(/\bdate\b.{0,24}?\b(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}|\d{4}-\d{2}-\d{2})/i)?.[1];
-  const invoiceDate = dateLine ? normalizeDate(dateLine) : "";
-  const totalLines = text.split(/\r?\n/).filter((line) => /\b(total\s*(?:ttc|a\s+payer)?|net\s+a\s+payer|montant\s+a\s+payer)\b/i.test(line));
-  const totalCents = totalLines.map(lastEuroAmount).find((amount) => amount !== null) ?? null;
-  const supplierName = lines.slice(0, 12).find((line) => {
-    return line.length >= 3 && line.length <= 100 && /\p{L}/u.test(line)
-      && !/^(facture|invoice|devis|date|siret|siren|t[e\u00e9]l|www\.|https?:|[\w.+-]+@)/i.test(line);
-  })?.slice(0, 300) ?? "";
-  return { supplierName, invoiceNumber: reference.slice(0, 120), invoiceDate, totalCents };
-}
-
-function lastEuroAmount(line: string) {
-  const matches = [...line.matchAll(/(-?\d[\d .\u00a0\u202f]*[,.]\d{2})\s*(?:\u20ac)?/gu)];
-  return matches.length ? parsePrintedEuroAmount(matches[matches.length - 1][1]) : null;
-}
-
-function parsePrintedEuroAmount(value: string) {
-  const normalized = value.replace(/[\s\u00a0\u202f]/g, "").replace(/\.(?=\d{3}(?:[,\.]|$))/g, "").replace(",", ".");
-  try { return parseEuroToCents(normalized); } catch { return null; }
-}
-
-function normalizeDate(value: string) {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return isValidIsoDate(value) ? value : "";
-  const parts = value.split(/[/.\-]/);
-  if (parts.length !== 3) return "";
-  const [day, month, rawYear] = parts;
-  let year = rawYear;
-  if (year.length === 2) year = `${Number(year) < 70 ? "20" : "19"}${year}`;
-  const result = `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
-  return isValidIsoDate(result) ? result : "";
-}
-
-function isValidIsoDate(value: string) {
-  const date = new Date(`${value}T00:00:00.000Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 function progressLabel(message: { status: string; progress: number }) {
