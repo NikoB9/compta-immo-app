@@ -12,17 +12,17 @@ if (!process.allowedNodeEnvironmentFlags.has("--experimental-strip-types")) {
   throw new Error("This Node version does not support --experimental-strip-types; use the configured Node 24.15.0.");
 }
 
-let chromium;
 let sharp;
+let createCanvas;
 try {
-  ({ chromium } = createRequire(path.join(webDir, "package.json"))("@playwright/test"));
+  ({ createCanvas } = createRequire(path.join(webDir, "package.json"))("@napi-rs/canvas"));
   sharp = createRequire(path.join(webDir, "package.json"))("sharp");
 } catch {
-  throw new Error("Playwright is unavailable. Install the web dependencies before running pdf-review.");
+  throw new Error("PDF review dependencies are unavailable. Install the web dependencies before running pdf-review.");
 }
 
 const pdfjsRoot = path.join(webDir, "node_modules/pdfjs-dist");
-const pdfjsModule = path.join(pdfjsRoot, "build/pdf.mjs");
+const pdfjsModule = path.join(pdfjsRoot, "legacy/build/pdf.mjs");
 try {
   await readFile(pdfjsModule);
 } catch {
@@ -124,65 +124,32 @@ const pdf = await renderMandatePdf(input, [{ partyRole: "mandant", mediaType: "i
 const pdfPath = path.join(artifactDir, "mandat-fictif.pdf");
 await writeFile(pdfPath, pdf);
 
-let browser;
 try {
-  try {
-    browser = await chromium.launch({ headless: true });
-  } catch (error) {
-    throw new Error(`Chromium is unavailable for Playwright. Install the browser matching the project Playwright version. ${error.message}`);
-  }
-
-  const page = await browser.newPage();
-  const origin = "https://mandate.invalid";
-  const assets = new Map([
-    [origin + "/", { contentType: "text/html", body: "<!doctype html><title>Mandat fictif</title>" }],
-    [origin + "/mandat-fictif.pdf", { contentType: "application/pdf", body: pdf }],
-    [origin + "/pdfjs/build/pdf.mjs", { contentType: "text/javascript", path: pdfjsModule }],
-    [origin + "/pdfjs/build/pdf.worker.mjs", { contentType: "text/javascript", path: path.join(pdfjsRoot, "build/pdf.worker.mjs") }],
-  ]);
-  await page.route("**/*", (route) => {
-    const asset = assets.get(route.request().url());
-    return asset ? route.fulfill(asset) : route.abort();
-  });
-  await page.goto(origin);
-  const result = await page.evaluate(async () => {
-    const pdfjs = await import("/pdfjs/build/pdf.mjs");
-    pdfjs.GlobalWorkerOptions.workerSrc = "/pdfjs/build/pdf.worker.mjs";
-    const response = await fetch("/mandat-fictif.pdf");
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    const pdfDocument = await pdfjs.getDocument({ data: bytes }).promise;
-    const pages = [];
-    for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber += 1) {
-      const pdfPage = await pdfDocument.getPage(pageNumber);
-      const viewport = pdfPage.getViewport({ scale: 1.6 });
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
-      const context = canvas.getContext("2d");
-      await pdfPage.render({ canvasContext: context, viewport }).promise;
-      const text = await pdfPage.getTextContent();
-      const operators = await pdfPage.getOperatorList();
-      const signatureImages = operators.fnArray.filter((operator) => operator === pdfjs.OPS.paintImageXObject).length;
-      const sheet = pdfPage.getViewport({ scale: 1 });
-      if (Math.abs(sheet.width - 595) > 1 || Math.abs(sheet.height - 842) > 1) {
-        throw new Error(`Page ${pageNumber} is not A4 portrait.`);
-      }
-      for (const item of text.items) {
-        if (!item.str?.trim()) continue;
-        const [x, y] = sheet.convertToViewportPoint(item.transform[4], item.transform[5]);
-        if (x < 20 || x + item.width > sheet.width - 20 || y - item.height < 20 || y > sheet.height - 20) {
-          throw new Error(`Page ${pageNumber}: text outside print margins at ${x},${y}, width ${item.width}: ${item.str.slice(0, 40)}`);
-        }
-      }
-      pages.push({
-        number: pageNumber,
-        signatureImages,
-        png: canvas.toDataURL("image/png").slice("data:image/png;base64,".length),
-        text: text.items.map((item) => item.str).join(" "),
-      });
+  const pdfjs = await import(pathToFileURL(pdfjsModule).href);
+  const pdfDocument = await pdfjs.getDocument({ data: new Uint8Array(pdf), verbosity: 0 }).promise;
+  const pages = [];
+  for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber += 1) {
+    const pdfPage = await pdfDocument.getPage(pageNumber);
+    const viewport = pdfPage.getViewport({ scale: 1.6 });
+    const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+    await pdfPage.render({ canvasContext: canvas.getContext("2d"), viewport, canvas }).promise;
+    const text = await pdfPage.getTextContent();
+    const operators = await pdfPage.getOperatorList();
+    const signatureImages = operators.fnArray.filter((operator) => operator === pdfjs.OPS.paintImageXObject).length;
+    const sheet = pdfPage.getViewport({ scale: 1 });
+    if (Math.abs(sheet.width - 595) > 1 || Math.abs(sheet.height - 842) > 1) {
+      throw new Error(`Page ${pageNumber} is not A4 portrait.`);
     }
-    return { pageCount: pdfDocument.numPages, pages };
-  });
+    for (const item of text.items) {
+      if (!item.str?.trim()) continue;
+      const [x, y] = sheet.convertToViewportPoint(item.transform[4], item.transform[5]);
+      if (x < 20 || x + item.width > sheet.width - 20 || y - item.height < 20 || y > sheet.height - 20) {
+        throw new Error(`Page ${pageNumber}: text outside print margins at ${x},${y}, width ${item.width}: ${item.str.slice(0, 40)}`);
+      }
+    }
+    pages.push({ number: pageNumber, signatureImages, png: canvas.toBuffer("image/png"), text: text.items.map((item) => item.str).join(" ") });
+  }
+  const result = { pageCount: pdfDocument.numPages, pages };
 
   const extracted = result.pages.map((page) => `--- Page ${page.number} ---\n${page.text}`).join("\n\n");
   const normalized = extracted.normalize("NFC");
@@ -199,7 +166,7 @@ try {
         !page.text.includes(mandateTemplateVersion(mandateData)))) {
       throw new Error("Incomplete mandate title or template version on first page.");
     }
-    await writeFile(path.join(artifactDir, `page-${String(page.number).padStart(2, "0")}.png`), Buffer.from(page.png, "base64"));
+    await writeFile(path.join(artifactDir, `page-${String(page.number).padStart(2, "0")}.png`), page.png);
   }
   await writeFile(path.join(artifactDir, "extracted-text.txt"), extracted, "utf8");
   const summary = {
@@ -213,7 +180,6 @@ try {
   console.log(`PDF review passed: ${result.pageCount} pages; required fields and pagination confirmed.`);
   console.log(`Artifacts: ${artifactDir}`);
 } finally {
-  if (browser) await browser.close();
   await unlink(executableSourcePath).catch(() => {});
   await unlink(signatureHelperPath).catch(() => {});
 }
