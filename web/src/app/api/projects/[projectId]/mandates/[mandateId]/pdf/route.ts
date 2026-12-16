@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
-import { mandateDataSha256, mandateTemplateVersion, renderMandatePdf, type MandatePdfData } from "@/server/mandate-pdf";
+import { mandateDataSha256, renderMandatePdf, type MandatePdfData } from "@/server/mandate-pdf";
 import { detectDocumentMediaType, PrivateDocumentError, readPrivateDocument } from "@/server/documents/private-store";
 import { MAX_SIGNATURE_IMAGE_BYTES, type SignatureImageMediaType } from "@/server/mandate-signature-image";
 import { isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
@@ -67,7 +67,7 @@ export async function GET(request: Request, { params }: RouteContext) {
       }
       pdf = await renderMandatePdf(mandate, signatureVisuals);
     }
-    const filename = mandate.originalFilename ?? `mandat-${mandateId.slice(0, 8)}-${mandateTemplateVersion(mandate.mandateData)}.pdf`;
+    const filename = mandate.originalFilename ?? `mandat-${mandateId.slice(0, 8)}.pdf`;
     const disposition = new URL(request.url).searchParams.get("inline") === "1" ? "inline" : "attachment";
     return new Response(new Uint8Array(pdf), {
       headers: {

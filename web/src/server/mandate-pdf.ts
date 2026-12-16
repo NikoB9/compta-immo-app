@@ -72,9 +72,7 @@ function renderLegacyMandatePdf(mandate: MandatePdfData) {
   const data = mandate.mandateData;
   const lines = [
     "MANDAT SPÉCIAL DE DÉBOURS",
-    `Modèle : ${mandateTemplateVersion(data)}`,
     `Document : ${mandate.title}`,
-    `Créé le : ${mandate.createdAt}`,
     "",
     "MANDANT",
     `Nom : ${data.parties.mandant.name}`,
@@ -164,7 +162,7 @@ function renderStructuredMandatePdf(mandate: MandatePdfData) {
     page = { commands: [] };
     pages.push(page);
     if (first) {
-      const heading = `${title} · ${mandateTemplateVersion(data)}`;
+      const heading = title;
       const lines = wrapTextToWidth(heading, 8, CONTENT_WIDTH, (line, size) => line.length * size * 1.02);
       const extraHeight = (lines.length - 1) * 12;
       drawText(page, PAGE_LEFT, 54, "MANDAT SPÉCIAL DE DÉBOURS", { font: "F2", size: 18, color: [0.08, 0.08, 0.08] });
@@ -282,8 +280,6 @@ function renderStructuredMandatePdf(mandate: MandatePdfData) {
   }
 
   newPage(true);
-  addParagraph(`Créé le ${formatDate(mandate.createdAt.slice(0, 10))}. Les informations ci-dessous sont l’instantané du brouillon au moment de sa création. Vérifiez les parties, le périmètre, le plafond et les conditions avant signature.`, { size: 9, color: [0.36, 0.41, 0.37] });
-
   addSection("Parties");
   addParties();
 

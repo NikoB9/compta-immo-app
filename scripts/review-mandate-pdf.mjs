@@ -118,9 +118,8 @@ if (executableMandateSource === mandateSource) {
 const executableSourcePath = path.join(webDir, "src/server/mandate-pdf-review.ts");
 await writeFile(executableSourcePath, executableMandateSource, "utf8");
 let renderMandatePdf;
-let mandateTemplateVersion;
 try {
-  ({ renderMandatePdf, mandateTemplateVersion } = await import(pathToFileURL(executableSourcePath).href));
+  ({ renderMandatePdf } = await import(pathToFileURL(executableSourcePath).href));
 } finally {
   await unlink(executableSourcePath).catch(() => {});
   await unlink(signatureHelperPath).catch(() => {});
@@ -172,8 +171,9 @@ try {
 
   const extracted = result.pages.map((page) => `--- Page ${page.number} ---\n${page.text}`).join("\n\n");
   const normalized = extracted.normalize("NFC");
-  const required = ["Atelier Démonstration SARL", "00000000000000", "Camille Exemple", "Alex Démonstration", "Rénovation fictive", "camille.exemple@example.invalid", "alex.demo@example.invalid", "2847,50 EUR", "Empreinte SHA-256", contentSha256];
+  const required = ["Atelier Démonstration SARL", "00000000000000", "Camille Exemple", "Alex Démonstration", "Rénovation fictive", "Le mandataire est autorisé à acheter", "Je confirme avoir lu les conditions du mandat", "camille.exemple@example.invalid", "alex.demo@example.invalid", "2847,50 EUR", "Empreinte SHA-256", contentSha256];
   const missing = required.filter((value) => !normalized.includes(value.normalize("NFC")));
+  const unwanted = ["mandat-debours-v", "Modèle :", "instantané", "brouillon au moment de sa création", "Créé le"];
   if (result.pageCount < 2) throw new Error(`Expected pagination across at least 2 pages; PDF.js found ${result.pageCount}.`);
   if (missing.length) throw new Error(`PDF text check failed; missing required content: ${missing.join(", ")}`);
   if (result.pages.reduce((total, page) => total + page.signatureImages, 0) !== 2) throw new Error("PDF.js did not find both signature images in the signature blocks.");
@@ -193,15 +193,20 @@ try {
     await writeFile(path.join(artifactDir, `legacy-page-${String(pageNumber).padStart(2, "0")}.png`), canvas.toBuffer("image/png"));
   }
   if (legacyImageCount !== 1) throw new Error("PDF.js did not find the WebP signature normalized into the legacy signature block.");
-  if (legacyText.includes("__SIGNATURE_IMAGE_") || !legacyText.includes("Consentement :")) throw new Error("Legacy signature placeholder leaked into the PDF text.");
+  if (legacyText.includes("__SIGNATURE_IMAGE_") || !legacyText.includes("Consentement :")
+    || !legacyText.includes("Je confirme avoir lu les conditions du mandat")
+    || !legacyText.includes(contentSha256)
+    || !legacyText.includes("Le mandataire est autorisé à acheter")) {
+    throw new Error("Legacy signed text, clauses, or content fingerprint changed.");
+  }
+  const legacyNormalized = legacyText.normalize("NFC");
+  const leaked = unwanted.filter((value) => normalized.includes(value) || legacyNormalized.includes(value));
+  if (leaked.length) throw new Error(`Internal template or draft labels leaked into the user PDF: ${leaked.join(", ")}`);
   if (contentSha256.length !== 64) throw new Error("Fixture SHA-256 did not contain 64 hexadecimal characters.");
 
   for (const page of result.pages) {
     if (!page.text.includes(`Page ${page.number} / ${result.pageCount}`)) throw new Error(`Invalid footer on page ${page.number}`);
-    if (page.number === 1 && (!page.text.replace(/\s/g, "").includes(input.title.replace(/\s/g, "")) ||
-        !page.text.includes(mandateTemplateVersion(mandateData)))) {
-      throw new Error("Incomplete mandate title or template version on first page.");
-    }
+    if (page.number === 1 && !page.text.replace(/\s/g, "").includes(input.title.replace(/\s/g, ""))) throw new Error("Incomplete mandate title on first page.");
     await writeFile(path.join(artifactDir, `page-${String(page.number).padStart(2, "0")}.png`), page.png);
   }
   await writeFile(path.join(artifactDir, "extracted-text.txt"), extracted, "utf8");
