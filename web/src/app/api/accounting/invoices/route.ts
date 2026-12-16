@@ -28,6 +28,11 @@ export async function GET(request: Request) {
                 i.extraction_status AS "reviewStatus", p.id AS "projectId", p.name AS "projectName",
                 ocr.recognized_text AS "ocrText",
                 COALESCE(ocr_lines.items, '[]'::json) AS "ocrLines",
+                COALESCE((SELECT json_agg(json_build_object('id', pay.id, 'paidOn', pay.paid_on, 'amountCents', pay.amount_cents::text,
+                  'paidBy', pay.paid_by) ORDER BY pay.paid_on, pay.created_at) FROM app.invoice_payment pay
+                  WHERE pay.workspace_id = i.workspace_id AND pay.invoice_id = i.id), '[]'::json) AS payments,
+                COALESCE((SELECT sum(m.amount_cents) FROM app.project_movement m WHERE m.workspace_id = i.workspace_id
+                  AND m.invoice_id = i.id AND m.movement_type = 'supplier_refund'), 0)::text AS "refundedCents",
                 (COALESCE((SELECT sum(pay.amount_cents) FROM app.invoice_payment pay
                   WHERE pay.workspace_id = i.workspace_id AND pay.invoice_id = i.id), 0)
                  + COALESCE((SELECT sum(m.amount_cents) FROM app.project_movement m
@@ -74,6 +79,8 @@ export async function GET(request: Request) {
         ...row,
         totalCents: safeCents(String(row.totalCents)),
         paidCents: safeCents(String(row.paidCents)),
+        refundedCents: safeCents(String(row.refundedCents)),
+        payments: (row.payments as Array<Record<string, unknown>>).map((payment) => ({ ...payment, amountCents: safeCents(String(payment.amountCents)) })),
         ocrLines: (row.ocrLines as Array<Record<string, unknown>>).map((line) => ({
           ...line,
           unitPriceCents: line.unitPriceCents == null ? null : safeCents(String(line.unitPriceCents)),

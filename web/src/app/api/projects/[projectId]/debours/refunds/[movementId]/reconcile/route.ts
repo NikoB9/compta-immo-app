@@ -52,7 +52,7 @@ export async function POST(request: Request, { params }: RouteContext) {
         invoice_document_id: string;
       }>(
         `SELECT i.building_id, i.unit_id, i.supplier_name, i.invoice_number, i.invoice_document_id
-         FROM app.supplier_invoice i WHERE workspace_id = $1 AND id = $2
+         FROM app.supplier_invoice i WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
            AND EXISTS (
              SELECT 1 FROM app.project_document d
              WHERE d.workspace_id = i.workspace_id AND d.project_id = $3 AND d.document_id = i.invoice_document_id
@@ -98,7 +98,7 @@ export async function POST(request: Request, { params }: RouteContext) {
         );
         financialEntryId = inserted.rows[0].id;
         await appendAuditEvent(client, workspaceId, actorId, "supplier_refund_accounting_entry_created", financialEntryId,
-          { projectId, movementId, invoiceId: refund.invoice_id, amountCents: refund.amount_cents, receivedBy: refund.received_by }, "financial_entry");
+          { projectId, movementId, invoiceId, amountCents: refund.amount_cents, receivedBy: refund.received_by }, "financial_entry");
       }
 
       await client.query(

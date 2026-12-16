@@ -5,6 +5,7 @@ import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth
 import { reconcileDebours } from "../../../../../../../packages/domain/src/reconcile-debours.js";
 import { parseEuroToCents } from "../../../../../../../packages/domain/src/money.js";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
+import { cancelProjectMovement, paymentEntryLabel, refundEntryLabel, syncPaymentProof } from "@/server/ledger/corrections";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -78,7 +79,7 @@ export async function GET(request: Request, { params }: RouteContext) {
           lineTotalCents: string | null;
           sourcePage: number | null;
           confidence: string | null;
-          source: "native_pdf_text" | "local_ocr" | null;
+          source: "native_pdf_text" | "local_ocr" | "litellm" | null;
           reviewStatus: "needs_review" | "confirmed" | "excluded";
         }>;
       }>(
@@ -243,10 +244,11 @@ export async function POST(request: Request, { params }: RouteContext) {
     const idempotencyKey = body.idempotencyKey;
     const requestHash = hashRequest({ projectId, ...movement });
     const result = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
-      const project = await client.query<{ workspace_id: string }>(
-        `SELECT workspace_id FROM app.construction_project WHERE id = $1`, [projectId],
+      const project = await client.query<{ workspace_id: string; status: string }>(
+        `SELECT workspace_id, status FROM app.construction_project WHERE id = $1`, [projectId],
       );
       if (!project.rows[0]) throw new LedgerRequestError("Chantier introuvable.", 404);
+      if (project.rows[0].status !== "active") throw new LedgerRequestError("Ce chantier est clôturé. Rouvrez-le pour ajouter un mouvement.", 409);
       const workspaceId = await requireOwnedWorkspace(client, project.rows[0].workspace_id);
 
       const existingMovement = await findIdempotentMovement(client, workspaceId, idempotencyKey);
@@ -329,12 +331,13 @@ export async function POST(request: Request, { params }: RouteContext) {
           ) VALUES ($1, $2, $3, $4, $5, extract(year FROM $6::date)::smallint, $6, 'expense', $7,
             $8, $8, 0, 'EUR', 'needs_review', $9) RETURNING id`,
           [workspaceId, details.building_id, details.unit_id, `invoice-payment-${invoicePaymentId}`, movement.invoiceId,
-            movement.occurredOn, `Paiement facture ${details.supplier_name}${details.invoice_number ? ` n° ${details.invoice_number}` : ""}`,
+            movement.occurredOn, paymentEntryLabel(details.supplier_name, details.invoice_number),
             movement.amountCents, actorId],
         );
         await client.query(
-          `INSERT INTO app.entry_document (workspace_id, entry_id, document_id) VALUES ($1, $2, $3)`,
-          [workspaceId, entry.rows[0].id, details.invoice_document_id],
+          `INSERT INTO app.entry_document (workspace_id, entry_id, document_id)
+           SELECT $1, $2, document_id FROM unnest($3::uuid[]) AS document_id ON CONFLICT DO NOTHING`,
+          [workspaceId, entry.rows[0].id, [details.invoice_document_id, movement.evidenceDocumentId].filter(Boolean)],
         );
         await client.query("UPDATE app.invoice_payment SET financial_entry_id = $1 WHERE workspace_id = $2 AND id = $3", [entry.rows[0].id, workspaceId, invoicePaymentId]);
         await appendAuditEvent(client, workspaceId, actorId, "invoice_payment_created", invoicePaymentId,
@@ -374,7 +377,7 @@ export async function POST(request: Request, { params }: RouteContext) {
           ) VALUES ($1, $2, $3, $4, $5, extract(year FROM $6::date)::smallint, $6, 'income', $7,
             $8, $8, 0, 'EUR', 'needs_review', $9) RETURNING id`,
           [workspaceId, details.building_id, details.unit_id, `invoice-refund-${inserted.rows[0].id}`, movement.invoiceId,
-            movement.occurredOn, `Remboursement fournisseur ${details.supplier_name}${details.invoice_number ? ` n° ${details.invoice_number}` : ""}`,
+            movement.occurredOn, refundEntryLabel(details.supplier_name, details.invoice_number),
             movement.amountCents, actorId],
         );
         await client.query(
@@ -444,6 +447,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
          WHERE workspace_id = $2 AND project_id = $3 AND id = $4`,
         [evidenceDocumentId, workspaceId, projectId, movement.id],
       );
+      await syncPaymentProof(client, workspaceId, movement.id, movement.evidence_document_id, evidenceDocumentId);
       await appendAuditEvent(client, workspaceId, actorId, "project_movement_evidence_changed", movement.id, {
         previousDocumentId: movement.evidence_document_id,
         documentId: evidenceDocumentId,
@@ -451,6 +455,24 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       return { id: movement.id, evidenceDocumentId, changed: true };
     });
     return json(result);
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+export async function DELETE(request: Request, { params }: RouteContext) {
+  try {
+    const { projectId } = await params;
+    const body = await readJson(request);
+    const movementId = body.movementId;
+    if (!isUuid(projectId) || !isUuid(movementId)) throw new LedgerRequestError("Mouvement introuvable.", 404);
+    await withAuthenticatedActor(request, async (client, _identity, actorId) => {
+      const project = await client.query<{ workspace_id: string }>("SELECT workspace_id FROM app.construction_project WHERE id = $1", [projectId]);
+      if (!project.rows[0]) throw new LedgerRequestError("Chantier introuvable.", 404);
+      const workspaceId = await requireOwnedWorkspace(client, project.rows[0].workspace_id);
+      await cancelProjectMovement(client, workspaceId, actorId, projectId, movementId);
+    });
+    return json({ cancelled: true });
   } catch (error) {
     return errorResponse(error);
   }
@@ -487,6 +509,8 @@ function parseMovement(body: Record<string, unknown>) {
   if (body.paidInCash !== undefined && typeof body.paidInCash !== "boolean") throw new LedgerRequestError("Mode de paiement invalide.", 422);
   if (type === "supplier_refund" && !evidenceDocumentId) throw new LedgerRequestError("Joignez le justificatif du remboursement effectivement reçu.", 422);
   if (paidInCash && evidenceDocumentId && type !== "supplier_refund") throw new LedgerRequestError("Un paiement liquide n'a pas de preuve de virement.", 422);
+  // Only a supplier payment stores its payer. Accepting one elsewhere would lose it silently.
+  if (type !== "supplier_payment" && body.paidBy !== undefined) throw new LedgerRequestError("Seul un paiement fournisseur a un payeur à renseigner.", 422);
   const paidBy = body.paidBy === "owner" || body.paidBy === "mandatary" || body.paidBy === "other" ? body.paidBy : "mandatary";
   if (body.receivedBy !== undefined && body.receivedBy !== "owner" && body.receivedBy !== "mandatary" && body.receivedBy !== "other") {
     throw new LedgerRequestError("Destinataire du remboursement invalide.", 422);

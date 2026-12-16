@@ -2,11 +2,27 @@ import { createHash, randomUUID } from "node:crypto";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
+import { errorResponse as jsonErrorResponse, json as jsonResponse, readJsonObject } from "@/server/http/json-route";
+import { cancelInvoicePayment, paymentEntryLabel } from "@/server/ledger/corrections";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
 const MAX_BODY_BYTES = 8 * 1024;
 type RouteContext = { params: Promise<{ invoiceId: string }> };
+
+export async function DELETE(request: Request, { params }: RouteContext) {
+  try {
+    const { invoiceId } = await params;
+    const body = await readJsonObject(request);
+    const paymentId = body.paymentId;
+    if (!isUuid(invoiceId) || !isUuid(paymentId)) throw new LedgerRequestError("Paiement introuvable.", 404);
+    await withAuthenticatedActor(request, async (client, _identity, actorId) => {
+      const workspaceId = await requireOwnedWorkspace(client, body.workspaceId);
+      await cancelInvoicePayment(client, workspaceId, actorId, invoiceId, paymentId);
+    });
+    return jsonResponse({ cancelled: true });
+  } catch (error) { return jsonErrorResponse(error, "Le paiement n’a pas pu être annulé."); }
+}
 
 export async function POST(request: Request, { params }: RouteContext) {
   try {
@@ -92,7 +108,7 @@ export async function POST(request: Request, { params }: RouteContext) {
         if (!previous.financial_entry_id) throw new LedgerRequestError("Le paiement existe sans écriture comptable associée; une réconciliation est requise.", 409);
         return { id: previous.id, financialEntryId: previous.financial_entry_id, replayed: true };
       }
-      const label = `Paiement facture ${invoice.supplier_name}${invoice.invoice_number ? ` n° ${invoice.invoice_number}` : ""}`;
+      const label = paymentEntryLabel(invoice.supplier_name, invoice.invoice_number);
       const entry = await client.query<{ id: string }>(
         `INSERT INTO app.financial_entry (
           workspace_id, building_id, unit_id, category_id, external_reference, category_code_snapshot,

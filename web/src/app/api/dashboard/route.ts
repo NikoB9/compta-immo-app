@@ -39,18 +39,8 @@ export async function GET(request: Request) {
           [ownerWorkspaceId],
         ),
         client.query<{ count: string }>(
-          `SELECT count(DISTINCT i.id)::text AS count
-           FROM app.supplier_invoice i
-           LEFT JOIN LATERAL (
-             SELECT r.status FROM app.invoice_extraction_run r
-             WHERE r.workspace_id = i.workspace_id AND r.invoice_id = i.id
-             ORDER BY r.created_at DESC, r.id DESC LIMIT 1
-           ) latest ON true
-           WHERE i.workspace_id = $1 AND i.deleted_at IS NULL
-             AND (latest.status IN ('queued', 'running', 'needs_review') OR EXISTS (
-               SELECT 1 FROM app.invoice_line_item li
-               WHERE li.workspace_id = i.workspace_id AND li.invoice_id = i.id AND li.review_status = 'needs_review'
-             ))`,
+          `SELECT count(*)::text AS count FROM app.supplier_invoice i
+           WHERE i.workspace_id = $1 AND i.deleted_at IS NULL AND i.extraction_status = 'needs_review'`,
           [ownerWorkspaceId],
         ),
         client.query<{ count: string }>(

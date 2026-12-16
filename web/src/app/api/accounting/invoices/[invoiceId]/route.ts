@@ -1,9 +1,33 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { errorResponse as jsonErrorResponse, isIsoDate, optionalText, readJsonObject, requiredText } from "@/server/http/json-route";
+import { correctInvoice } from "@/server/ledger/corrections";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
 type RouteContext = { params: Promise<{ invoiceId: string }> };
+
+export async function PATCH(request: Request, { params }: RouteContext) {
+  try {
+    const { invoiceId } = await params;
+    if (!isUuid(invoiceId)) throw new LedgerRequestError("Facture introuvable.", 404);
+    const body = await readJsonObject(request);
+    const invoiceDate = body.invoiceDate == null || body.invoiceDate === "" ? null : body.invoiceDate;
+    if (invoiceDate !== null && !isIsoDate(invoiceDate)) throw new LedgerRequestError("Date de facture invalide.", 422);
+    if (!Number.isSafeInteger(body.totalCents) || Number(body.totalCents) <= 0) throw new LedgerRequestError("Le total doit être positif et en centimes.", 422);
+    const fields = {
+      supplierName: requiredText(body.supplierName, 300, "Fournisseur"),
+      invoiceNumber: optionalText(body.invoiceNumber, 120, "Numéro de facture"),
+      invoiceDate,
+      totalCents: Number(body.totalCents),
+    };
+    await withAuthenticatedActor(request, async (client, _identity, actorId) => {
+      const workspaceId = await requireOwnedWorkspace(client, body.workspaceId);
+      await correctInvoice(client, workspaceId, actorId, invoiceId, fields);
+    });
+    return json({ ...fields, reviewStatus: "confirmed" });
+  } catch (error) { return jsonErrorResponse(error, "La facture n’a pas pu être corrigée."); }
+}
 
 export async function DELETE(request: Request, { params }: RouteContext) {
   try {
@@ -31,7 +55,7 @@ export async function DELETE(request: Request, { params }: RouteContext) {
       const related = dependencies.rows[0];
       if (Number(related.payments) || Number(related.movements) || Number(related.entries)) {
         throw new LedgerRequestError(
-          "Suppression impossible : cette facture est liée à un paiement, un mouvement ou une écriture comptable. Traitez d’abord ces liens.", 409,
+          "Suppression impossible : cette facture est liée à un paiement, un mouvement ou une écriture comptable. Annulez d’abord ses paiements et remboursements.", 409,
         );
       }
       const deleted = await client.query(

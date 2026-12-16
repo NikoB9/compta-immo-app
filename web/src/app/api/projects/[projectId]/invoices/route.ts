@@ -34,10 +34,11 @@ export async function POST(request: Request, { params }: RouteContext) {
     const idempotencyKey = body.idempotencyKey;
 
     const invoice = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
-      const project = await client.query<{ workspace_id: string; building_id: string }>(
-        `SELECT workspace_id, building_id FROM app.construction_project WHERE id = $1`, [projectId],
+      const project = await client.query<{ workspace_id: string; building_id: string; status: string }>(
+        `SELECT workspace_id, building_id, status FROM app.construction_project WHERE id = $1`, [projectId],
       );
       if (!project.rows[0]) throw new LedgerRequestError("Chantier introuvable.", 404);
+      if (project.rows[0].status !== "active") throw new LedgerRequestError("Ce chantier est clôturé. Rouvrez-le pour ajouter une facture.", 409);
       const workspaceId = await requireOwnedWorkspace(client, project.rows[0].workspace_id);
       const previousInvoice = await client.query<{
         id: string; created_by: string | null; idempotency_request_hash: string;
