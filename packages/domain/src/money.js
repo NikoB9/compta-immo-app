@@ -101,3 +101,15 @@ export function formatEuroCents(cents) {
   const sign = cents < 0 ? "-" : "";
   return `${sign}${groupedEuros},${remainder}\u00a0€`;
 }
+
+/**
+ * @param {unknown} value
+ * @returns {number}
+ */
+export function safeIntegerCents(value) {
+  const cents = typeof value === "string" && /^-?\d+$/.test(value) ? Number(value) : value;
+  if (!Number.isSafeInteger(cents)) {
+    throw new TypeError("Amount must be a safe integer number of cents.");
+  }
+  return cents;
+}

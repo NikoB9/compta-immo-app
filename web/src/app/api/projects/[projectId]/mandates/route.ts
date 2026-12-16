@@ -4,6 +4,7 @@ import { mandateDataSha256 } from "@/server/mandate-pdf";
 import { validateMandateData } from "@/server/mandate-data";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
+import { safeIntegerCents } from "../../../../../../../packages/domain/src/money.js";
 
 export const runtime = "nodejs";
 const MAX_BODY_BYTES = 32 * 1024;
@@ -39,7 +40,11 @@ export async function GET(request: Request, { params }: RouteContext) {
         const yourPartyRole = (["mandant", "mandataire"] as const).find((role) => parties?.[role]?.email?.toLowerCase() === identity.email.toLowerCase()) ?? null;
         const signatures = mandate.signatures as Array<{ partyRole: string }>;
         const status = mandate.sourceDocumentId ? "imported" : signatures.length === 2 ? "signed" : mandate.lifecycleStatus === "ready_to_sign" ? "to_sign" : "draft";
-        return { ...mandate, imported: Boolean(mandate.sourceDocumentId), status, yourPartyRole };
+        return {
+          ...mandate,
+          amountLimitCents: mandate.amountLimitCents === null ? null : safeIntegerCents(mandate.amountLimitCents),
+          imported: Boolean(mandate.sourceDocumentId), status, yourPartyRole,
+        };
       });
     });
     return json(mandates);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatEuroCents, parseEuroToCents } from "../src/money.js";
+import { formatEuroCents, parseEuroToCents, safeIntegerCents } from "../src/money.js";
 import { reconcileDebours } from "../src/reconcile-debours.js";
 
 test("parseEuroToCents reads French currency strings without floating point", () => {
@@ -21,6 +21,14 @@ test("formatEuroCents formats integer cents without floating-point conversion", 
   assert.equal(formatEuroCents(123456), "1\u202f234,56\u00a0€");
   assert.equal(formatEuroCents(-7), "-0,07\u00a0€");
   assert.throws(() => formatEuroCents(Number.NaN), { name: "TypeError" });
+});
+
+test("safeIntegerCents converts PostgreSQL bigint text before API serialization", () => {
+  assert.equal(safeIntegerCents("12500"), 12500);
+  assert.equal(safeIntegerCents(0), 0);
+  assert.equal(formatEuroCents(safeIntegerCents("27500")), "275,00 €");
+  assert.throws(() => safeIntegerCents("9007199254740992"), /safe integer/);
+  assert.throws(() => safeIntegerCents("12.5"), /safe integer/);
 });
 
 test("reconcileDebours reports an unused advance awaiting supporting invoices", () => {
