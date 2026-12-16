@@ -72,30 +72,80 @@ export async function describeAiReading(client: PoolClient, workspaceId: string)
   };
 }
 
-type AiReadingInput = {
-  enabled: boolean; mode: AiReadingMode; provider: "server" | "workspace";
-  baseUrl: string | null; apiKey: string | null; model: string | null; instructions: string | null;
-};
+type AgentInput = { provider: "server" | "workspace"; baseUrl: string | null; apiKey: string | null };
+type AiReadingInput = AgentInput & { enabled: boolean; mode: AiReadingMode; model: string | null; instructions: string | null };
 
-export async function saveAiReading(client: PoolClient, workspaceId: string, actorId: string, input: AiReadingInput) {
+async function requireOwner(client: PoolClient, workspaceId: string) {
   const owner = await client.query<{ owner: boolean }>("SELECT app_private.is_workspace_owner($1) AS owner", [workspaceId]);
   if (!owner.rows[0].owner) throw new LedgerRequestError("Seul le propriétaire de l’espace règle l’agent IA.", 403);
+}
+
+function requireEndpoint(baseUrl: string | null) {
+  const endpoint = baseUrl && completionEndpoint(baseUrl);
+  if (!baseUrl || !endpoint) throw new LedgerRequestError("L’adresse de l’agent doit commencer par https:// et ne contenir ni identifiant ni paramètre.", 422);
+  return { baseUrl, endpoint };
+}
+
+/** A saved key belongs to the address it was typed for. A new address needs its own key. */
+function savedKeyFor(row: Row, baseUrl: string) {
+  if (row.base_url !== baseUrl || !row.api_key_encrypted) throw new LedgerRequestError("Saisissez la clé de cet agent.", 422);
+  return row.api_key_encrypted;
+}
+
+/** The address and key to question while the owner is still filling in the form. */
+export async function resolveAgentAccess(client: PoolClient, workspaceId: string, input: AgentInput) {
+  await requireOwner(client, workspaceId);
+  if (input.provider === "server") {
+    const server = serverReader();
+    if (!server) throw new LedgerRequestError("L’agent du serveur n’est pas configuré.", 409);
+    return { endpoint: server.endpoint, apiKey: server.apiKey };
+  }
+  const { baseUrl, endpoint } = requireEndpoint(input.baseUrl);
+  if (input.apiKey) return { endpoint, apiKey: input.apiKey };
+  const key = settingsKey();
+  const apiKey = key && decryptSecret(savedKeyFor(await readRow(client, workspaceId), baseUrl), workspaceId, key);
+  if (!apiKey) throw new LedgerRequestError("La clé enregistrée ne peut plus être lue. Saisissez-la à nouveau.", 409);
+  return { endpoint, apiKey };
+}
+
+/** `vision` is true only when the gateway says so. Many gateways do not say. */
+export async function listAgentModels({ endpoint, apiKey }: { endpoint: string; apiKey: string }) {
+  const read = async (path: string) => {
+    const response = await fetch(endpoint.replace(/chat\/completions$/, path), {
+      headers: { Authorization: `Bearer ${apiKey}` }, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) return { status: response.status, data: [] };
+    const body = await response.json() as { data?: unknown } | null;
+    return { status: response.status, data: Array.isArray(body?.data) ? body.data as Array<Record<string, unknown> | null> : [] };
+  };
+  const [models, details] = await Promise.all([
+    read("models").catch(() => { throw new LedgerRequestError("L’agent IA est injoignable. Vérifiez son adresse et l’accès du serveur à son réseau.", 502); }),
+    // LiteLLM only: says which models accept images. The list is useful without it.
+    read("model/info").catch(() => null),
+  ]);
+  if (models.status === 401 || models.status === 403) throw new LedgerRequestError("L’agent IA refuse la clé.", 502);
+  const names = new Set(models.data.flatMap((item) => typeof item?.id === "string" && item.id && item.id.length <= 200 ? [item.id] : []));
+  if (!names.size) throw new LedgerRequestError("L’agent IA ne donne pas la liste de ses modèles. Saisissez le nom du modèle.", 502);
+  const vision = new Set(details?.data.flatMap((item) =>
+    (item?.model_info as { supports_vision?: unknown } | undefined)?.supports_vision === true ? [item?.model_name] : []));
+  return [...names].sort((a, b) => a.localeCompare(b)).slice(0, 500).map((id) => ({ id, vision: vision.has(id) }));
+}
+
+export async function saveAiReading(client: PoolClient, workspaceId: string, actorId: string, input: AiReadingInput) {
+  await requireOwner(client, workspaceId);
   const before = await readRow(client, workspaceId);
   let baseUrl: string | null = null;
   let encrypted: string | null = null;
   if (input.provider === "workspace") {
-    if (!input.baseUrl || !completionEndpoint(input.baseUrl)) throw new LedgerRequestError("L’adresse de l’agent doit commencer par https:// et ne contenir ni identifiant ni paramètre.", 422);
+    ({ baseUrl } = requireEndpoint(input.baseUrl));
     if (!input.model) throw new LedgerRequestError("Indiquez le modèle à utiliser.", 422);
-    baseUrl = input.baseUrl;
     if (input.apiKey) {
       const key = settingsKey();
       if (!key) throw new LedgerRequestError("Le serveur ne peut pas chiffrer de clé. Ajoutez SETTINGS_ENCRYPTION_KEY à sa configuration.", 409);
       encrypted = encryptSecret(input.apiKey, workspaceId, key);
-    } else if (before.base_url === baseUrl) {
-      encrypted = before.api_key_encrypted;
+    } else {
+      encrypted = savedKeyFor(before, baseUrl);
     }
-    // A saved key belongs to the address it was typed for. A new address needs its own key.
-    if (!encrypted) throw new LedgerRequestError("Saisissez la clé de cet agent.", 422);
   }
   await client.query(
     `INSERT INTO app.ai_reading_settings (workspace_id, enabled, mode, base_url, api_key_encrypted, model, instructions, updated_by)

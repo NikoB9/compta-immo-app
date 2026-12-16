@@ -31,8 +31,14 @@ async function openAdministration(page: Page) {
     active = body.active;
     return route.fulfill({ json: {} });
   });
-  await page.route("**/api/admin/ai-reading*", (route) => {
-    if (route.request().method() === "GET") return route.fulfill({ json: unconfigured });
+  await page.route("**/api/admin/ai-reading/models", (route) => {
+    const body = route.request().postDataJSON() as { apiKey: string | null };
+    return body.apiKey === "refused-key"
+      ? route.fulfill({ status: 502, json: { error: "L’agent IA refuse la clé." } })
+      : route.fulfill({ json: { models: [{ id: "text-test", vision: false }, { id: "vision-test", vision: true }] } });
+  });
+  await page.route("**/api/admin/ai-reading?*", (route) => route.fulfill({ json: unconfigured }));
+  await page.route("**/api/admin/ai-reading", (route) => {
     const body = route.request().postDataJSON() as { baseUrl: string; model: string; mode: string };
     sent.push(body);
     return route.fulfill({ json: { ...unconfigured, mode: body.mode, baseUrl: body.baseUrl, model: body.model, hasOwnKey: true, available: true, reason: null, effective: { host: "agent.example.invalid", model: body.model } } });
@@ -64,6 +70,26 @@ test("the AI agent is configured from the interface and its key is not shown aga
   await expect(agent.getByLabel("Clé")).toHaveValue("");
   await expect(agent.getByRole("button", { name: "Tester avec une facture fictive" })).toBeEnabled();
   expect(sent).toEqual([expect.objectContaining({ provider: "workspace", mode: "manual", apiKey: "fictional-key" })]);
+});
+
+test("the model is picked from the ones the agent offers", async ({ page }) => {
+  const sent = await openAdministration(page);
+  const agent = page.getByRole("region", { name: "Agent IA de lecture des factures" });
+  await agent.getByLabel("Adresse de l’agent").fill("https://agent.example.invalid");
+  await agent.getByLabel("Clé").fill("refused-key");
+  await agent.getByRole("button", { name: "Choisir parmi les modèles disponibles" }).click();
+  await expect(agent.getByRole("alert")).toHaveText("L’agent IA refuse la clé.");
+  await expect(agent.getByRole("textbox", { name: "Modèle" })).toBeVisible();
+  await agent.getByLabel("Clé").fill("fictional-key");
+  await agent.getByRole("button", { name: "Choisir parmi les modèles disponibles" }).click();
+  await expect(agent.getByText("2 modèles disponibles avec cette clé.")).toBeVisible();
+  await agent.getByRole("combobox", { name: "Modèle" }).selectOption({ label: "vision-test (lit les images)" });
+  await agent.getByRole("button", { name: "Enregistrer les réglages" }).click();
+  await expect(agent.getByText("vision-test sur agent.example.invalid")).toBeVisible();
+  await expect(agent.getByRole("combobox", { name: "Modèle" })).toHaveValue("vision-test");
+  expect(sent).toEqual([expect.objectContaining({ model: "vision-test" })]);
+  await agent.getByLabel("Adresse de l’agent").fill("https://other.example.invalid");
+  await expect(agent.getByRole("textbox", { name: "Modèle" })).toHaveValue("vision-test");
 });
 
 test("administration stays accessible on a small screen", async ({ page }) => {

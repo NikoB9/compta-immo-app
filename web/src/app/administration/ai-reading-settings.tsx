@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { requestJson } from "../request-json";
 
@@ -10,10 +10,17 @@ type Settings = {
   available: boolean; reason: string | null; effective: { host: string; model: string } | null;
 };
 
+type Provider = "server" | "workspace";
+type Model = { id: string; vision: boolean };
+
 /** The agent that reads an invoice again when the reading done in the browser is not good enough. */
 export default function AiReadingSettings({ workspaceId }: { workspaceId: string }) {
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [provider, setProvider] = useState<"server" | "workspace">("server");
+  const [provider, setProvider] = useState<Provider>("server");
+  const [model, setModel] = useState("");
+  const [models, setModels] = useState<Model[] | null>(null);
+  const [listing, setListing] = useState(false);
+  const listed = useRef(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -21,7 +28,15 @@ export default function AiReadingSettings({ workspaceId }: { workspaceId: string
   useEffect(() => {
     const controller = new AbortController();
     requestJson<Settings>(`/api/admin/ai-reading?workspaceId=${encodeURIComponent(workspaceId)}`, "GET", undefined, controller.signal)
-      .then((result) => { setSettings(result); setProvider(result.hasOwnKey || !result.server ? "workspace" : "server"); })
+      .then((result) => {
+        const current: Provider = result.hasOwnKey || !result.server ? "workspace" : "server";
+        setSettings(result); setProvider(current); setModel(result.model ?? "");
+        if (current === "workspace" && !result.hasOwnKey) return;
+        // Opening the page only prepares the list. The refresh button reports what goes wrong.
+        const turn = ++listed.current;
+        void fetchModels(workspaceId, current, result.baseUrl, null, controller.signal)
+          .then((found) => { if (turn === listed.current) setModels(found); }).catch(() => undefined);
+      })
       .catch((cause: unknown) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Réglages indisponibles."); });
     return () => controller.abort();
   }, [workspaceId]);
@@ -31,6 +46,25 @@ export default function AiReadingSettings({ workspaceId }: { workspaceId: string
     try { setMessage(await task()); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "L’opération n’a pas abouti."); }
     finally { setBusy(false); }
+  }
+
+  /** The list belongs to one address and one key. */
+  function forgetModels() { listed.current += 1; setModels(null); setListing(false); }
+
+  async function refreshModels(form: HTMLFormElement) {
+    const data = new FormData(form);
+    const text = (name: string) => String(data.get(name) ?? "").trim() || null;
+    const turn = ++listed.current;
+    setListing(true); setError(""); setMessage("");
+    try {
+      const found = await fetchModels(workspaceId, provider, text("baseUrl"), text("apiKey"));
+      if (turn !== listed.current) return;
+      setModels(found);
+      setMessage(`${found.length} modèle${found.length > 1 ? "s" : ""} disponible${found.length > 1 ? "s" : ""} avec cette clé.`);
+    } catch (cause) {
+      if (turn !== listed.current) return;
+      setModels(null); setError(cause instanceof Error ? cause.message : "La liste des modèles est indisponible.");
+    } finally { if (turn === listed.current) setListing(false); }
   }
 
   function save(event: FormEvent<HTMLFormElement>) {
@@ -72,22 +106,34 @@ export default function AiReadingSettings({ workspaceId }: { workspaceId: string
           <option value="manual">Seulement quand je clique</option>
           <option value="automatic">Automatiquement si la lecture locale est incomplète</option>
         </select></label>
-        <label>Fournisseur<select value={provider} onChange={(event) => setProvider(event.target.value as typeof provider)}>
+        <label>Fournisseur<select value={provider} onChange={(event) => { setProvider(event.target.value as Provider); setModel(""); forgetModels(); }}>
           <option value="server">{settings.server ? `Agent du serveur (${settings.server.host})` : "Agent du serveur (non configuré)"}</option>
           <option value="workspace">Mon propre agent</option>
         </select></label>
         {provider === "workspace" && <>
-          <label>Adresse de l’agent<input name="baseUrl" type="url" defaultValue={settings.baseUrl ?? ""} placeholder="https://litellm.exemple.fr" required maxLength={500} /></label>
-          <label>Clé<input name="apiKey" type="password" autoComplete="off" maxLength={500} placeholder={settings.hasOwnKey ? "Enregistrée. Laissez vide pour la garder." : ""} required={!settings.hasOwnKey} disabled={!settings.canStoreKey} /></label>
+          <label>Adresse de l’agent<input name="baseUrl" type="url" defaultValue={settings.baseUrl ?? ""} placeholder="https://litellm.exemple.fr" required maxLength={500} onChange={forgetModels} /></label>
+          <label>Clé<input name="apiKey" type="password" autoComplete="off" maxLength={500} placeholder={settings.hasOwnKey ? "Enregistrée. Laissez vide pour la garder." : ""} required={!settings.hasOwnKey} disabled={!settings.canStoreKey} onChange={forgetModels} /></label>
           {!settings.canStoreKey && <p className="ledger-error">Le serveur ne peut pas encore chiffrer de clé. Ajoutez SETTINGS_ENCRYPTION_KEY à sa configuration, puis redémarrez-le.</p>}
         </>}
-        <label>Modèle<input name="model" defaultValue={settings.model ?? ""} placeholder={provider === "server" ? settings.server?.model : "Modèle qui accepte les images"} required={provider === "workspace"} maxLength={200} /></label>
+        <label>Modèle{models
+          ? <select name="model" value={model} onChange={(event) => setModel(event.target.value)} required={provider === "workspace"}>
+            <option value="">{provider === "server" ? `Modèle du serveur (${settings.server?.model})` : "Choisissez un modèle"}</option>
+            {model && !models.some(({ id }) => id === model) && <option value={model}>{model} (absent de la liste)</option>}
+            {models.map(({ id, vision }) => <option key={id} value={id}>{vision ? `${id} (lit les images)` : id}</option>)}
+          </select>
+          : <input name="model" value={model} onChange={(event) => setModel(event.target.value)} placeholder={provider === "server" ? settings.server?.model : "Modèle qui accepte les images"} required={provider === "workspace"} maxLength={200} />}
+        </label>
+        <button type="button" className="secondary-button" disabled={busy || listing} onClick={(event) => { if (event.currentTarget.form) void refreshModels(event.currentTarget.form); }}>{listing ? "Recherche des modèles…" : models ? "Actualiser la liste des modèles" : "Choisir parmi les modèles disponibles"}</button>
         <label>Consignes supplémentaires (facultatif)<textarea name="instructions" rows={4} maxLength={2000} defaultValue={settings.instructions ?? ""} placeholder="Exemple : pour ce fournisseur, le numéro de facture commence par FC." /></label>
         <button disabled={busy}>Enregistrer les réglages</button>
       </form>
       <button type="button" className="secondary-button" disabled={busy || !settings.available} onClick={() => void test()}>{busy ? "En cours…" : "Tester avec une facture fictive"}</button>
     </>}
   </section>;
+}
+
+function fetchModels(workspaceId: string, provider: Provider, baseUrl: string | null, apiKey: string | null, signal?: AbortSignal) {
+  return requestJson<{ models: Model[] }>("/api/admin/ai-reading/models", "POST", { workspaceId, provider, baseUrl, apiKey }, signal).then(({ models }) => models);
 }
 
 /** Draws a fictional invoice, so the test goes through the same path as a real one without sending private data. */
