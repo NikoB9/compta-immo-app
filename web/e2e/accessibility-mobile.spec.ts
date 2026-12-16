@@ -429,7 +429,9 @@ test("mobile action links remain easy to tap and stay within the viewport", asyn
 async function openMobileProject(page: Page, options: {
   withInitialMandate?: boolean;
   signedMandate?: boolean;
+  savedSignature?: boolean;
   beforeMandatePatch?: (action: string) => Promise<void>;
+  onMandateSign?: (body: Record<string, unknown>) => void;
 } = {}) {
   const project = {
     id: "project-test",
@@ -450,6 +452,8 @@ async function openMobileProject(page: Page, options: {
     partyStatus: "individual",
     companyName: null,
     siret: null,
+    signatureImageAvailable: Boolean(options.savedSignature),
+    signatureImageUpdatedAt: options.savedSignature ? "2026-12-15T12:00:00.000Z" : null,
   };
   const line = {
     id: "line-test",
@@ -596,6 +600,14 @@ async function openMobileProject(page: Page, options: {
         target.amountLimitReviewStatus = "confirmed";
       }
       return route.fulfill({ json: { action: body.action } });
+    }
+    if (pathname === `${projectPath}/mandates/mandate-test/sign` && request.method() === "POST") {
+      const body = request.postDataJSON() as Record<string, unknown>;
+      options.onMandateSign?.(body);
+      mandate.status = "signed";
+      mandate.signatures.push({ partyRole: "mandant", signerEmail: profile.email, signerName: String(body.signerName),
+        signedAt: "2026-12-16T12:00:00.000Z", signatureImageDocumentId: options.savedSignature ? "signature-copy" : null });
+      return route.fulfill({ json: { signedAt: "2026-12-16T12:00:00.000Z", signatureImageDocumentId: options.savedSignature ? "signature-copy" : null } });
     }
     if (pathname === `${projectPath}/invoices/${invoice.id}/lines/${line.id}` && request.method() === "PATCH") {
       const { description, reviewStatus } = request.postDataJSON();
@@ -867,6 +879,25 @@ test("a signed mandate cannot be edited", async ({ page }) => {
   });
   expect(response.status).toBe(409);
   await expect(mandate).toContainText("Mandat fictif pour la rénovation");
+});
+
+test("an owner can explicitly use their saved profile signature for one mandate", async ({ page }) => {
+  let signPayload: Record<string, unknown> | null = null;
+  await openMobileProject(page, { savedSignature: true, onMandateSign: (body) => { signPayload = body; } });
+  const mandates = page.getByRole("region", { name: "Mandats de débours" });
+  const mandate = mandates.locator("details.mandate-print").filter({ hasText: "Mandat fictif pour la rénovation" });
+  await mandate.locator(":scope > summary").click();
+  const signForm = mandate.locator("form").filter({ has: page.getByRole("button", { name: "Signer ce mandat" }) });
+  const savedSignature = signForm.getByLabel("Utiliser l’image personnelle enregistrée dans mon profil pour ce mandat");
+  await expect(savedSignature).not.toBeChecked();
+  const oneTimeImage = signForm.getByLabel("Image ponctuelle de signature (facultative)");
+  await expect(oneTimeImage).toBeEnabled();
+  await savedSignature.check();
+  await expect(oneTimeImage).toBeDisabled();
+  await signForm.getByLabel(/J’ai lu le mandat/).check();
+  await signForm.getByRole("button", { name: "Signer ce mandat" }).click();
+  await expect(mandate).toContainText("Signé · 1/2 signatures");
+  expect(signPayload).toEqual({ partyRole: "mandant", signerName: "Propriétaire fictif", consent: true, useSavedSignature: true });
 });
 
 test("a PDF text ceiling is editable before import and remains marked for review", async ({ page }) => {

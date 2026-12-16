@@ -333,7 +333,7 @@ function makePdf(pages: string[][]) {
     const pageId = pageIds[index];
     const streamId = pageId + 1;
     const stream = Buffer.from(
-      `BT\n/F1 10 Tf\n54 756 Td\n14 TL\n${page.map((line) => `<${toWinAnsiHex(line)}> Tj\nT*`).join("\n")}\nET\n`,
+      `BT\n/F1 10 Tf\n54 756 Td\n14 TL\n${page.map((line) => `<${line.startsWith("__SIGNATURE_IMAGE_") ? "" : toWinAnsiHex(line)}> Tj\nT*`).join("\n")}\nET\n`,
       "ascii",
     );
     objects[pageId] = Buffer.from(

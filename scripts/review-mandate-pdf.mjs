@@ -92,6 +92,13 @@ const input = {
     consentText: "Je confirme avoir lu les conditions du mandat et consens à son enregistrement.",
     signedAt: "2026-12-05T12:05:00.000Z",
     signatureImageDocumentId: null,
+  }, {
+    partyRole: "mandataire",
+    signerEmail: "alex.demo@example.invalid",
+    signerName: "Alex Démonstration",
+    consentText: "Je confirme avoir lu les conditions du mandat et consens à son enregistrement.",
+    signedAt: "2026-12-05T12:06:00.000Z",
+    signatureImageDocumentId: null,
   }],
 };
 
@@ -119,10 +126,22 @@ try {
   await unlink(signatureHelperPath).catch(() => {});
 }
 const signaturePng = await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="500" height="180"><rect width="500" height="180" fill="white"/><path d="M30 120 Q100 20 180 110 T330 85" fill="none" stroke="#183b2b" stroke-width="8" stroke-linecap="round"/></svg>')).png().toBuffer();
+const signatureJpeg = await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="500" height="180"><rect width="500" height="180" fill="white"/><path d="M25 120 Q120 20 200 110 T350 80" fill="none" stroke="#274b38" stroke-width="8" stroke-linecap="round"/></svg>')).jpeg({ quality: 90 }).toBuffer();
 input.signatures[0].signatureImageDocumentId = "00000000-0000-4000-8000-000000000001";
-const pdf = await renderMandatePdf(input, [{ partyRole: "mandant", mediaType: "image/png", bytes: signaturePng }]);
+input.signatures[1].signatureImageDocumentId = "00000000-0000-4000-8000-000000000002";
+const pdf = await renderMandatePdf(input, [
+  { partyRole: "mandant", mediaType: "image/png", bytes: signaturePng },
+  { partyRole: "mandataire", mediaType: "image/jpeg", bytes: signatureJpeg },
+]);
 const pdfPath = path.join(artifactDir, "mandat-fictif.pdf");
 await writeFile(pdfPath, pdf);
+const legacyInput = structuredClone(input);
+legacyInput.mandateData.version = 1;
+legacyInput.signatures = [legacyInput.signatures[0]];
+const signatureWebp = await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="500" height="180"><rect width="500" height="180" fill="white"/><path d="M30 120 Q100 20 180 110 T330 85" fill="none" stroke="#183b2b" stroke-width="8" stroke-linecap="round"/></svg>')).webp({ quality: 90 }).toBuffer();
+const legacyPdf = await renderMandatePdf(legacyInput, [{ partyRole: "mandant", mediaType: "image/webp", bytes: signatureWebp }]);
+const legacyPdfPath = path.join(artifactDir, "mandat-legacy-fictif.pdf");
+await writeFile(legacyPdfPath, legacyPdf);
 
 try {
   const pdfjs = await import(pathToFileURL(pdfjsModule).href);
@@ -153,11 +172,28 @@ try {
 
   const extracted = result.pages.map((page) => `--- Page ${page.number} ---\n${page.text}`).join("\n\n");
   const normalized = extracted.normalize("NFC");
-  const required = ["Atelier Démonstration SARL", "00000000000000", "Camille Exemple", "Alex Démonstration", "Rénovation fictive", "camille.exemple@example.invalid", "alex.demo@example.invalid", "2847,50 EUR", "Empreinte SHA-256", contentSha256, "En attente de signature."];
+  const required = ["Atelier Démonstration SARL", "00000000000000", "Camille Exemple", "Alex Démonstration", "Rénovation fictive", "camille.exemple@example.invalid", "alex.demo@example.invalid", "2847,50 EUR", "Empreinte SHA-256", contentSha256];
   const missing = required.filter((value) => !normalized.includes(value.normalize("NFC")));
   if (result.pageCount < 2) throw new Error(`Expected pagination across at least 2 pages; PDF.js found ${result.pageCount}.`);
   if (missing.length) throw new Error(`PDF text check failed; missing required content: ${missing.join(", ")}`);
-  if (!result.pages.some((page) => page.signatureImages > 0)) throw new Error("PDF.js found no embedded signature image in the signature block.");
+  if (result.pages.reduce((total, page) => total + page.signatureImages, 0) !== 2) throw new Error("PDF.js did not find both signature images in the signature blocks.");
+  const legacyDocument = await pdfjs.getDocument({ data: new Uint8Array(legacyPdf), verbosity: 0 }).promise;
+  let legacyImageCount = 0;
+  let legacyText = "";
+  for (let pageNumber = 1; pageNumber <= legacyDocument.numPages; pageNumber += 1) {
+    const page = await legacyDocument.getPage(pageNumber);
+    const sheet = page.getViewport({ scale: 1 });
+    if (Math.abs(sheet.width - 612) > 1 || Math.abs(sheet.height - 792) > 1) throw new Error("Legacy mandate page size changed.");
+    const operators = await page.getOperatorList();
+    legacyImageCount += operators.fnArray.filter((operator) => operator === pdfjs.OPS.paintImageXObject).length;
+    legacyText += (await page.getTextContent()).items.map((item) => item.str).join(" ");
+    const viewport = page.getViewport({ scale: 1.6 });
+    const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+    await page.render({ canvasContext: canvas.getContext("2d"), viewport, canvas }).promise;
+    await writeFile(path.join(artifactDir, `legacy-page-${String(pageNumber).padStart(2, "0")}.png`), canvas.toBuffer("image/png"));
+  }
+  if (legacyImageCount !== 1) throw new Error("PDF.js did not find the WebP signature normalized into the legacy signature block.");
+  if (legacyText.includes("__SIGNATURE_IMAGE_") || !legacyText.includes("Consentement :")) throw new Error("Legacy signature placeholder leaked into the PDF text.");
   if (contentSha256.length !== 64) throw new Error("Fixture SHA-256 did not contain 64 hexadecimal characters.");
 
   for (const page of result.pages) {
@@ -174,6 +210,7 @@ try {
     checkedContent: required,
     fixture: "fully fictitious; no database, API, or personal/tax data used",
     pdf: pdfPath,
+    legacyPdf: legacyPdfPath,
     pngs: result.pages.map((page) => path.join(artifactDir, `page-${String(page.number).padStart(2, "0")}.png`)),
   };
   await writeFile(path.join(artifactDir, "review.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
