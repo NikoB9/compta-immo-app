@@ -127,7 +127,7 @@ export async function GET(request: Request, { params }: RouteContext) {
           const bytes = evidenceBytes.get(signature.signatureImageDocumentId);
           const metadata = evidenceFiles.find((file) => file.id === signature.signatureImageDocumentId);
           if (!bytes || !metadata) throw new LedgerRequestError("Une image de signature du mandat est introuvable dans l’export.", 409);
-          if (bytes.byteLength > MAX_SIGNATURE_IMAGE_BYTES) throw new LedgerRequestError("Une image de signature dépasse la limite autorisée.", 413);
+          if (bytes.byteLength > MAX_SIGNATURE_IMAGE_BYTES) throw new LedgerRequestError("Une image de signature dépasse la limite autorisée.", 422);
           if (detectDocumentMediaType(bytes) !== metadata.mediaType) throw new PrivateDocumentError("Le type d’une image de signature ne correspond pas à son contenu.", 415);
           return [{ partyRole: signature.partyRole, bytes, mediaType: metadata.mediaType as SignatureImageMediaType }];
         });

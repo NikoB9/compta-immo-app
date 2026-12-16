@@ -107,7 +107,7 @@ export async function DELETE(request: Request) {
 async function readSignatureFile(request: Request) {
   const contentType = request.headers.get("content-type") ?? "";
   if (!contentType.toLowerCase().startsWith("multipart/form-data")) {
-    throw new LedgerRequestError("Envoyez une image de signature.", 415);
+    throw new PrivateDocumentError("Envoyez une image de signature.", 415);
   }
   const contentLength = Number(request.headers.get("content-length"));
   if (Number.isFinite(contentLength) && contentLength > MAX_MULTIPART_BODY_BYTES) {

@@ -110,7 +110,14 @@ if (executableMandateSource === mandateSource) {
 // temporary source copy alongside the review artifacts and import that file.
 const executableSourcePath = path.join(webDir, "src/server/mandate-pdf-review.ts");
 await writeFile(executableSourcePath, executableMandateSource, "utf8");
-const { renderMandatePdf, mandateTemplateVersion } = await import(pathToFileURL(executableSourcePath).href);
+let renderMandatePdf;
+let mandateTemplateVersion;
+try {
+  ({ renderMandatePdf, mandateTemplateVersion } = await import(pathToFileURL(executableSourcePath).href));
+} finally {
+  await unlink(executableSourcePath).catch(() => {});
+  await unlink(signatureHelperPath).catch(() => {});
+}
 const signaturePng = await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="500" height="180"><rect width="500" height="180" fill="white"/><path d="M30 120 Q100 20 180 110 T330 85" fill="none" stroke="#183b2b" stroke-width="8" stroke-linecap="round"/></svg>')).png().toBuffer();
 input.signatures[0].signatureImageDocumentId = "00000000-0000-4000-8000-000000000001";
 const pdf = await renderMandatePdf(input, [{ partyRole: "mandant", mediaType: "image/png", bytes: signaturePng }]);
