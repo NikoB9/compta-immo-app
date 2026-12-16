@@ -24,7 +24,7 @@ async function loadStore(dir) {
 test("private storage requires a clean verdict", { timeout: 15000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "compta-scan-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const { writePrivateDocument, readPrivateDocument, removePrivateDocument } = await loadStore(dir);
+  const { writePrivateDocument, readPrivateDocument, removePrivateDocument, makeProfileSignatureObjectKey } = await loadStore(dir);
   const root = join(dir, "documents");
   process.env.PRIVATE_DOCUMENTS_DIR = root;
   process.env.NODE_ENV = "production";
@@ -73,4 +73,11 @@ test("private storage requires a clean verdict", { timeout: 15000 }, async (t) =
   assert.deepEqual(await readPrivateDocument(key), bytes);
   await removePrivateDocument(key);
   await assert.rejects(readPrivateDocument(key), { code: "ENOENT" });
+
+  const profileKey = makeProfileSignatureObjectKey(randomUUID(), randomUUID());
+  await writePrivateDocument(profileKey, bytes);
+  assert.deepEqual(await readPrivateDocument(profileKey), bytes);
+  await removePrivateDocument(profileKey);
+  await assert.rejects(readPrivateDocument(profileKey), { code: "ENOENT" });
+  await assert.rejects(readPrivateDocument(`${profileKey}/extra`), { name: "PrivateDocumentError", status: 400 });
 });

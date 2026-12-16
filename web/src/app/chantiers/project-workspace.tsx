@@ -17,6 +17,7 @@ type ReusableProfile = {
   displayName: string; email: string; addressLine1: string | null; addressLine2: string | null;
   postalCode: string | null; locality: string | null; countryCode: string;
   partyStatus: "individual" | "professional"; companyName: string | null; siret: string | null;
+  signatureImageAvailable?: boolean; signatureImageUpdatedAt?: string | null;
 };
 type Project = { id: string; workspace_id: string; building_id: string; name: string; status: string; can_edit: boolean };
 type InvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: string | null; source: "native_pdf_text" | "local_ocr" | "litellm" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
@@ -131,6 +132,7 @@ export default function ProjectWorkspace() {
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [mandantPartyStatus, setMandantPartyStatus] = useState<"individual" | "professional">("individual");
   const [mandatairePartyStatus, setMandatairePartyStatus] = useState<"individual" | "professional">("individual");
+  const [useSavedMandateSignature, setUseSavedMandateSignature] = useState<Record<string, boolean>>({});
   const [workspaceId, setWorkspaceId] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState("");
@@ -733,7 +735,11 @@ export default function ProjectWorkspace() {
     setMandateFeedback(null);
     try {
       const file = data.get("signatureImage");
-      const payload = file instanceof File && file.size
+      const useSavedSignature = data.get("useSavedSignature") === "on";
+      if (useSavedSignature && file instanceof File && file.size) throw new Error("Choisissez l’image enregistrée dans le profil ou une image ponctuelle, pas les deux.");
+      const payload = useSavedSignature
+        ? { partyRole: mandate.yourPartyRole, signerName: String(data.get("signerName")), consent: true, useSavedSignature: true }
+        : file instanceof File && file.size
         ? (() => {
           const form = new FormData();
           form.set("partyRole", mandate.yourPartyRole!);
@@ -970,7 +976,9 @@ export default function ProjectWorkspace() {
             {mandate.status === "draft" && selectedProject.can_edit && <button type="button" disabled={mandateBusyKeys.has(mandate.id)} onClick={() => void updateMandate(mandate, "ready_to_sign")}>{mandateBusyKeys.has(mandate.id) ? "Mise à jour…" : "Préparer à la signature"}</button>}
             {mandate.yourPartyRole && mandate.status === "to_sign" && !mandate.archivedAt && !mandate.signatures.some((signature) => signature.partyRole === mandate.yourPartyRole) && <form className="ledger-bar" onSubmit={(event) => void signMandate(event, mandate)}>
               <label>Nom affiché pour la signature<input name="signerName" defaultValue={mandate.mandateData.parties[mandate.yourPartyRole].name} required maxLength={200} /></label>
-              <label>Image facultative de signature (visuelle)<input name="signatureImage" type="file" accept="image/jpeg,image/png,image/webp" /></label>
+              {profile?.signatureImageAvailable && <label className="checkbox-label"><input name="useSavedSignature" type="checkbox" checked={Boolean(useSavedMandateSignature[mandate.id])} onChange={(event) => { const checked = event.currentTarget.checked; setUseSavedMandateSignature((current) => ({ ...current, [mandate.id]: checked })); }} /> Utiliser l’image personnelle enregistrée dans mon profil pour ce mandat</label>}
+              <label>Image ponctuelle de signature (facultative)<input name="signatureImage" type="file" accept="image/jpeg,image/png,image/webp" disabled={Boolean(useSavedMandateSignature[mandate.id])} /></label>
+              <p role="note">L’image est uniquement visuelle. Vous devez toujours confirmer votre consentement pour signer.</p>
               <label className="checkbox-label"><input type="checkbox" name="consent" required /> J’ai lu le mandat, j’en accepte les conditions et je souhaite le signer électroniquement.</label>
               <button disabled={mandateBusyKeys.has(mandate.id)}>{mandateBusyKeys.has(mandate.id) ? "Signature…" : "Signer ce mandat"}</button>
             </form>}

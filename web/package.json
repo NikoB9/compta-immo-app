@@ -19,11 +19,13 @@
     "@tesseract.js-data/fra": "1.0.0",
     "jose": "^6.2.18",
     "next": "16.4.6",
+    "pdf-lib": "^1.17.1",
     "pdfjs-dist": "6.5.438",
     "pg": "^8.23.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "tesseract.js": "7.0.0"
+    "tesseract.js": "7.0.0",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",

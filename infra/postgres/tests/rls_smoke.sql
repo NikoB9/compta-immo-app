@@ -11,6 +11,10 @@ INSERT INTO app.user_account (id, email, display_name) VALUES
   ('10000000-0000-4000-8000-000000000001', 'owner@example.test', 'Owner'),
   ('10000000-0000-4000-8000-000000000002', 'guest@example.test', 'Guest'),
   ('10000000-0000-4000-8000-000000000003', 'other@example.test', 'Other');
+INSERT INTO app.user_signature_asset (user_id, object_key, media_type, byte_size, sha256)
+VALUES ('10000000-0000-4000-8000-000000000001',
+        'profiles/10000000-0000-4000-8000-000000000001/90000000-0000-4000-8000-000000000001',
+        'image/png', 100, repeat('a', 64));
 INSERT INTO app.workspace (id, name) VALUES
   ('20000000-0000-4000-8000-000000000001', 'Workspace one'),
   ('20000000-0000-4000-8000-000000000002', 'Workspace two');
@@ -39,6 +43,30 @@ INSERT INTO app.project_membership (project_id, user_id) VALUES
   ('50000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002');
 INSERT INTO app.project_document (workspace_id, project_id, document_id, shared_by)
 VALUES ('20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000006', '10000000-0000-4000-8000-000000000001');
+
+SET ROLE app_runtime;
+SET app.actor_user_id = '10000000-0000-4000-8000-000000000001';
+DO $$ BEGIN
+  IF (SELECT count(*) FROM app.user_signature_asset) <> 1 THEN
+    RAISE EXCEPTION 'user should read their own saved signature';
+  END IF;
+END $$;
+SET app.actor_user_id = '10000000-0000-4000-8000-000000000002';
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM app.user_signature_asset) THEN
+    RAISE EXCEPTION 'another user can read a saved signature';
+  END IF;
+  BEGIN
+    INSERT INTO app.user_signature_asset (user_id, object_key, media_type, byte_size, sha256)
+    VALUES ('10000000-0000-4000-8000-000000000001',
+      'profiles/10000000-0000-4000-8000-000000000001/90000000-0000-4000-8000-000000000002',
+      'image/png', 100, repeat('b', 64));
+    RAISE EXCEPTION 'another user unexpectedly wrote a saved signature';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+END $$;
+RESET ROLE;
+
 -- Mandates must be either a generated record with a digest or an imported PDF reference.
 INSERT INTO app.project_mandate (id, workspace_id, project_id, title, mandate_data, content_sha256, created_by, source_document_id)
 VALUES ('80000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'Imported mandate', NULL, NULL, '10000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000006');

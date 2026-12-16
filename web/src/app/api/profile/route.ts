@@ -14,9 +14,12 @@ export async function GET(request: Request) {
                 p.address_line1 AS "addressLine1", p.address_line2 AS "addressLine2",
                 p.postal_code AS "postalCode", p.locality, COALESCE(p.country_code, 'FR') AS "countryCode",
                 COALESCE(p.party_status, 'individual') AS "partyStatus",
-                p.company_name AS "companyName", p.siret
+                p.company_name AS "companyName", p.siret,
+                (s.user_id IS NOT NULL) AS "signatureImageAvailable",
+                s.updated_at AS "signatureImageUpdatedAt"
          FROM app.user_account u
          LEFT JOIN app.user_profile p ON p.user_id = u.id
+         LEFT JOIN app.user_signature_asset s ON s.user_id = u.id
          WHERE u.id = $1`, [actorId],
       );
       return { ...result.rows[0], email: identity.email };

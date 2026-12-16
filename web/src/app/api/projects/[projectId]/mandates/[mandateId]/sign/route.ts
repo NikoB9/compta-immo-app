@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
-import { detectDocumentMediaType, makeDocumentObjectKey, PrivateDocumentError, removePrivateDocument, sanitizeDocumentFilename, writePrivateDocument } from "@/server/documents/private-store";
+import { detectDocumentMediaType, makeDocumentObjectKey, PrivateDocumentError, readPrivateDocument, removePrivateDocument, sanitizeDocumentFilename, writePrivateDocument } from "@/server/documents/private-store";
 import { readBytesBody, readUtf8Body, RequestBodyError } from "@/server/http/request-body";
 import { appendAuditEvent, isUuid, LedgerRequestError } from "@/server/ledger/repository";
+import { validateSignatureImage } from "@/server/mandate-signature-image";
 
 export const runtime = "nodejs";
 const MAX_BODY_BYTES = 8 * 1024;
@@ -20,10 +21,13 @@ export async function POST(request: Request, { params }: RouteContext) {
     const { projectId, mandateId } = await params;
     if (!isUuid(projectId) || !isUuid(mandateId)) throw new LedgerRequestError("Mandat introuvable.", 404);
     const { body, signatureImage } = await readSignRequest(request);
+    const useSavedSignature = body.useSavedSignature === true;
     if (body.consent !== true || (body.partyRole !== "mandant" && body.partyRole !== "mandataire")
       || typeof body.signerName !== "string" || !body.signerName.trim() || body.signerName.length > 200
+      || (body.useSavedSignature !== undefined && typeof body.useSavedSignature !== "boolean")
       || (body.signatureImageDocumentId !== null && body.signatureImageDocumentId !== undefined && !isUuid(body.signatureImageDocumentId))
-      || (signatureImage && body.signatureImageDocumentId)) {
+      || (signatureImage && body.signatureImageDocumentId)
+      || (useSavedSignature && (signatureImage || body.signatureImageDocumentId))) {
       throw new LedgerRequestError("La confirmation ou les informations de signature sont invalides.", 422);
     }
     const partyRole = body.partyRole as "mandant" | "mandataire";
@@ -52,21 +56,41 @@ export async function POST(request: Request, { params }: RouteContext) {
         throw new RequestAuthorizationError("Le compte authentifié ne correspond pas à l’e-mail de cette partie.", 403);
       }
       let attachedImageId = signatureImageDocumentId;
-      if (signatureImage) {
+      let imageToAttach = signatureImage;
+      if (useSavedSignature) {
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [actorId]);
+        const saved = await client.query<{
+          object_key: string; media_type: "image/jpeg" | "image/png" | "image/webp"; byte_size: string; sha256: string;
+        }>(
+          `SELECT object_key, media_type, byte_size::text, sha256
+           FROM app.user_signature_asset WHERE user_id = $1`, [actorId],
+        );
+        const asset = saved.rows[0];
+        if (!asset) throw new LedgerRequestError("Aucune signature personnelle n’est enregistrée dans votre profil.", 422);
+        const bytes = await readPrivateDocument(asset.object_key);
+        const actualHash = createHash("sha256").update(bytes).digest("hex");
+        const detectedType = detectDocumentMediaType(bytes);
+        if (bytes.byteLength !== Number(asset.byte_size) || actualHash !== asset.sha256.trim() || detectedType !== asset.media_type) {
+          throw new PrivateDocumentError("L’image enregistrée est incomplète ou son intégrité est compromise.", 503);
+        }
+        await validateSignatureImage(bytes, asset.media_type);
+        imageToAttach = { bytes, mediaType: asset.media_type, filename: `signature-profil${asset.media_type === "image/jpeg" ? ".jpg" : asset.media_type === "image/png" ? ".png" : ".webp"}` };
+      }
+      if (imageToAttach) {
         attachedImageId = randomUUID();
         objectKey = makeDocumentObjectKey(mandate.workspace_id, attachedImageId);
-        await writePrivateDocument(objectKey, signatureImage.bytes);
+        await writePrivateDocument(objectKey, imageToAttach.bytes);
         fileWritten = true;
-        const sha256 = createHash("sha256").update(signatureImage.bytes).digest("hex");
+        const sha256 = createHash("sha256").update(imageToAttach.bytes).digest("hex");
         await client.query(
           `INSERT INTO app.stored_document (
             id, workspace_id, object_key, original_filename, media_type, byte_size, sha256, uploaded_by
           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [attachedImageId, mandate.workspace_id, objectKey, signatureImage.filename, signatureImage.mediaType,
-            signatureImage.bytes.byteLength, sha256, actorId],
+          [attachedImageId, mandate.workspace_id, objectKey, imageToAttach.filename, imageToAttach.mediaType,
+            imageToAttach.bytes.byteLength, sha256, actorId],
         );
       }
-      if (attachedImageId && !signatureImage) {
+      if (attachedImageId && !imageToAttach) {
         const linked = await client.query(
           `SELECT 1 FROM app.project_document WHERE project_id = $1 AND workspace_id = $2 AND document_id = $3`,
           [projectId, mandate.workspace_id, attachedImageId],
@@ -86,6 +110,7 @@ export async function POST(request: Request, { params }: RouteContext) {
       await appendAuditEvent(client, mandate.workspace_id, actorId, "project_mandate_signed", mandateId, {
         partyRole, signerEmail: identity.email.toLowerCase(), contentSha256: mandate.content_sha256,
         signatureImageDocumentId: attachedImageId,
+        signatureImageSource: useSavedSignature ? "profile" : signatureImage ? "upload" : attachedImageId ? "project_document" : null,
       }, "project_mandate");
       return inserted.rows[0];
     });
@@ -124,6 +149,11 @@ async function readSignRequest(request: Request) {
       signerName: form.get("signerName"),
       consent: form.get("consent") === "true",
     };
+    const savedSignature = form.get("useSavedSignature");
+    if (savedSignature !== null && savedSignature !== "") {
+      if (savedSignature !== "true" && savedSignature !== "false") throw new LedgerRequestError("Option de signature enregistrée invalide.", 422);
+      body.useSavedSignature = savedSignature === "true";
+    }
     const image = form.get("signatureImage");
     if (image === null || image === "") return { body, signatureImage: null };
     if (!(image instanceof File) || image.size <= 0 || image.size > MAX_SIGNATURE_IMAGE_BYTES) {
@@ -134,6 +164,7 @@ async function readSignRequest(request: Request) {
     if (mediaType !== "image/jpeg" && mediaType !== "image/png" && mediaType !== "image/webp") {
       throw new PrivateDocumentError("L’image de signature doit être au format JPEG, PNG ou WebP.", 415);
     }
+    await validateSignatureImage(bytes, mediaType);
     return { body, signatureImage: { bytes, mediaType, filename: sanitizeDocumentFilename(image.name) } };
   }
   return { body: await readJson(request), signatureImage: null };

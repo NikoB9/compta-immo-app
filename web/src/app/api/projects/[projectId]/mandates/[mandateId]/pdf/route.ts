@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { mandateDataSha256, mandateTemplateVersion, renderMandatePdf, type MandatePdfData } from "@/server/mandate-pdf";
-import { PrivateDocumentError, readPrivateDocument } from "@/server/documents/private-store";
+import { detectDocumentMediaType, PrivateDocumentError, readPrivateDocument } from "@/server/documents/private-store";
+import { MAX_SIGNATURE_IMAGE_BYTES, type SignatureImageMediaType } from "@/server/mandate-signature-image";
 import { isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -21,9 +22,12 @@ export async function GET(request: Request, { params }: RouteContext) {
                 COALESCE((SELECT json_agg(json_build_object(
                   'partyRole', s.party_role, 'signerEmail', s.signer_email, 'signerName', s.signer_name,
                   'consentText', s.consent_text, 'signedAt', s.signed_at,
-                  'signatureImageDocumentId', s.signature_image_document_id
+                  'signatureImageDocumentId', s.signature_image_document_id,
+                  'signatureObjectKey', sd.object_key, 'signatureMediaType', sd.media_type,
+                  'signatureByteSize', sd.byte_size, 'signatureSha256', sd.sha256
                 ) ORDER BY s.signed_at)
                 FROM app.project_mandate_signature s
+                LEFT JOIN app.stored_document sd ON sd.id = s.signature_image_document_id AND sd.workspace_id = s.workspace_id
                 WHERE s.workspace_id = m.workspace_id AND s.mandate_id = m.id), '[]'::json) AS signatures
          FROM app.project_mandate m
          LEFT JOIN app.stored_document d ON d.id = m.source_document_id AND d.workspace_id = m.workspace_id
@@ -47,7 +51,21 @@ export async function GET(request: Request, { params }: RouteContext) {
         throw new PrivateDocumentError("L’intégrité du PDF importé ne peut pas être vérifiée.", 503);
       }
     } else {
-      pdf = renderMandatePdf(mandate);
+      const signatureVisuals = [];
+      for (const signature of mandate.signatures as Array<MandatePdfData["signatures"][number] & { signatureObjectKey?: string; signatureMediaType?: string; signatureByteSize?: number; signatureSha256?: string }>) {
+        if (!signature.signatureImageDocumentId) continue;
+        if (!signature.signatureObjectKey || !signature.signatureSha256 || !Number.isSafeInteger(signature.signatureByteSize) || !signature.signatureMediaType) {
+          throw new PrivateDocumentError("La pièce de signature est introuvable.", 404);
+        }
+        if (signature.signatureByteSize! > MAX_SIGNATURE_IMAGE_BYTES) throw new PrivateDocumentError("L’image de signature dépasse la limite autorisée.", 413);
+        const bytes = await readPrivateDocument(signature.signatureObjectKey);
+        if (bytes.byteLength !== signature.signatureByteSize || createHash("sha256").update(bytes).digest("hex") !== signature.signatureSha256.trim()) {
+          throw new PrivateDocumentError("L’intégrité de l’image de signature ne peut pas être vérifiée.", 503);
+        }
+        if (detectDocumentMediaType(bytes) !== signature.signatureMediaType) throw new PrivateDocumentError("Le type de l’image de signature ne correspond pas à son contenu.", 415);
+        signatureVisuals.push({ partyRole: signature.partyRole, bytes, mediaType: signature.signatureMediaType as SignatureImageMediaType });
+      }
+      pdf = await renderMandatePdf(mandate, signatureVisuals);
     }
     const filename = mandate.originalFilename ?? `mandat-${mandateId.slice(0, 8)}-${mandateTemplateVersion(mandate.mandateData)}.pdf`;
     const disposition = new URL(request.url).searchParams.get("inline") === "1" ? "inline" : "attachment";

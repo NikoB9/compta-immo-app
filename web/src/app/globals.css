@@ -141,6 +141,10 @@ h2 { margin: 0; font-size: 25px; line-height: 1.2; letter-spacing: -.045em; font
 .property-unit-form { padding-top: 1rem; border-top: 1px solid var(--line); }
 .profile-fieldset { display: grid; gap: .8rem; min-width: 0; padding: 1rem; border: 1px solid var(--line); border-radius: .6rem; }
 .profile-fieldset legend { padding: 0 .35rem; font-weight: 700; }
+.profile-signature { display: grid; gap: .75rem; margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--line); }
+.profile-signature h3, .profile-signature p { margin: 0; }
+.profile-signature-preview { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1rem; }
+.profile-signature-preview img { width: min(20rem, 100%); height: 8.75rem; object-fit: contain; border: 1px solid var(--line); border-radius: .4rem; background: white; }
 .properties-form > button { justify-self: start; min-height: 2.75rem; padding: .6rem 1rem; }
 @media (max-width: 700px) {
   .page-shell { width: min(100% - 36px, 540px); }

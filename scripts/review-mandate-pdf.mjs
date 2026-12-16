@@ -13,8 +13,10 @@ if (!process.allowedNodeEnvironmentFlags.has("--experimental-strip-types")) {
 }
 
 let chromium;
+let sharp;
 try {
   ({ chromium } = createRequire(path.join(webDir, "package.json"))("@playwright/test"));
+  sharp = createRequire(path.join(webDir, "package.json"))("sharp");
 } catch {
   throw new Error("Playwright is unavailable. Install the web dependencies before running pdf-review.");
 }
@@ -95,18 +97,23 @@ const input = {
 
 const mandateSourcePath = path.join(webDir, "src/server/mandate-pdf.ts");
 const mandateSource = await readFile(mandateSourcePath, "utf8");
-const executableMandateSource = mandateSource.replace(/^import\s+["']server-only["'];\r?\n/u, "");
+const signatureHelperPath = path.join(webDir, "src/server/mandate-pdf-review-signature.ts");
+const reviewHelper = `import sharp from "sharp";\nexport async function normalizeSignatureImageToPng(bytes: Uint8Array) { return new Uint8Array(await sharp(bytes).png().toBuffer()); }\n`;
+await writeFile(signatureHelperPath, reviewHelper, "utf8");
+const executableMandateSource = mandateSource.replace(/^import\s+["']server-only["'];\r?\n/u, "")
+  .replace('"@/server/mandate-signature-image"', JSON.stringify(pathToFileURL(signatureHelperPath).href));
 if (executableMandateSource === mandateSource) {
   throw new Error('Expected the server-only marker in the mandate PDF module.');
 }
 // Next.js consumes this marker at build time; it has no runtime behavior.
 // Node's type stripping works for files, not data URLs, so keep a transparent
 // temporary source copy alongside the review artifacts and import that file.
-const executableSourcePath = path.join(artifactDir, "mandate-pdf-review.ts");
+const executableSourcePath = path.join(webDir, "src/server/mandate-pdf-review.ts");
 await writeFile(executableSourcePath, executableMandateSource, "utf8");
 const { renderMandatePdf, mandateTemplateVersion } = await import(pathToFileURL(executableSourcePath).href);
-await unlink(executableSourcePath);
-const pdf = renderMandatePdf(input);
+const signaturePng = await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="500" height="180"><rect width="500" height="180" fill="white"/><path d="M30 120 Q100 20 180 110 T330 85" fill="none" stroke="#183b2b" stroke-width="8" stroke-linecap="round"/></svg>')).png().toBuffer();
+input.signatures[0].signatureImageDocumentId = "00000000-0000-4000-8000-000000000001";
+const pdf = await renderMandatePdf(input, [{ partyRole: "mandant", mediaType: "image/png", bytes: signaturePng }]);
 const pdfPath = path.join(artifactDir, "mandat-fictif.pdf");
 await writeFile(pdfPath, pdf);
 
@@ -147,6 +154,8 @@ try {
       const context = canvas.getContext("2d");
       await pdfPage.render({ canvasContext: context, viewport }).promise;
       const text = await pdfPage.getTextContent();
+      const operators = await pdfPage.getOperatorList();
+      const signatureImages = operators.fnArray.filter((operator) => operator === pdfjs.OPS.paintImageXObject).length;
       const sheet = pdfPage.getViewport({ scale: 1 });
       if (Math.abs(sheet.width - 595) > 1 || Math.abs(sheet.height - 842) > 1) {
         throw new Error(`Page ${pageNumber} is not A4 portrait.`);
@@ -160,6 +169,7 @@ try {
       }
       pages.push({
         number: pageNumber,
+        signatureImages,
         png: canvas.toDataURL("image/png").slice("data:image/png;base64,".length),
         text: text.items.map((item) => item.str).join(" "),
       });
@@ -173,6 +183,7 @@ try {
   const missing = required.filter((value) => !normalized.includes(value.normalize("NFC")));
   if (result.pageCount < 2) throw new Error(`Expected pagination across at least 2 pages; PDF.js found ${result.pageCount}.`);
   if (missing.length) throw new Error(`PDF text check failed; missing required content: ${missing.join(", ")}`);
+  if (!result.pages.some((page) => page.signatureImages > 0)) throw new Error("PDF.js found no embedded signature image in the signature block.");
   if (contentSha256.length !== 64) throw new Error("Fixture SHA-256 did not contain 64 hexadecimal characters.");
 
   for (const page of result.pages) {
@@ -196,4 +207,6 @@ try {
   console.log(`Artifacts: ${artifactDir}`);
 } finally {
   if (browser) await browser.close();
+  await unlink(executableSourcePath).catch(() => {});
+  await unlink(signatureHelperPath).catch(() => {});
 }

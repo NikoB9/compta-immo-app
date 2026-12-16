@@ -33,6 +33,13 @@ export function makeDocumentObjectKey(workspaceId: string, documentId: string) {
   return `${workspaceId}/${documentId}`;
 }
 
+export function makeProfileSignatureObjectKey(userId: string, signatureId: string) {
+  if (!UUID_PATTERN.test(userId) || !UUID_PATTERN.test(signatureId)) {
+    throw new PrivateDocumentError("Référence de signature invalide.", 400);
+  }
+  return `profiles/${userId}/${signatureId}`;
+}
+
 export function detectDocumentMediaType(bytes: Uint8Array): "application/pdf" | "image/jpeg" | "image/png" | "image/webp" {
   if (bytes.length >= 5 && Buffer.from(bytes.subarray(0, 5)).toString("ascii") === "%PDF-") {
     return "application/pdf";
@@ -68,7 +75,8 @@ export async function writePrivateDocument(objectKey: string, bytes: Uint8Array)
     throw error;
   }
   await mkdir(root, { recursive: true, mode: 0o700 });
-  await mkdir(resolve(root, objectKey.split("/")[0]), { recursive: true, mode: 0o700 });
+  const segments = validateObjectKey(objectKey);
+  await mkdir(resolve(root, ...segments.slice(0, -1)), { recursive: true, mode: 0o700 });
   await writeFile(filePath, bytes, { flag: "wx", mode: 0o600 });
   return filePath;
 }
@@ -86,15 +94,23 @@ export async function removePrivateDocument(objectKey: string) {
 }
 
 function resolveObjectPath(objectKey: string) {
-  const segments = objectKey.split("/");
-  if (segments.length !== 2 || !segments.every((segment) => UUID_PATTERN.test(segment))) {
-    throw new PrivateDocumentError("Référence de document invalide.", 400);
-  }
+  const segments = validateObjectKey(objectKey);
 
   const root = getPrivateDocumentRoot();
-  const filePath = resolve(root, segments[0], segments[1]);
+  const filePath = resolve(root, ...segments);
   if (!filePath.startsWith(`${root}${sep}`)) {
     throw new PrivateDocumentError("Référence de document invalide.", 400);
   }
   return filePath;
+}
+
+function validateObjectKey(objectKey: string) {
+  const segments = objectKey.split("/");
+  const workspaceDocumentKey = segments.length === 2 && segments.every((segment) => UUID_PATTERN.test(segment));
+  const profileSignatureKey = segments.length === 3 && segments[0] === "profiles"
+    && UUID_PATTERN.test(segments[1]) && UUID_PATTERN.test(segments[2]);
+  if (!workspaceDocumentKey && !profileSignatureKey) {
+    throw new PrivateDocumentError("Référence de document invalide.", 400);
+  }
+  return segments;
 }

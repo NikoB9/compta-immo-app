@@ -1,8 +1,10 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
+import { PDFDocument } from "pdf-lib";
+import { normalizeSignatureImageToPng, type SignatureImageMediaType } from "@/server/mandate-signature-image";
 
-export const MANDATE_TEMPLATE_VERSION = "mandat-debours-v1.3";
+export const MANDATE_TEMPLATE_VERSION = "mandat-debours-v1.4";
 export function mandateTemplateVersion(data: MandatePdfData["mandateData"]) {
   return data.version === 1 ? "mandat-debours-v1.0" : MANDATE_TEMPLATE_VERSION;
 }
@@ -40,9 +42,30 @@ export function mandateDataSha256(value: unknown) {
   return createHash("sha256").update(stableStringify(value)).digest("hex");
 }
 
-export function renderMandatePdf(mandate: MandatePdfData) {
-  if (mandate.mandateData.version === 1) return renderLegacyMandatePdf(mandate);
-  return renderStructuredMandatePdf(mandate);
+export type SignatureVisual = { partyRole: "mandant" | "mandataire"; mediaType: SignatureImageMediaType; bytes: Uint8Array };
+type SignatureImageSlot = { partyRole: "mandant" | "mandataire"; pageIndex: number; x: number; top: number; width: number; height: number };
+
+export async function renderMandatePdf(mandate: MandatePdfData, signatureVisuals: SignatureVisual[] = []) {
+  const withSlots = mandate.mandateData.version === 1 ? renderLegacyMandatePdf(mandate) : renderStructuredMandatePdf(mandate);
+  const imagesByRole = new Map(signatureVisuals.map((image) => [image.partyRole, image]));
+  const expectedRoles = mandate.signatures.filter((signature) => signature.signatureImageDocumentId).map((signature) => signature.partyRole);
+  if (expectedRoles.some((role) => !imagesByRole.has(role)) || signatureVisuals.length !== expectedRoles.length) {
+    throw new Error("Le PDF ne peut pas intégrer toutes les signatures visuelles du mandat.");
+  }
+  if (!signatureVisuals.length) return new Uint8Array(withSlots.pdf);
+  const pdf = await PDFDocument.load(withSlots.pdf);
+  for (const slot of withSlots.slots) {
+    const visual = imagesByRole.get(slot.partyRole);
+    if (!visual) continue;
+    const png = await normalizeSignatureImageToPng(visual.bytes, visual.mediaType);
+    const image = await pdf.embedPng(png);
+    const scale = Math.min(slot.width / image.width, slot.height / image.height);
+    const width = image.width * scale;
+    const height = image.height * scale;
+    const page = pdf.getPage(slot.pageIndex);
+    page.drawImage(image, { x: slot.x + (slot.width - width) / 2, y: page.getHeight() - slot.top - slot.height + (slot.height - height) / 2, width, height });
+  }
+  return pdf.save();
 }
 
 function renderLegacyMandatePdf(mandate: MandatePdfData) {
@@ -91,7 +114,7 @@ function renderLegacyMandatePdf(mandate: MandatePdfData) {
       `Compte authentifié : ${signature.signerEmail}`,
       `Date et heure UTC : ${new Date(signature.signedAt).toISOString()}`,
       `Consentement : ${signature.consentText}`,
-      ...(signature.signatureImageDocumentId ? ["Une image de signature a été jointe comme élément visuel ; elle n'est pas reproduite dans ce PDF."] : []),
+      ...(signature.signatureImageDocumentId ? [`__SIGNATURE_IMAGE_${role}__`, "", "", "", "", ""] : []),
       "",
     );
   }
@@ -102,9 +125,23 @@ function renderLegacyMandatePdf(mandate: MandatePdfData) {
   );
 
   const wrapped = lines.flatMap(wrapLine);
+  for (let index = 0; index < wrapped.length; index += 1) {
+    if (!wrapped[index].startsWith("__SIGNATURE_IMAGE_")) continue;
+    const remaining = LINES_PER_PAGE - (index % LINES_PER_PAGE);
+    if (remaining < 7) wrapped.splice(index, 0, ...Array.from({ length: remaining }, () => ""));
+  }
+  const slots: SignatureImageSlot[] = [];
+  for (const role of ["mandant", "mandataire"] as const) {
+    const signature = mandate.signatures.find((item) => item.partyRole === role);
+    if (!signature?.signatureImageDocumentId) continue;
+    const marker = `__SIGNATURE_IMAGE_${role}__`;
+    const lineIndex = wrapped.indexOf(marker);
+    if (lineIndex < 0) continue;
+    slots.push({ partyRole: role, pageIndex: Math.floor(lineIndex / LINES_PER_PAGE), x: 54, top: 36 + (lineIndex % LINES_PER_PAGE) * 14, width: 500, height: 58 });
+  }
   const pages: string[][] = [];
   for (let index = 0; index < wrapped.length; index += LINES_PER_PAGE) pages.push(wrapped.slice(index, index + LINES_PER_PAGE));
-  return makePdf(pages.length ? pages : [[]]);
+  return { pdf: makePdf(pages.length ? pages : [[]]), slots };
 }
 
 type PdfPage = { commands: string[] };
@@ -121,6 +158,7 @@ function renderStructuredMandatePdf(mandate: MandatePdfData) {
   const title = mandate.title.replace(/\s+/gu, " ").trim();
   let page: PdfPage = { commands: [] };
   let cursor = 0;
+  const slots: SignatureImageSlot[] = [];
 
   function newPage(first = false) {
     page = { commands: [] };
@@ -199,10 +237,15 @@ function renderStructuredMandatePdf(mandate: MandatePdfData) {
       `Compte authentifié : ${signature.signerEmail}`,
       `Date et heure UTC : ${new Date(signature.signedAt).toISOString()}`,
       `Consentement : ${signature.consentText}`,
-      ...(signature.signatureImageDocumentId ? ["Une image de signature a été jointe comme élément visuel. Elle n’est pas reproduite dans ce PDF."] : []),
     ] : ["En attente de signature."];
     addParagraph(role === "mandant" ? "MANDANT" : "MANDATAIRE", { font: "F2", size: 8.5 });
     for (const row of rows) addParagraph(row, { size: 8.5 });
+    if (signature?.signatureImageDocumentId) {
+      ensureRoom(70);
+      drawBorder(page, PAGE_LEFT, cursor, CONTENT_WIDTH, 62, [0.82, 0.83, 0.82]);
+      slots.push({ partyRole: role, pageIndex: pages.length - 1, x: PAGE_LEFT + 5, top: cursor + 4, width: CONTENT_WIDTH - 10, height: 54 });
+      cursor += 70;
+    }
   }
 
   function addSignatures() {
@@ -214,11 +257,11 @@ function renderStructuredMandatePdf(mandate: MandatePdfData) {
         `Compte authentifié : ${signature.signerEmail}`,
         `Date et heure UTC : ${new Date(signature.signedAt).toISOString()}`,
         `Consentement : ${signature.consentText}`,
-        ...(signature.signatureImageDocumentId ? ["Une image de signature a été jointe comme élément visuel. Elle n’est pas reproduite dans ce PDF."] : []),
       ] : ["En attente de signature."];
-      return { role, lines: rows.flatMap((line) => wrapTextToWidth(line, 8, columnWidth - 10)) };
+      return { role, signature, lines: rows.flatMap((line) => wrapTextToWidth(line, 8, columnWidth - 10)) };
     });
-    const height = 33 + Math.max(...columns.map((column) => column.lines.length)) * 11.5;
+    const imageHeight = columns.some((column) => column.signature?.signatureImageDocumentId) ? 70 : 0;
+    const height = 33 + Math.max(...columns.map((column) => column.lines.length)) * 11.5 + imageHeight;
     if (height > 650) {
       addSignature("mandant");
       addSignature("mandataire");
@@ -229,6 +272,11 @@ function renderStructuredMandatePdf(mandate: MandatePdfData) {
       const left = PAGE_LEFT + index * (columnWidth + 26);
       drawText(page, left, cursor + 14, column.role.toLocaleUpperCase("fr-FR"), { font: "F2", size: 8.5, color: [0.20, 0.20, 0.20] });
       column.lines.forEach((line, row) => drawText(page, left, cursor + 31 + row * 11.5, line, { size: 8, color: [0.20, 0.20, 0.20] }));
+      if (column.signature?.signatureImageDocumentId) {
+        const top = cursor + 31 + column.lines.length * 11.5 + 2;
+        drawBorder(page, left, top, columnWidth - 10, 58, [0.82, 0.83, 0.82]);
+        slots.push({ partyRole: column.role, pageIndex: pages.length - 1, x: left + 4, top: top + 3, width: columnWidth - 18, height: 52 });
+      }
     });
     cursor += height + 8;
   }
@@ -271,7 +319,7 @@ function renderStructuredMandatePdf(mandate: MandatePdfData) {
     drawText(current, PAGE_LEFT, 818, "Compta Immo  ·  Document privé", { size: 8, color: [0.42, 0.47, 0.43] });
     drawText(current, PAGE_LEFT + CONTENT_WIDTH, 818, `Page ${index + 1} / ${pages.length}`, { size: 8, color: [0.42, 0.47, 0.43], width: CONTENT_WIDTH, align: "right" });
   });
-  return makeStyledPdf(pages);
+  return { pdf: makeStyledPdf(pages), slots };
 }
 
 function makePdf(pages: string[][]) {

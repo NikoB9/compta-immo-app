@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
-import { PrivateDocumentError, readPrivateDocument } from "@/server/documents/private-store";
+import { detectDocumentMediaType, PrivateDocumentError, readPrivateDocument } from "@/server/documents/private-store";
+import { MAX_SIGNATURE_IMAGE_BYTES, type SignatureImageMediaType } from "@/server/mandate-signature-image";
 import { mandateDataSha256, mandateTemplateVersion, renderMandatePdf, type MandatePdfData } from "@/server/mandate-pdf";
 import { createZip, type ZipEntry } from "@/server/project-export-zip";
 import { isUuid, LedgerRequestError } from "@/server/ledger/repository";
@@ -48,7 +49,7 @@ export async function GET(request: Request, { params }: RouteContext) {
            WHERE m.project_id = $1
            ORDER BY m.occurred_on, m.created_at, m.id`, [projectId],
         ),
-        client.query<MandatePdfData & { id: string; sourceDocumentId: string | null; lifecycleStatus: string; amountLimitCents: string | null; amountLimitSource: string | null; amountLimitReviewStatus: string | null; amountLimitEvidence: string | null }>(
+      client.query<MandatePdfData & { id: string; sourceDocumentId: string | null; lifecycleStatus: string; amountLimitCents: string | null; amountLimitSource: string | null; amountLimitReviewStatus: string | null; amountLimitEvidence: string | null }>(
           `SELECT m.id, m.title, m.mandate_data AS "mandateData", m.content_sha256 AS "contentSha256",
                   m.source_document_id AS "sourceDocumentId",
                   m.lifecycle_status AS "lifecycleStatus", m.amount_limit_cents::text AS "amountLimitCents",
@@ -88,6 +89,7 @@ export async function GET(request: Request, { params }: RouteContext) {
 
       const evidenceFiles: Array<{ id: string; path: string; originalFilename: string; mediaType: string; byteSize: number; sha256: string }> = [];
       const entries: ZipEntry[] = [];
+      const evidenceBytes = new Map<string, Uint8Array>();
       let totalBytes = 0;
       for (const document of documentRows.rows) {
         const expectedBytes = Number(document.byte_size);
@@ -101,6 +103,7 @@ export async function GET(request: Request, { params }: RouteContext) {
         const extension = safeExtension(document.media_type);
         const path = `evidence/${document.id}${extension}`;
         entries.push({ name: path, bytes });
+        evidenceBytes.set(document.id, bytes);
         totalBytes += bytes.byteLength;
         evidenceFiles.push({ id: document.id, path, originalFilename: document.original_filename, mediaType: document.media_type, byteSize: expectedBytes, sha256: document.sha256.trim() });
       }
@@ -118,7 +121,17 @@ export async function GET(request: Request, { params }: RouteContext) {
         }
         const templateVersion = mandateTemplateVersion(mandate.mandateData);
         const path = `mandates/${mandate.id}-${templateVersion}.pdf`;
-        entries.push({ name: path, bytes: renderMandatePdf(mandate) });
+        const signatures = mandate.signatures as Array<MandatePdfData["signatures"][number]>;
+        const signatureVisuals = signatures.flatMap((signature) => {
+          if (!signature.signatureImageDocumentId) return [];
+          const bytes = evidenceBytes.get(signature.signatureImageDocumentId);
+          const metadata = evidenceFiles.find((file) => file.id === signature.signatureImageDocumentId);
+          if (!bytes || !metadata) throw new LedgerRequestError("Une image de signature du mandat est introuvable dans l’export.", 409);
+          if (bytes.byteLength > MAX_SIGNATURE_IMAGE_BYTES) throw new LedgerRequestError("Une image de signature dépasse la limite autorisée.", 413);
+          if (detectDocumentMediaType(bytes) !== metadata.mediaType) throw new PrivateDocumentError("Le type d’une image de signature ne correspond pas à son contenu.", 415);
+          return [{ partyRole: signature.partyRole, bytes, mediaType: metadata.mediaType as SignatureImageMediaType }];
+        });
+        entries.push({ name: path, bytes: await renderMandatePdf(mandate, signatureVisuals) });
         mandatePdfPaths.set(mandate.id, path);
       }
 
