@@ -2,7 +2,7 @@ import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { createHash } from "node:crypto";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
-import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
+import { appendAuditEvent, isUuid, LedgerRequestError, requireActiveProject } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
 const MAX_BODY_BYTES = 16 * 1024;
@@ -34,12 +34,7 @@ export async function POST(request: Request, { params }: RouteContext) {
     const idempotencyKey = body.idempotencyKey;
 
     const invoice = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
-      const project = await client.query<{ workspace_id: string; building_id: string; status: string }>(
-        `SELECT workspace_id, building_id, status FROM app.construction_project WHERE id = $1`, [projectId],
-      );
-      if (!project.rows[0]) throw new LedgerRequestError("Chantier introuvable.", 404);
-      if (project.rows[0].status !== "active") throw new LedgerRequestError("Ce chantier est clôturé. Rouvrez-le pour ajouter une facture.", 409);
-      const workspaceId = await requireOwnedWorkspace(client, project.rows[0].workspace_id);
+      const { workspaceId, buildingId } = await requireActiveProject(client, projectId);
       const previousInvoice = await client.query<{
         id: string; created_by: string | null; idempotency_request_hash: string;
       }>(
@@ -80,7 +75,7 @@ export async function POST(request: Request, { params }: RouteContext) {
           invoice_total_cents, invoice_document_id, extraction_status, created_by,
           idempotency_key, idempotency_request_hash
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'needs_review', $8, $9, $10) RETURNING id`,
-        [workspaceId, project.rows[0].building_id, supplierName.trim(), invoiceNumber, invoiceDate,
+        [workspaceId, buildingId, supplierName.trim(), invoiceNumber, invoiceDate,
           body.totalCents, body.documentId, actorId, idempotencyKey, requestHash],
       );
       await appendAuditEvent(client, workspaceId, actorId, "project_invoice_created", created.rows[0].id, {

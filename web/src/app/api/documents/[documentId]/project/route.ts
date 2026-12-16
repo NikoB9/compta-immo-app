@@ -20,9 +20,9 @@ export async function POST(request: Request, context: { params: Promise<{ docume
       || (body.invoiceId == null) === (body.entryRef == null)) {
       return json({ error: "Références de rattachement invalides." }, 422);
     }
-    const payments = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
+    const payments = await withAuthenticatedActor(request, async (client) => {
       const workspace = await requireOwnedWorkspace(client, body.workspaceId);
-      if (body.invoiceId) return linkInvoiceToProject(client, workspace, actorId, body.invoiceId, documentId, body.projectId);
+      if (body.invoiceId) return linkInvoiceToProject(client, workspace, body.invoiceId, documentId, body.projectId);
       const result = await client.query<{ count: number }>(
         "SELECT app_private.link_accounting_document($1,$2,$3,NULL,$4) AS count",
         [workspace, documentId, body.projectId, body.entryRef],

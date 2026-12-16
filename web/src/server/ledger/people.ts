@@ -4,11 +4,14 @@ import type { PoolClient } from "pg";
 import { appendAuditEvent, LedgerRequestError } from "@/server/ledger/repository";
 
 export type InvitationStatus = "pending" | "opened" | "expired" | "revoked" | "accepted";
-type Invitation = {
+/** For a `project_invitation i`. */
+export const INVITATION_STATUS = `CASE WHEN i.accepted_at IS NOT NULL THEN 'accepted' WHEN i.revoked_at IS NOT NULL THEN 'revoked'
+  WHEN i.expires_at <= now() THEN 'expired' WHEN i.opened_at IS NOT NULL THEN 'opened' ELSE 'pending' END`;
+export type Invitation = {
   id: string; projectId: string; projectName: string; email: string; userId: string | null; status: InvitationStatus;
-  createdAt: string; expiresAt: string; openedAt: string | null; acceptedAt: string | null;
+  createdAt: string; expiresAt: string; revokedAt: string | null; acceptedAt: string | null;
 };
-type Account = {
+export type Account = {
   id: string; email: string; displayName: string; active: boolean; createdAt: string; lastSeenAt: string | null;
   role: "owner" | "administrator" | null; hasProfile: boolean; canAdminister: boolean; projects: Array<{ id: string; name: string }>;
 };
@@ -34,9 +37,8 @@ export async function listPeople(client: PoolClient, workspaceId: string) {
   );
   const invitations = await client.query<Invitation>(
     `SELECT i.id, i.project_id AS "projectId", p.name AS "projectName", lower(i.email) AS email, i.accepted_user_id AS "userId",
-            CASE WHEN i.accepted_at IS NOT NULL THEN 'accepted' WHEN i.revoked_at IS NOT NULL THEN 'revoked'
-              WHEN i.expires_at <= now() THEN 'expired' WHEN i.opened_at IS NOT NULL THEN 'opened' ELSE 'pending' END AS status,
-            i.created_at AS "createdAt", i.expires_at AS "expiresAt", i.opened_at AS "openedAt", i.accepted_at AS "acceptedAt"
+            ${INVITATION_STATUS} AS status,
+            i.created_at AS "createdAt", i.expires_at AS "expiresAt", i.revoked_at AS "revokedAt", i.accepted_at AS "acceptedAt"
      FROM app.project_invitation i JOIN app.construction_project p ON p.id = i.project_id
      WHERE p.workspace_id = $1 ORDER BY i.created_at DESC LIMIT 500`, [workspaceId],
   );

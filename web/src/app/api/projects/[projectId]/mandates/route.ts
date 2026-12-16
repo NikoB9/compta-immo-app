@@ -3,7 +3,7 @@ import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth
 import { mandateDataSha256 } from "@/server/mandate-pdf";
 import { validateMandateData } from "@/server/mandate-data";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
-import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
+import { appendAuditEvent, isUuid, LedgerRequestError, requireActiveProject, requireOwnedWorkspace } from "@/server/ledger/repository";
 import { safeIntegerCents } from "../../../../../../../packages/domain/src/money.js";
 
 export const runtime = "nodejs";
@@ -63,12 +63,7 @@ export async function POST(request: Request, { params }: RouteContext) {
     const mandateData = validateMandateData(body.mandateData);
     const contentSha256 = mandateDataSha256(mandateData);
     const mandate = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
-      const project = await client.query<{ workspace_id: string }>(
-        "SELECT workspace_id FROM app.construction_project WHERE id = $1", [projectId],
-      );
-      const workspaceId = project.rows[0]?.workspace_id;
-      if (!workspaceId) throw new LedgerRequestError("Chantier introuvable.", 404);
-      await requireOwnedWorkspace(client, workspaceId);
+      const { workspaceId } = await requireActiveProject(client, projectId);
       const inserted = await client.query(
         `INSERT INTO app.project_mandate (workspace_id, project_id, title, mandate_data, content_sha256, created_by)
          VALUES ($1, $2, $3, $4::jsonb, $5, $6)

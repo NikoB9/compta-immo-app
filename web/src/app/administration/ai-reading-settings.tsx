@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { extractInvoiceWithLiteLLM } from "../chantiers/invoice-ocr";
 import { requestJson } from "../request-json";
 
 type Settings = {
@@ -48,6 +47,7 @@ export default function AiReadingSettings({ workspaceId }: { workspaceId: string
   }
 
   const test = () => attempt(async () => {
+    const { extractInvoiceWithLiteLLM } = await import("../chantiers/invoice-ocr");
     const result = await extractInvoiceWithLiteLLM(await sampleInvoice(), workspaceId);
     const expected: Array<[string, boolean, string]> = [
       ["numéro", result.invoiceNumber.includes("TEST-2718"), result.invoiceNumber],

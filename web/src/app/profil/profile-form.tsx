@@ -3,9 +3,8 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import Image from "next/image";
-import ProfileFields, { type ProfileValues } from "./profile-fields";
+import ProfileFields, { type OwnProfile as Profile } from "./profile-fields";
 
-type Profile = ProfileValues & { email: string; signatureImageAvailable?: boolean; signatureImageUpdatedAt?: string | null };
 
 export default function ProfileForm() {
   const [profile, setProfile] = useState<Profile | null>(null);

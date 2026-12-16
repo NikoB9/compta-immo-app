@@ -6,7 +6,8 @@ import InvitationLink, { type CreatedInvitation } from "../invitation-link";
 import { requestJson } from "../request-json";
 import { useRefreshOnReturn } from "../use-refresh-on-return";
 import AiReadingSettings from "./ai-reading-settings";
-import UserSheet, { type Account, type Invitation } from "./user-sheet";
+import type { Account, Invitation } from "@/server/ledger/people";
+import UserSheet from "./user-sheet";
 
 type Session = {
   workspaces: Array<{ workspace_id: string; workspace_name: string; role: "owner" | "administrator" }>;
@@ -117,7 +118,7 @@ export default function AdministrationWorkspace() {
             <td>{item.email}</td>
             <td>{item.projectName}</td>
             <td><span className="status-badge">{step.label}</span><br /><small>{step.hint}</small></td>
-            <td>Créée le {formatDay(item.createdAt)}<br />{item.status === "revoked" ? "Révoquée" : item.status === "expired" ? "Expirée"  : "Expire"} le {formatDay(item.expiresAt)}</td>
+            <td>Créée le {formatDay(item.createdAt)}<br />{item.revokedAt ? `Révoquée le ${formatDay(item.revokedAt)}` : `${item.status === "expired" ? "Expirée" : "Expire"} le ${formatDay(item.expiresAt)}`}</td>
             <td className="ledger-actions">
               <button type="button" disabled={busy} aria-label={`Renouveler l’invitation de ${item.email}`} onClick={() => void invite(item.email, item.projectId, item.projectName, true)}>Renouveler</button>
               {item.status !== "revoked" && <button type="button" className="secondary-button" disabled={busy} aria-label={`Révoquer l’invitation de ${item.email}`} onClick={() => void run(async () => {

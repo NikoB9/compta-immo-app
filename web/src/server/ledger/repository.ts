@@ -115,6 +115,17 @@ export async function requireOwnedWorkspace(client: PoolClient, workspaceId: unk
   return workspaceId;
 }
 
+/** Adding to a closed project is refused. Cancelling or correcting what it holds stays possible. */
+export async function requireActiveProject(client: PoolClient, projectId: string) {
+  const project = await client.query<{ workspace_id: string; building_id: string; status: string }>(
+    "SELECT workspace_id, building_id, status FROM app.construction_project WHERE id = $1", [projectId],
+  );
+  if (!project.rows[0]) throw new LedgerRequestError("Chantier introuvable.", 404);
+  const workspaceId = await requireOwnedWorkspace(client, project.rows[0].workspace_id);
+  if (project.rows[0].status !== "active") throw new LedgerRequestError("Ce chantier est clôturé. Rouvrez-le avant d’y ajouter un élément.", 409);
+  return { workspaceId, buildingId: project.rows[0].building_id };
+}
+
 export async function resolveEntryLocation(
   client: PoolClient,
   workspaceId: string,

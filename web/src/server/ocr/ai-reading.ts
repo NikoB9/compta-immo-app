@@ -4,7 +4,7 @@ import type { PoolClient } from "pg";
 import { appendAuditEvent, LedgerRequestError } from "@/server/ledger/repository";
 import { decryptSecret, encryptSecret, settingsKey } from "./settings-key";
 
-export type AiReadingMode = "manual" | "automatic";
+type AiReadingMode = "manual" | "automatic";
 export type AiReader = { endpoint: string; apiKey: string; model: string; instructions: string | null; mode: AiReadingMode };
 type Row = {
   enabled: boolean; mode: AiReadingMode; base_url: string | null; api_key_encrypted: string | null;
@@ -72,7 +72,7 @@ export async function describeAiReading(client: PoolClient, workspaceId: string)
   };
 }
 
-export type AiReadingInput = {
+type AiReadingInput = {
   enabled: boolean; mode: AiReadingMode; provider: "server" | "workspace";
   baseUrl: string | null; apiKey: string | null; model: string | null; instructions: string | null;
 };

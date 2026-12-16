@@ -96,7 +96,7 @@ export function InvoiceProjectChange({ invoiceId, workspaceId, projectId, projec
   </details>;
 }
 
-const PAYERS = { owner: "le propriétaire", mandatary: "le mandataire", other: "un tiers" } as const;
+export const PAYERS = { owner: "le propriétaire", mandatary: "le mandataire", other: "un tiers" } as const;
 export type InvoicePayment = { id: string; paidOn: string; amountCents: number; paidBy: keyof typeof PAYERS };
 
 export function InvoicePayments({ invoiceId, workspaceId, payments, busy, run }: {

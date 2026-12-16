@@ -1,4 +1,4 @@
-import type { PDFDocumentProxy } from "pdfjs-dist";
+import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { createWorker } from "tesseract.js";
 import { extractInvoiceFields, extractLineItems, parsePrintedEuroAmount } from "../../../../packages/domain/src/invoice-fields.js";
 import { parseEuroToCents } from "../../../../packages/domain/src/money.js";
@@ -91,13 +91,9 @@ export async function extractInvoiceWithLiteLLM(file: File, workspaceId: string)
     pageImages = [dataUrl];
   } else throw new Error("Formats pris en charge : PDF, JPEG, PNG et WebP.");
 
-  const response = await fetch("/api/ocr/litellm", {
-    method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store",
-    body: JSON.stringify({ workspaceId, pages: pageImages }),
-  });
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.error || "L’agent IA n’a pas pu lire ce document.");
-  const result = body as InvoiceOcrResult;
+  // Loaded here because the domain tests import this file outside the bundler.
+  const { requestJson } = await import("../request-json");
+  const result = await requestJson<InvoiceOcrResult>("/api/ocr/litellm", "POST", { workspaceId, pages: pageImages });
   // The agent leaves a field blank when it is unsure. Its own transcription may still contain it.
   const fallback = extractInvoiceFields(result.pages);
   return {
@@ -109,20 +105,26 @@ export async function extractInvoiceWithLiteLLM(file: File, workspaceId: string)
   };
 }
 
+/** The caller shrinks the canvas once it has read it, to free its memory. */
+async function renderPage(page: PDFPageProxy, wantedScale: number) {
+  const base = page.getViewport({ scale: wantedScale });
+  const pixels = base.width * base.height;
+  const viewport = page.getViewport({ scale: pixels > MAX_PAGE_PIXELS ? wantedScale * Math.sqrt(MAX_PAGE_PIXELS / pixels) : wantedScale });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+  const context = canvas.getContext("2d", { alpha: false });
+  if (!context) throw new Error("Le navigateur ne peut pas préparer la page pour la lecture.");
+  await page.render({ canvas, canvasContext: context, viewport }).promise;
+  return canvas;
+}
+
 /** Returns null when the images exceed the size limit. */
-async function renderPages(pdf: PDFDocumentProxy, { scale: wanted, quality }: { scale: number; quality: number }) {
+async function renderPages(pdf: PDFDocumentProxy, { scale, quality }: { scale: number; quality: number }) {
   const images: string[] = [];
   let totalBytes = 0;
   for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
     const page = await pdf.getPage(pageNumber);
-    const base = page.getViewport({ scale: wanted });
-    const scale = base.width * base.height > MAX_PAGE_PIXELS ? wanted * Math.sqrt(MAX_PAGE_PIXELS / (base.width * base.height)) : wanted;
-    const viewport = page.getViewport({ scale });
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
-    const context = canvas.getContext("2d", { alpha: false });
-    if (!context) throw new Error("Le navigateur ne peut pas préparer la page pour l’agent IA.");
-    await page.render({ canvas, canvasContext: context, viewport }).promise;
+    const canvas = await renderPage(page, scale);
     const dataUrl = canvas.toDataURL("image/jpeg", quality);
     canvas.width = 1; canvas.height = 1; page.cleanup();
     totalBytes += Math.floor(dataUrl.length * 3 / 4);
@@ -215,16 +217,7 @@ async function recognizePdf(file: File, onProgress: (message: string) => void) {
       }
 
       onProgress(`Rendu de la page ${pageNumber}/${pdf.numPages} pour l’OCR…`);
-      const baseViewport = page.getViewport({ scale: LOCAL_OCR_SCALE });
-      const pixels = baseViewport.width * baseViewport.height;
-      const scale = pixels > MAX_PAGE_PIXELS ? LOCAL_OCR_SCALE * Math.sqrt(MAX_PAGE_PIXELS / pixels) : LOCAL_OCR_SCALE;
-      const viewport = page.getViewport({ scale });
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
-      const context = canvas.getContext("2d", { alpha: false });
-      if (!context) throw new Error("Le navigateur ne peut pas préparer la page PDF pour l’OCR.");
-      await page.render({ canvas, canvasContext: context, viewport }).promise;
+      const canvas = await renderPage(page, LOCAL_OCR_SCALE);
       worker ??= await createInvoiceOcrWorker(onProgress);
       onProgress(`Lecture OCR locale de la page ${pageNumber}/${pdf.numPages}…`);
       const result = await worker.recognize(canvas);

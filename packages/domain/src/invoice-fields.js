@@ -188,12 +188,13 @@ function normalizeDate(value) {
 }
 
 /** Most explicit wording first. Tesseract often reads TTC as TIC. */
+const BARE_TOTAL = /^total\b(?!.*\b(?:ht|tva|hors|eco)\b)|\btotal\s+-?\d[\d .]*[.,]\d{2}\s*(?:eur|€)/;
 const TOTAL_LABELS = [
   /\bnet a (?:payer|regler)\b|\b(?:total|somme|montant)\s*a (?:payer|regler)\b|\btotal\s*payable\b/,
   /\b(?:montant )?total(?: eur)?\s*\(?\s*(?:ttc|tic)\b/,
   /\b(?:montant )?total en (?:ttc|euros?)\b|\bgran[dt] total\b|\breceipt\s*total\b|\bgesamtwert\b|\bfacture total\b|\btotal forfaitaire\b|\btotal\s*regle\b/,
   /\bmontant preleve\b/,
-  /^total\b(?!.*\b(?:ht|tva|hors|eco)\b)|\btotal\s+-?\d[\d .]*[.,]\d{2}\s*(?:eur|€)/,
+  BARE_TOTAL,
 ];
 const NOT_A_TOTAL = /\b(?:sans remise|remises?|acompte|eco-?part\w*|sous-total|hors taxes?|hors tva|restant|escompte)\b/;
 
@@ -207,7 +208,9 @@ function findTotal(plain) {
       const after = amountsIn(plain[index].slice(match.index));
       // A label at the end of a row can head a column whose amount is on the next row.
       const values = after.length ? after : /^\W*\d/.test(plain[index + 1] ?? "") ? amounts[index + 1].slice(0, 1) : [];
-      const value = label === TOTAL_LABELS[4] && /^total\s+-?\d/.test(plain[index]) === false ? values[0] : values.at(-1);
+      // A bare total followed by words often prints other amounts after its own.
+      const ownAmountFirst = label === BARE_TOTAL && !/^total\s+-?\d/.test(plain[index]);
+      const value = ownAmountFirst ? values[0] : values.at(-1);
       if (value > 0) found.push(value);
     }
     if (!found.length) continue;
@@ -267,7 +270,7 @@ export function extractLineItems(page) {
     const lineTotalCents = parsePrintedEuroAmount(amounts.at(-1)?.[0] ?? tail[1]);
     if (!lineTotalCents || lineTotalCents <= 0) return [];
     // Quantities, unit prices and rates sit between the description and the total.
-    const description = line.slice(0, tail.index).replace(/(?:\s+(?:-?[\d.,]+\s*(?:€|%|EUR)?|€|%|x|\|))+\s*$/iu, "").replace(/[|:;\s-]+$/, "").trim();
+    const description = line.slice(0, tail.index).replace(/(?:\s+(?:-?[\d.,]+(?:\s*(?:€|%|EUR))?|€|%|x|\|))+\s*$/iu, "").replace(/[|:;\s-]+$/, "").trim();
     if ((description.match(/\p{L}/gu) ?? []).length < 3) return [];
     return [{ description: description.slice(0, 500), lineTotalCents, sourcePage: page.page, confidence: page.confidence, source: page.source }];
   });

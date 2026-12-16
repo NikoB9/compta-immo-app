@@ -579,7 +579,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     finally { setInvoiceBusy(false); }
   }
 
-  async function saveAccountingInvoiceLine(event: FormEvent<HTMLFormElement>, invoice: AccountingInvoice, line: AccountingInvoiceLine) {
+  function saveAccountingInvoiceLine(event: FormEvent<HTMLFormElement>, invoice: AccountingInvoice, line: AccountingInvoiceLine) {
     event.preventDefault();
     if (!workspaceId) return;
     const data = new FormData(event.currentTarget);
@@ -587,8 +587,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       const value = String(data.get(name) || "").trim();
       return value ? parseEuroToCents(value) : null;
     };
-    setInvoiceBusy(true); setError(""); setMessage("");
-    try {
+    run(async () => {
       await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/lines/${encodeURIComponent(line.id)}`, "PATCH", {
         workspaceId,
         description: String(data.get("description")),
@@ -601,10 +600,8 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
         lineTotalCents: euroField("lineTotal"),
         reviewStatus: String(data.get("reviewStatus")),
       });
-      setInvoices(await fetchAccountingInvoices(workspaceId, year));
-      setMessage("Ligne OCR mise à jour et revue enregistrée.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "La ligne OCR n’a pas pu être enregistrée."); }
-    finally { setInvoiceBusy(false); }
+      return "Ligne OCR mise à jour et revue enregistrée.";
+    });
   }
 
   const run: RunAction = (task) => void (async () => {
@@ -674,9 +671,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     if (!workspaceId || !window.confirm(`Supprimer la facture de ${invoice.supplierName} (${formatEuroCents(invoice.totalCents)}) ? Cette suppression sera bloquée si un paiement ou une écriture y est lié.`)) return;
     setInvoiceBusy(true); setError(""); setMessage("");
     try {
-      const response = await fetch(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}`, { method: "DELETE", cache: "no-store" });
-      const result = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(result.error || "Suppression impossible.");
+      await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}`, "DELETE");
       setInvoices(await fetchAccountingInvoices(workspaceId, year));
       setDeletedInvoicesState({ workspaceId, invoices: await fetchDeletedAccountingInvoices(workspaceId) });
       setMessage("Facture supprimée. Le document original reste conservé dans les documents privés.");
@@ -688,9 +683,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     if (!workspaceId) return;
     setInvoiceBusy(true); setError("");
     try {
-      const response = await fetch(`/api/accounting/invoices/${encodeURIComponent(invoiceId)}`, { method: "POST", cache: "no-store" });
-      const result = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(result.error || "Restauration impossible.");
+      await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoiceId)}`, "POST");
       setInvoices(await fetchAccountingInvoices(workspaceId, year));
       setDeletedInvoicesState({ workspaceId, invoices: await fetchDeletedAccountingInvoices(workspaceId) });
       setMessage("Facture restaurée.");
@@ -899,7 +892,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
               {invoice.ocrText && <details><summary>Extrait du texte OCR reconnu</summary><pre className="invoice-ocr-text">{invoice.ocrText.slice(0, 6000)}{invoice.ocrText.length > 6000 ? "…" : ""}</pre></details>}
               {invoice.ocrLines.map((line) => <details key={line.id}>
                 <summary>Page {line.sourcePage ?? "?"} · {line.description} · {line.lineTotalCents === null ? "montant à préciser" : formatEuroCents(line.lineTotalCents)} · {reviewStatusLabel(line.reviewStatus)}</summary>
-                <form className="ledger-bar" onSubmit={(event) => void saveAccountingInvoiceLine(event, invoice, line)}>
+                <form className="ledger-bar" onSubmit={(event) => saveAccountingInvoiceLine(event, invoice, line)}>
                   <label>Désignation<input name="description" defaultValue={line.description} required maxLength={500} /></label>
                   <label>Quantité<input name="quantity" inputMode="decimal" defaultValue={line.quantity ?? ""} /></label>
                   <label>Unité<input name="unit" defaultValue={line.unit ?? ""} maxLength={50} /></label>

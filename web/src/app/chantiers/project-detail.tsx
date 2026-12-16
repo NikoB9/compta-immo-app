@@ -6,11 +6,12 @@ import type { FormEvent } from "react";
 import Image from "next/image";
 import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
 import { extractInvoiceLocally, extractMandateAmountProposal, parseMandateAmountEdit, type MandateAmountProposal } from "./invoice-ocr";
-import { InvoiceCorrection, InvoiceProjectChange, type RunAction } from "../invoice-actions";
+import { InvoiceCorrection, InvoiceProjectChange, PAYERS, type RunAction } from "../invoice-actions";
 import InvitationLink, { type CreatedInvitation } from "../invitation-link";
 import { InvoiceReaderStatus, ocrPayload, useInvoiceReader } from "../invoice-reader";
 import { centsInput, requestJson } from "../request-json";
 import type { Building, Project, ReusableProfile } from "./project-types";
+import type { Invitation } from "@/server/ledger/people";
 
 type InvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: string | null; source: "native_pdf_text" | "local_ocr" | "litellm" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
 type Invoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number; documentId: string; extractionStatus: "needs_review" | "confirmed"; lineItems: InvoiceLine[] };
@@ -22,7 +23,8 @@ type Movement = {
   paidBy: "owner" | "mandatary" | "other";
   receivedBy: "owner" | "mandatary" | "other" | null;
 };
-type ProjectInvitation = { id: string; email: string; expiresAt: string; acceptedAt: string | null; revokedAt?: string | null; createdAt: string; userId: string | null };
+const INVITATION_LABELS: Record<Invitation["status"], string> = { pending: "Lien pas encore ouvert", opened: "Connectée, invitation à accepter", expired: "Expirée", revoked: "Révoquée", accepted: "Acceptée" };
+type ProjectInvitation = { id: string; email: string; expiresAt: string; status: Invitation["status"]; createdAt: string; userId: string | null };
 type Mandate = {
   id: string; title: string; status?: "imported" | "draft" | "to_sign" | "signed"; imported?: boolean; archivedAt?: string | null; sourceDocumentId?: string | null; originalFilename?: string | null; createdAt?: string; amountLimitCents?: number | null; amountLimitReviewStatus?: "needs_review" | "confirmed" | null; amountLimitEvidence?: string | null; mandateData: {
     parties: Record<"mandant" | "mandataire", {
@@ -121,7 +123,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
   const [invoiceSearch, setInvoiceSearch] = useState("");
   const [invoiceMin, setInvoiceMin] = useState("");
   const [invoiceMax, setInvoiceMax] = useState("");
-  const reader = useInvoiceReader(workspaceId);
+  const reader = useInvoiceReader(selectedProject.can_edit ? workspaceId : "");
   const [movementType, setMovementType] = useState("advance");
   const [movementInvoiceId, setMovementInvoiceId] = useState("");
   const [projectInvitations, setProjectInvitations] = useState<ProjectInvitation[]>([]);
@@ -188,6 +190,18 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     return result.id as string;
   }
 
+  const reloadDetail = async () => setDetail(await requestJson(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
+
+  const run: RunAction = (task) => void (async () => {
+    setSaving(true); setError(""); setMessage("");
+    try {
+      const done = await task();
+      await reloadDetail();
+      setMessage(done);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "L’opération n’a pas abouti."); }
+    finally { setSaving(false); }
+  })();
+
   async function createInvoice(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -237,7 +251,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
       if (reader.ocr) {
         await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/ocr`, "POST", { workspaceId, ...ocrPayload(reader.ocr, invoiceInput) });
       }
-      setDetail(await requestJson(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
+      await reloadDetail();
       projectInvoiceAttempt.current = null;
       try { sessionStorage.removeItem(storageKey); } catch { /* Ignore unavailable browser storage. */ }
       form.reset();
@@ -247,14 +261,13 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     finally { setSaving(false); }
   }
 
-  async function saveInvoiceLine(event: FormEvent<HTMLFormElement>) {
+  function saveInvoiceLine(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
     const amountBasis = String(data.get("amountBasis"));
     const status = String(data.get("reviewStatus"));
-    setSaving(true); setError(""); setMessage("");
-    try {
+    run(async () => {
       await requestJson(`/api/projects/${encodeURIComponent(selectedProject.id)}/invoices/${encodeURIComponent(String(data.get("invoiceId")))}/lines/${encodeURIComponent(String(data.get("lineId")))}`, "PATCH", {
         description: String(data.get("description")),
         quantity: String(data.get("quantity")) || null,
@@ -266,16 +279,13 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
         lineTotalCents: optionalEuroInput(String(data.get("lineTotal"))),
         reviewStatus: status,
       });
-      setDetail(await requestJson(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
-      setMessage("Ligne mise à jour. Le statut de revue est enregistré.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "La correction de la ligne a échoué."); }
-    finally { setSaving(false); }
+      return "Ligne mise à jour. Le statut de revue est enregistré.";
+    });
   }
 
-  async function confirmInvoiceReview(invoice: Invoice) {
+  function confirmInvoiceReview(invoice: Invoice) {
     if (!selectedProject.can_edit) return;
-    setSaving(true); setError(""); setMessage("");
-    try {
+    run(async () => {
       await requestJson(`/api/projects/${encodeURIComponent(selectedProject.id)}/invoices/${encodeURIComponent(invoice.id)}`, "PATCH", {
         action: "confirm_review",
         visibleFields: {
@@ -285,32 +295,17 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
           totalCents: invoice.totalCents,
         },
       });
-      setDetail(await requestJson(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
-      setMessage("Informations de facture confirmées. Les paiements et le solde du pot n’ont pas été modifiés.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "La confirmation des informations de facture a échoué."); }
-    finally { setSaving(false); }
+      return "Informations de facture confirmées. Les paiements et le solde du pot n’ont pas été modifiés.";
+    });
   }
 
-  async function deleteProjectInvoice(invoice: Invoice) {
+  function deleteProjectInvoice(invoice: Invoice) {
     if (!window.confirm(`Supprimer la facture de ${invoice.supplierName} ? La suppression sera refusée si un paiement, mouvement ou écriture comptable y est lié.`)) return;
-    setSaving(true); setError(""); setMessage("");
-    try {
+    run(async () => {
       await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}`, "DELETE");
-      setDetail(await requestJson(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
-      setMessage("Facture supprimée. Le document original reste conservé dans les documents privés.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Suppression impossible."); }
-    finally { setSaving(false); }
+      return "Facture supprimée. Le document original reste conservé dans les documents privés.";
+    });
   }
-
-  const run: RunAction = (task) => void (async () => {
-    setSaving(true); setError(""); setMessage("");
-    try {
-      const done = await task();
-      setDetail(await requestJson(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
-      setMessage(done);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "L’opération n’a pas abouti."); }
-    finally { setSaving(false); }
-  })();
 
   function cancelMovement(movement: Movement) {
     const ledgerNote = movement.financialEntryId ? " Son écriture comptable sera supprimée." : "";
@@ -383,7 +378,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
         evidenceDocumentId,
         idempotencyKey: attempt.key,
       });
-      setDetail(await requestJson(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
+      await reloadDetail();
       projectMovementAttempt.current = null;
       try { sessionStorage.removeItem(storageKey); } catch { /* Ignore unavailable browser storage. */ }
       form.reset();
@@ -394,16 +389,12 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     finally { setSaving(false); }
   }
 
-  async function reconcileHistoricalRefund(movementId: string, invoiceId?: string) {
-    setSaving(true); setError(""); setMessage("");
-    try {
+  function reconcileHistoricalRefund(movementId: string, invoiceId?: string) {
+    run(async () => {
       const invoiceQuery = invoiceId ? `?invoiceId=${encodeURIComponent(invoiceId)}` : "";
       await requestJson(`/api/projects/${encodeURIComponent(selectedProject.id)}/debours/refunds/${encodeURIComponent(movementId)}/reconcile${invoiceQuery}`, "POST", {});
-      setDetail(await requestJson(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
-      setMessage("Remboursement relié au registre annuel, avec le statut « à vérifier ».");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Le rapprochement du remboursement a échoué.");
-    } finally { setSaving(false); }
+      return "Remboursement relié au registre annuel, avec le statut « à vérifier ».";
+    });
   }
 
   async function invite(email: string, renew: boolean) {
@@ -423,7 +414,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     try {
       await requestJson(`/api/projects/${encodeURIComponent(selectedProject.id)}/invitations/${encodeURIComponent(invitationId)}`, "DELETE");
       setCreatedInvitation(null);
-      setProjectInvitations((current) => current.map((invitation) => invitation.id === invitationId ? { ...invitation, revokedAt: new Date().toISOString() } : invitation));
+      setProjectInvitations((current) => current.map((invitation) => invitation.id === invitationId ? { ...invitation, status: "revoked" as const } : invitation));
       setMessage("Invitation en attente révoquée.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Révocation impossible."); }
     finally { setSaving(false); }
@@ -540,37 +531,31 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     ? [{ kind: "heading" as const, title: section.title }, ...section.items.map((mandate) => ({ kind: "mandate" as const, mandate }))]
     : []);
 
-  async function saveMovementEvidence(event: FormEvent<HTMLFormElement>) {
+  function saveMovementEvidence(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedProject.can_edit) return;
     const data = new FormData(event.currentTarget);
     const file = data.get("evidenceFile");
     if (!(file instanceof File) || !file.size) { setError("Choisissez le justificatif à joindre."); return; }
-    setSaving(true); setError(""); setMessage("");
-    try {
+    run(async () => {
       const evidenceDocumentId = await uploadToProject(file);
       await requestJson(`/api/projects/${encodeURIComponent(selectedProject.id)}/debours`, "PATCH", {
         movementId: String(data.get("movementId")),
         evidenceDocumentId,
       });
-      setDetail(await requestJson(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
-      setMessage("Justificatif associé au mouvement. L’ancien fichier reste conservé dans les documents du chantier.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Association du justificatif impossible."); }
-    finally { setSaving(false); }
+      return "Justificatif associé au mouvement. L’ancien fichier reste conservé dans les documents du chantier.";
+    });
   }
 
-  async function removeMovementEvidence(movementId: string) {
+  function removeMovementEvidence(movementId: string) {
     if (!selectedProject.can_edit) return;
-    setSaving(true); setError(""); setMessage("");
-    try {
+    run(async () => {
       await requestJson(`/api/projects/${encodeURIComponent(selectedProject.id)}/debours`, "PATCH", {
         movementId,
         evidenceDocumentId: null,
       });
-      setDetail(await requestJson(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
-      setMessage("Justificatif retiré du mouvement. Le fichier reste conservé dans les documents du chantier.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Retrait du justificatif impossible."); }
-    finally { setSaving(false); }
+      return "Justificatif retiré du mouvement. Le fichier reste conservé dans les documents du chantier.";
+    });
   }
 
   async function signMandate(event: FormEvent<HTMLFormElement>, mandate: Mandate) {
@@ -715,7 +700,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
           </div>
           {visibleInvoices.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="project-invoices-title"><table><thead><tr><th>Fournisseur</th><th>Référence</th><th>Date</th><th>Total</th><th>Document et actions</th><th>Lignes reconnues</th></tr></thead><tbody>{visibleInvoices.map((invoice) => <tr key={invoice.id}>
             <td>{invoice.supplierName}</td><td>{invoice.invoiceNumber || "-"}</td><td>{invoice.invoiceDate || "-"}</td><td>{formatEuroCents(invoice.totalCents)}</td>
-            <td><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">Prévisualiser</a><br /><span>{invoice.extractionStatus === "confirmed" ? "Informations vérifiées" : "Informations à vérifier"}</span>{selectedProject.can_edit && <>{invoice.extractionStatus !== "confirmed" && <><br /><button type="button" className="secondary-button" disabled={saving} onClick={() => void confirmInvoiceReview(invoice)}>Confirmer les informations affichées</button></>}<br /><button type="button" className="secondary-button" disabled={saving} onClick={() => void deleteProjectInvoice(invoice)}>Supprimer la facture</button>
+            <td><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">Prévisualiser</a><br /><span>{invoice.extractionStatus === "confirmed" ? "Informations vérifiées" : "Informations à vérifier"}</span>{selectedProject.can_edit && <>{invoice.extractionStatus !== "confirmed" && <><br /><button type="button" className="secondary-button" disabled={saving} onClick={() => confirmInvoiceReview(invoice)}>Confirmer les informations affichées</button></>}<br /><button type="button" className="secondary-button" disabled={saving} onClick={() => deleteProjectInvoice(invoice)}>Supprimer la facture</button>
               <InvoiceCorrection invoice={invoice} workspaceId={workspaceId} aiAvailable={reader.ai.available} busy={saving} run={run} />
               <InvoiceProjectChange invoiceId={invoice.id} workspaceId={workspaceId} projectId={selectedProject.id} projects={projects.filter((item) => item.building_id === selectedProject.building_id && item.status === "active")} busy={saving} run={run} />
             </>}</td>
@@ -777,8 +762,8 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
         <section className="ledger-panel" aria-labelledby="movements-title">
           <h2 id="movements-title">Mouvements ({detail.movements.length})</h2>
           {detail.movements.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="movements-title"><table><thead><tr><th>Date</th><th>Mouvement</th><th>Montant</th><th>Facture / justificatif</th><th>Note</th>{selectedProject.can_edit && <th>Action</th>}</tr></thead><tbody>{detail.movements.map((movement) => <tr key={movement.id}>
-            <td>{movement.occurredOn}</td><td>{movementLabel(movement.movementType)}{movement.paidInCash ? " · liquide" : ""}{movement.movementType === "supplier_payment" ? ` · payé par ${movement.paidBy === "owner" ? "le propriétaire" : movement.paidBy === "mandatary" ? "le mandataire" : "un tiers"}` : ""}{movement.receivedBy ? ` · reçu par ${movement.receivedBy === "owner" ? "le propriétaire" : movement.receivedBy === "mandatary" ? "le mandataire" : "un tiers"}` : ""}{movement.movementType === "supplier_refund" && (movement.financialEntryId ? <span> · Inscrit au registre</span> : movement.invoiceId && selectedProject.can_edit ? <><span> · </span><button type="button" className="secondary-button" disabled={saving} onClick={() => void reconcileHistoricalRefund(movement.id)}>Rapprocher au registre</button></> : movement.invoiceId ? <span> · À rapprocher par le propriétaire</span> : <span> · Facture à associer</span>)}</td><td>{formatEuroCents(movement.amountCents)}</td>
-            <td>{movement.invoiceId ? `${movement.supplierName ?? "Facture"}${movement.invoiceNumber ? ` · ${movement.invoiceNumber}` : ""}` : "Sans facture liée"}{movement.movementType === "supplier_refund" && !movement.invoiceId && selectedProject.can_edit && <form className="ledger-bar" onSubmit={(event) => { event.preventDefault(); const invoiceId = String(new FormData(event.currentTarget).get("invoiceId") ?? ""); if (invoiceId) void reconcileHistoricalRefund(movement.id, invoiceId); }}><label>Associer à la facture<select name="invoiceId" defaultValue="" required><option value="">Choisir une facture du chantier</option>{detail.allInvoices.map((invoice) => <option key={invoice.id} value={invoice.id}>{invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""} · {formatEuroCents(invoice.totalCents)}</option>)}</select></label><button disabled={saving || detail.allInvoices.length === 0}>{saving ? "Rapprochement…" : "Associer et rapprocher"}</button></form>}{movement.evidenceDocumentId && <> · <a href={`/api/documents/${encodeURIComponent(movement.evidenceDocumentId)}`} target="_blank" rel="noreferrer">Justificatif</a></>}{movement.invoiceDocumentId && <> · <a href={`/api/documents/${encodeURIComponent(movement.invoiceDocumentId)}`} target="_blank" rel="noreferrer">Facture</a></>}{selectedProject.can_edit && !movement.paidInCash && <div className="ledger-bar"><form onSubmit={(event) => void saveMovementEvidence(event)}><input type="hidden" name="movementId" value={movement.id} /><label>{movement.evidenceDocumentId ? "Remplacer le justificatif" : "Ajouter un justificatif"}<input name="evidenceFile" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required /></label><button disabled={saving}>{saving ? "Enregistrement…" : "Joindre"}</button></form>{movement.evidenceDocumentId && <button type="button" disabled={saving} onClick={() => void removeMovementEvidence(movement.id)}>Retirer</button>}</div>}</td>
+            <td>{movement.occurredOn}</td><td>{movementLabel(movement.movementType)}{movement.paidInCash ? " · liquide" : ""}{movement.movementType === "supplier_payment" ? ` · payé par ${PAYERS[movement.paidBy ?? "other"]}` : ""}{movement.receivedBy ? ` · reçu par ${PAYERS[movement.receivedBy]}` : ""}{movement.movementType === "supplier_refund" && (movement.financialEntryId ? <span> · Inscrit au registre</span> : movement.invoiceId && selectedProject.can_edit ? <><span> · </span><button type="button" className="secondary-button" disabled={saving} onClick={() => reconcileHistoricalRefund(movement.id)}>Rapprocher au registre</button></> : movement.invoiceId ? <span> · À rapprocher par le propriétaire</span> : <span> · Facture à associer</span>)}</td><td>{formatEuroCents(movement.amountCents)}</td>
+            <td>{movement.invoiceId ? `${movement.supplierName ?? "Facture"}${movement.invoiceNumber ? ` · ${movement.invoiceNumber}` : ""}` : "Sans facture liée"}{movement.movementType === "supplier_refund" && !movement.invoiceId && selectedProject.can_edit && <form className="ledger-bar" onSubmit={(event) => { event.preventDefault(); const invoiceId = String(new FormData(event.currentTarget).get("invoiceId") ?? ""); if (invoiceId) reconcileHistoricalRefund(movement.id, invoiceId); }}><label>Associer à la facture<select name="invoiceId" defaultValue="" required><option value="">Choisir une facture du chantier</option>{detail.allInvoices.map((invoice) => <option key={invoice.id} value={invoice.id}>{invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""} · {formatEuroCents(invoice.totalCents)}</option>)}</select></label><button disabled={saving || detail.allInvoices.length === 0}>{saving ? "Rapprochement…" : "Associer et rapprocher"}</button></form>}{movement.evidenceDocumentId && <> · <a href={`/api/documents/${encodeURIComponent(movement.evidenceDocumentId)}`} target="_blank" rel="noreferrer">Justificatif</a></>}{movement.invoiceDocumentId && <> · <a href={`/api/documents/${encodeURIComponent(movement.invoiceDocumentId)}`} target="_blank" rel="noreferrer">Facture</a></>}{selectedProject.can_edit && !movement.paidInCash && <div className="ledger-bar"><form onSubmit={(event) => saveMovementEvidence(event)}><input type="hidden" name="movementId" value={movement.id} /><label>{movement.evidenceDocumentId ? "Remplacer le justificatif" : "Ajouter un justificatif"}<input name="evidenceFile" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required /></label><button disabled={saving}>{saving ? "Enregistrement…" : "Joindre"}</button></form>{movement.evidenceDocumentId && <button type="button" disabled={saving} onClick={() => removeMovementEvidence(movement.id)}>Retirer</button>}</div>}</td>
             <td>{movement.note || "—"}</td>
             {selectedProject.can_edit && <td><button type="button" className="secondary-button" disabled={saving} aria-label={`Annuler le mouvement de ${formatEuroCents(movement.amountCents)} du ${movement.occurredOn}`} onClick={() => cancelMovement(movement)}>Annuler</button></td>}
           </tr>)}</tbody></table></div> : <p>Aucun mouvement enregistré pour ce chantier.</p>}
@@ -795,7 +780,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
           <h2 id="project-mandates-title">Mandats de débours</h2>
           {selectedProject.can_edit && <button type="button" className="mandate-trash-toggle" aria-pressed={includeArchivedMandates} onClick={() => setIncludeArchivedMandates((visible) => !visible)}>{includeArchivedMandates ? "Masquer la corbeille" : "Afficher la corbeille"}</button>}
           {mandateFeedback && mandateFeedback.key !== "create" && mandateFeedback.key !== "import" && !mandates.some((item) => item.id === mandateFeedback.key) && <p role={mandateFeedback.kind === "error" ? "alert" : "status"} className={mandateFeedback.kind === "error" ? "ledger-error" : "mandate-feedback"}>{mandateFeedback.text}</p>}
-          {selectedProject.can_edit && <details>
+          {canAdd && <details>
             <summary>Créer un brouillon de mandat</summary>
             <form key={`${selectedProject.id}-${profile?.displayName ?? ""}`} className="ledger-bar" onSubmit={createMandate}>
               <label>Titre<input name="title" defaultValue={`Mandat de débours - ${selectedProject.name}`} required maxLength={200} /></label>
@@ -824,7 +809,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
             {mandateFeedback?.key === "create" && <p role={mandateFeedback.kind === "error" ? "alert" : "status"} className={mandateFeedback.kind === "error" ? "ledger-error" : "mandate-feedback"}>{mandateFeedback.text}</p>}
             <p role="note">Le brouillon est verrouillé dès la première signature. Vérifiez les noms, e-mails, achats autorisés, plafond et conditions avant de le créer.</p>
           </details>}
-          {selectedProject.can_edit && <details>
+          {canAdd && <details>
             <summary>Importer un mandat PDF déjà reçu</summary>
             <form className="ledger-bar" onSubmit={importMandate}>
               <label>Titre / repère<input name="title" required maxLength={200} placeholder="Ex. Mandat signé du 12/06/2026" /></label>
@@ -927,12 +912,12 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
           <p role="note">L’adresse doit aussi être autorisée dans la politique Cloudflare Access du site. L’invité ne verra que ce chantier et y disposera d’un accès en lecture seule. <a href="/administration">Gérer tous les utilisateurs</a></p>
           {createdInvitation && <InvitationLink key={createdInvitation.invitationUrl} invitation={createdInvitation} projectName={selectedProject.name} />}
           {projectInvitations.length ? <ul>{projectInvitations.map((invitation) => <li key={invitation.id}>
-            {invitation.email} — {invitation.acceptedAt ? invitation.userId ? "Acceptée" : "Accès retiré" : invitation.revokedAt ? "Révoquée" : new Date(invitation.expiresAt) <= new Date() ? "Expirée" : "En attente"}
-            {!invitation.acceptedAt && <>
+            {invitation.email} — {invitation.status === "accepted" && !invitation.userId ? "Accès retiré" : INVITATION_LABELS[invitation.status]}
+            {invitation.status !== "accepted" && <>
               {" "}<button type="button" className="secondary-button" disabled={saving} onClick={() => void invite(invitation.email, true)}>Renouveler</button>
-              {!invitation.revokedAt && <>{" "}<button type="button" className="secondary-button" disabled={saving} onClick={() => void revokeProjectInvitation(invitation.id)}>Révoquer</button></>}
+              {invitation.status !== "revoked" && <>{" "}<button type="button" className="secondary-button" disabled={saving} onClick={() => void revokeProjectInvitation(invitation.id)}>Révoquer</button></>}
             </>}
-            {invitation.acceptedAt && invitation.userId && <button type="button" disabled={saving} onClick={() => void revokeProjectMember(invitation.userId!)}>Retirer l&apos;accès</button>}
+            {invitation.status === "accepted" && invitation.userId && <button type="button" disabled={saving} onClick={() => void revokeProjectMember(invitation.userId!)}>Retirer l&apos;accès</button>}
           </li>)}</ul> : <p>Aucune invitation créée pour ce chantier.</p>}
         </section>}
 

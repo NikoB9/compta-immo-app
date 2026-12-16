@@ -1,6 +1,5 @@
-import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
-import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
-import { errorResponse as jsonErrorResponse, isIsoDate, optionalText, readJsonObject, requiredText } from "@/server/http/json-route";
+import { withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { errorResponse, isIsoDate, json, optionalText, readJsonObject, requiredText } from "@/server/http/json-route";
 import { correctInvoice } from "@/server/ledger/corrections";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
@@ -26,7 +25,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       await correctInvoice(client, workspaceId, actorId, invoiceId, fields);
     });
     return json({ ...fields, reviewStatus: "confirmed" });
-  } catch (error) { return jsonErrorResponse(error, "La facture n’a pas pu être corrigée."); }
+  } catch (error) { return errorResponse(error, "La facture n’a pas pu être corrigée."); }
 }
 
 export async function DELETE(request: Request, { params }: RouteContext) {
@@ -67,7 +66,7 @@ export async function DELETE(request: Request, { params }: RouteContext) {
         { logical: true }, "supplier_invoice");
     });
     return json({ deleted: true });
-  } catch (error) { return errorResponse(error); }
+  } catch (error) { return errorResponse(error, "La facture n’a pas pu être supprimée."); }
 }
 
 export async function POST(request: Request, { params }: RouteContext) {
@@ -90,13 +89,5 @@ export async function POST(request: Request, { params }: RouteContext) {
         { logical: true }, "supplier_invoice");
     });
     return json({ restored: true });
-  } catch (error) { return errorResponse(error); }
-}
-
-function json(value: unknown, status = 200) { return Response.json(value, { status, headers: { "Cache-Control": "private, no-store" } }); }
-function errorResponse(error: unknown) {
-  if (error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
-  if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
-  console.error("Accounting invoice deletion failed.");
-  return json({ error: "La facture n'a pas pu être supprimée." }, 503);
+  } catch (error) { return errorResponse(error, "La facture n’a pas pu être restaurée."); }
 }

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
-import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
+import { appendAuditEvent, isUuid, LedgerRequestError, requireActiveProject } from "@/server/ledger/repository";
 import { detectDocumentMediaType, makeDocumentObjectKey, MAX_DOCUMENT_BYTES, PrivateDocumentError, removePrivateDocument, sanitizeDocumentFilename, writePrivateDocument } from "@/server/documents/private-store";
 
 export const runtime = "nodejs";
@@ -36,9 +36,7 @@ export async function POST(request: Request, { params }: Context) {
     const filename = sanitizeDocumentFilename(file.name);
     const documentId = randomUUID();
     const result = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
-      const project = await client.query<{ workspace_id: string }>("SELECT workspace_id FROM app.construction_project WHERE id = $1", [projectId]);
-      if (!project.rows[0]) throw new LedgerRequestError("Chantier introuvable.", 404);
-      const workspaceId = await requireOwnedWorkspace(client, project.rows[0].workspace_id);
+      const { workspaceId } = await requireActiveProject(client, projectId);
       const key = makeDocumentObjectKey(workspaceId, documentId);
       objectKey = key;
       await writePrivateDocument(key, bytes);

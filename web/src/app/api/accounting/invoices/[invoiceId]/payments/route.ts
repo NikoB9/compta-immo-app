@@ -1,13 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
-import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
-import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
-import { errorResponse as jsonErrorResponse, json as jsonResponse, readJsonObject } from "@/server/http/json-route";
+import { withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { errorResponse, isIsoDate, json, readJsonObject } from "@/server/http/json-route";
 import { cancelInvoicePayment, paymentEntryLabel } from "@/server/ledger/corrections";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
-const MAX_BODY_BYTES = 8 * 1024;
 type RouteContext = { params: Promise<{ invoiceId: string }> };
 
 export async function DELETE(request: Request, { params }: RouteContext) {
@@ -20,18 +17,18 @@ export async function DELETE(request: Request, { params }: RouteContext) {
       const workspaceId = await requireOwnedWorkspace(client, body.workspaceId);
       await cancelInvoicePayment(client, workspaceId, actorId, invoiceId, paymentId);
     });
-    return jsonResponse({ cancelled: true });
-  } catch (error) { return jsonErrorResponse(error, "Le paiement n’a pas pu être annulé."); }
+    return json({ cancelled: true });
+  } catch (error) { return errorResponse(error, "Le paiement n’a pas pu être annulé."); }
 }
 
 export async function POST(request: Request, { params }: RouteContext) {
   try {
     const { invoiceId } = await params;
     if (!isUuid(invoiceId)) throw new LedgerRequestError("Facture introuvable.", 404);
-    const body = await readJson(request);
+    const body = await readJsonObject(request);
     if (!isUuid(body.workspaceId)) throw new LedgerRequestError("Espace de travail invalide.", 422);
     if (!isUuid(body.idempotencyKey)) throw new LedgerRequestError("Clé de reprise invalide.", 422);
-    if (typeof body.paidOn !== "string" || !validDate(body.paidOn)) throw new LedgerRequestError("Date de paiement invalide.", 422);
+    if (!isIsoDate(body.paidOn)) throw new LedgerRequestError("Date de paiement invalide.", 422);
     if (!Number.isSafeInteger(body.amountCents) || Number(body.amountCents) <= 0) throw new LedgerRequestError("Montant payé invalide.", 422);
     if (body.paidBy !== "owner" && body.paidBy !== "mandatary" && body.paidBy !== "other") throw new LedgerRequestError("Choisissez qui a payé la facture.", 422);
     if (body.categoryCode != null && (typeof body.categoryCode !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(body.categoryCode))) {
@@ -148,32 +145,15 @@ export async function POST(request: Request, { params }: RouteContext) {
       return { id: paymentId, financialEntryId: entry.rows[0].id, replayed: false };
     });
     return json(payment, 201);
-  } catch (error) { return errorResponse(error); }
+  } catch (error) {
+    return errorResponse(error, "Le paiement n’a pas pu être enregistré.", {
+      "23505": ["Cette opération a déjà été enregistrée ou sa clé de reprise a déjà été utilisée.", 409],
+      "23514": ["Le total des paiements dépasserait le montant de la facture.", 409],
+      "23503": ["Une référence du paiement est invalide.", 422],
+    });
+  }
 }
 
-function validDate(value: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(`${value}T00:00:00.000Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
-}
 function hashRequest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
-async function readJson(request: Request) {
-  const text = await readUtf8Body(request, MAX_BODY_BYTES);
-  try {
-    const parsed: unknown = JSON.parse(text);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
-    return parsed as Record<string, unknown>;
-  } catch { throw new LedgerRequestError("Corps JSON invalide.", 400); }
-}
-function json(value: unknown, status = 200) { return Response.json(value, { status, headers: { "Cache-Control": "private, no-store" } }); }
-function errorResponse(error: unknown) {
-  if (error instanceof RequestBodyError || error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
-  if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
-  if ((error as { code?: string } | null)?.code === "23505") return json({ error: "Cette opération a déjà été enregistrée ou sa clé de reprise a déjà été utilisée." }, 409);
-  if ((error as { code?: string } | null)?.code === "23514") return json({ error: "Le total des paiements dépasserait le montant de la facture." }, 409);
-  if ((error as { code?: string } | null)?.code === "23503") return json({ error: "Une référence du paiement est invalide." }, 422);
-  console.error("Invoice payment request failed.");
-  return json({ error: "Le paiement n'a pas pu être enregistré." }, 503);
 }

@@ -1,5 +1,6 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { invoiceBalance, refundEntryLabel } from "@/server/ledger/corrections";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -64,17 +65,8 @@ export async function POST(request: Request, { params }: RouteContext) {
       if (!details) throw new LedgerRequestError("La facture liée à ce remboursement est introuvable.", 409);
       if (!details.building_id) throw new LedgerRequestError("Rattachez d’abord la facture à un bien.", 409);
 
-      const balance = await client.query<{ paid: string; refunded: string }>(
-        `SELECT (
-           COALESCE((SELECT sum(amount_cents) FROM app.invoice_payment WHERE workspace_id = $1 AND invoice_id = $2), 0)
-           + COALESCE((SELECT sum(amount_cents) FROM app.project_movement
-             WHERE workspace_id = $1 AND invoice_id = $2 AND movement_type = 'supplier_payment' AND invoice_payment_id IS NULL), 0)
-         )::text AS paid,
-         COALESCE((SELECT sum(amount_cents) FROM app.project_movement
-           WHERE workspace_id = $1 AND invoice_id = $2 AND movement_type = 'supplier_refund' AND id <> $3), 0)::text AS refunded`,
-        [workspaceId, invoiceId, movementId],
-      );
-      if (BigInt(balance.rows[0].paid) - BigInt(balance.rows[0].refunded) < BigInt(refund.amount_cents)) {
+      const { paid, refunded } = await invoiceBalance(client, workspaceId, invoiceId, movementId);
+      if (paid - refunded < BigInt(refund.amount_cents)) {
         throw new LedgerRequestError("Le remboursement dépasse le montant payé restant sur cette facture.", 409);
       }
 
@@ -93,7 +85,7 @@ export async function POST(request: Request, { params }: RouteContext) {
           ) VALUES ($1, $2, $3, $4, $5, extract(year FROM $6::date)::smallint, $6, 'income', $7,
             $8, $8, 0, 'EUR', 'needs_review', $9) RETURNING id`,
           [workspaceId, details.building_id, details.unit_id, externalReference, invoiceId,
-            refund.occurred_on, `Remboursement fournisseur ${details.supplier_name}${details.invoice_number ? ` n° ${details.invoice_number}` : ""}`,
+            refund.occurred_on, refundEntryLabel(details.supplier_name, details.invoice_number),
             refund.amount_cents, actorId],
         );
         financialEntryId = inserted.rows[0].id;

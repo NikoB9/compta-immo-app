@@ -5,8 +5,8 @@ import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth
 import { reconcileDebours } from "../../../../../../../packages/domain/src/reconcile-debours.js";
 import { parseEuroToCents } from "../../../../../../../packages/domain/src/money.js";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
-import { cancelProjectMovement, paymentEntryLabel, refundEntryLabel, syncPaymentProof } from "@/server/ledger/corrections";
-import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
+import { cancelProjectMovement, paymentEntryLabel, refundEntryLabel, syncPaymentProof, invoiceBalance } from "@/server/ledger/corrections";
+import { appendAuditEvent, isUuid, LedgerRequestError, requireActiveProject, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
 const MAX_BODY_BYTES = 16 * 1024;
@@ -244,12 +244,7 @@ export async function POST(request: Request, { params }: RouteContext) {
     const idempotencyKey = body.idempotencyKey;
     const requestHash = hashRequest({ projectId, ...movement });
     const result = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
-      const project = await client.query<{ workspace_id: string; status: string }>(
-        `SELECT workspace_id, status FROM app.construction_project WHERE id = $1`, [projectId],
-      );
-      if (!project.rows[0]) throw new LedgerRequestError("Chantier introuvable.", 404);
-      if (project.rows[0].status !== "active") throw new LedgerRequestError("Ce chantier est clôturé. Rouvrez-le pour ajouter un mouvement.", 409);
-      const workspaceId = await requireOwnedWorkspace(client, project.rows[0].workspace_id);
+      const { workspaceId } = await requireActiveProject(client, projectId);
 
       const existingMovement = await findIdempotentMovement(client, workspaceId, idempotencyKey);
       if (existingMovement) return replayMovement(existingMovement, actorId, requestHash);
@@ -273,30 +268,12 @@ export async function POST(request: Request, { params }: RouteContext) {
           [workspaceId, movement.invoiceId, projectId],
         );
         if (attachedElsewhere.rows.length) throw new LedgerRequestError("Cette facture est déjà rattachée à un autre chantier.", 409);
-        const allocated = await client.query<{ total: string }>(
-          `SELECT (
-             COALESCE((SELECT SUM(amount_cents) FROM app.invoice_payment WHERE workspace_id = $1 AND invoice_id = $2), 0)
-             + COALESCE((SELECT SUM(amount_cents) FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2 AND movement_type = 'supplier_payment' AND invoice_payment_id IS NULL), 0)
-           )::text AS total`,
-          [workspaceId, movement.invoiceId],
-        );
-        if (movement.type === "supplier_payment" && BigInt(allocated.rows[0].total) + BigInt(movement.amountCents) > BigInt(invoice.rows[0].invoice_total_cents)) {
+        const { paid, refunded } = await invoiceBalance(client, workspaceId, movement.invoiceId);
+        if (movement.type === "supplier_payment" && paid + BigInt(movement.amountCents) > BigInt(invoice.rows[0].invoice_total_cents)) {
           throw new LedgerRequestError("Le paiement dépasserait le total de la facture.", 409);
         }
-        if (movement.type === "supplier_refund") {
-          const balances = await client.query<{ paid: string; refunded: string }>(
-            `SELECT (
-               COALESCE((SELECT SUM(amount_cents) FROM app.invoice_payment WHERE workspace_id = $1 AND invoice_id = $2), 0)
-               + COALESCE((SELECT SUM(amount_cents) FROM app.project_movement
-                 WHERE workspace_id = $1 AND invoice_id = $2 AND movement_type = 'supplier_payment' AND invoice_payment_id IS NULL), 0)
-             )::text AS paid,
-             COALESCE((SELECT SUM(amount_cents) FROM app.project_movement
-               WHERE workspace_id = $1 AND invoice_id = $2 AND movement_type = 'supplier_refund'), 0)::text AS refunded`,
-            [workspaceId, movement.invoiceId],
-          );
-          if (BigInt(balances.rows[0].paid) - BigInt(balances.rows[0].refunded) < BigInt(movement.amountCents)) {
-            throw new LedgerRequestError("Le remboursement dépasserait les paiements déjà enregistrés pour cette facture.", 409);
-          }
+        if (movement.type === "supplier_refund" && paid - refunded < BigInt(movement.amountCents)) {
+          throw new LedgerRequestError("Le remboursement dépasserait les paiements déjà enregistrés pour cette facture.", 409);
         }
       }
       if (movement.evidenceDocumentId) {

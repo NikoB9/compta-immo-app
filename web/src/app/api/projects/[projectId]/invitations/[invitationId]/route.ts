@@ -14,7 +14,7 @@ export async function DELETE(request: Request, { params }: RouteContext) {
       if (!project.rows[0]) throw new LedgerRequestError("Chantier introuvable.", 404);
       await requireOwnedWorkspace(client, project.rows[0].workspace_id);
       const deleted = await client.query(
-        `UPDATE app.project_invitation SET revoked_at = now(), expires_at = least(expires_at, now())
+        `UPDATE app.project_invitation SET revoked_at = now()
          WHERE id = $1 AND project_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL
          RETURNING id`,
         [invitationId, projectId],

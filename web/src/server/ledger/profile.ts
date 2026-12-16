@@ -1,13 +1,11 @@
 import "server-only";
 
 import type { PoolClient } from "pg";
+import type { ProfileValues } from "@/app/profil/profile-fields";
+import { optionalText } from "@/server/http/json-route";
 import { LedgerRequestError } from "@/server/ledger/repository";
 
-export type Profile = {
-  displayName: string; addressLine1: string | null; addressLine2: string | null;
-  postalCode: string | null; locality: string | null; countryCode: string;
-  partyStatus: "individual" | "professional"; companyName: string | null; siret: string | null;
-};
+type Profile = ProfileValues;
 
 const COLUMNS = `display_name AS "displayName", address_line1 AS "addressLine1", address_line2 AS "addressLine2",
   postal_code AS "postalCode", locality, country_code AS "countryCode", party_status AS "partyStatus",
@@ -40,14 +38,14 @@ export async function readProfile(client: PoolClient, userId: string): Promise<P
 }
 
 export function validateProfile(value: Record<string, unknown>): Profile {
-  const displayName = optionalText(value.displayName, 160);
-  const addressLine1 = optionalText(value.addressLine1, 200);
-  const addressLine2 = optionalText(value.addressLine2, 200);
-  const postalCode = optionalText(value.postalCode, 20);
-  const locality = optionalText(value.locality, 120);
-  const countryCode = optionalText(value.countryCode, 2)?.toUpperCase() ?? "FR";
-  const companyName = optionalText(value.companyName, 200);
-  const siret = optionalText(value.siret, 14);
+  const displayName = optionalText(value.displayName, 160, "Nom affiché");
+  const addressLine1 = optionalText(value.addressLine1, 200, "Adresse");
+  const addressLine2 = optionalText(value.addressLine2, 200, "Complément d’adresse");
+  const postalCode = optionalText(value.postalCode, 20, "Code postal");
+  const locality = optionalText(value.locality, 120, "Ville");
+  const countryCode = optionalText(value.countryCode, 2, "Pays")?.toUpperCase() ?? "FR";
+  const companyName = optionalText(value.companyName, 200, "Raison sociale");
+  const siret = optionalText(value.siret, 14, "SIRET");
   if (!displayName || !/^[A-Z]{2}$/.test(countryCode)) throw new LedgerRequestError("Le nom et le pays du profil sont invalides.", 422);
   if ([addressLine1, postalCode, locality].some(Boolean) && ![addressLine1, postalCode, locality].every(Boolean)) {
     throw new LedgerRequestError("Pour enregistrer une adresse, renseignez la rue, le code postal et la ville.", 422);
@@ -61,11 +59,4 @@ export function validateProfile(value: Record<string, unknown>): Profile {
     partyStatus: value.partyStatus,
     companyName: value.partyStatus === "professional" ? companyName : null,
     siret: value.partyStatus === "professional" ? siret : null };
-}
-
-function optionalText(value: unknown, maxLength: number): string | null {
-  if (typeof value !== "string" || value.trim() === "") return null;
-  const normalized = value.trim();
-  if (normalized.length > maxLength || normalized.includes("\0")) throw new LedgerRequestError("Un champ du profil dépasse la longueur autorisée.", 422);
-  return normalized;
 }

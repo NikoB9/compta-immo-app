@@ -4,16 +4,8 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 import ProfileFields, { type ProfileValues } from "../profil/profile-fields";
 import { requestJson } from "../request-json";
+import type { Account, Invitation } from "@/server/ledger/people";
 
-export type Invitation = {
-  id: string; projectId: string; projectName: string; email: string; userId: string | null;
-  status: "pending" | "opened" | "expired" | "revoked" | "accepted";
-  createdAt: string; expiresAt: string; openedAt: string | null; acceptedAt: string | null;
-};
-export type Account = {
-  id: string; email: string; displayName: string; active: boolean; createdAt: string; lastSeenAt: string | null;
-  role: "owner" | "administrator" | null; hasProfile: boolean; canAdminister: boolean; projects: Array<{ id: string; name: string }>;
-};
 type Details = { profile: ProfileValues | null; history: Array<{ action: string; occurredAt: string; actorName: string | null; projectName: string | null }> };
 
 const ACTIONS: Record<string, string> = {

@@ -74,6 +74,13 @@ test("names an unlisted company from its legal form or its website", () => {
   assert.equal(read("FACTURE N°2024-39\ntoiture-exemple.fr").supplierName, "Toiture Exemple");
 });
 
+test("reads widely spaced columns without freezing the page", () => {
+  const started = performance.now();
+  const [line] = extractLineItems(page(`Ref${"          12".repeat(12)}          abc          12,00`));
+  assert.equal(line.lineTotalCents, 1200);
+  assert.ok(performance.now() - started < 1000);
+});
+
 test("extracts item totals without quantities, rates, eco-contributions or payments", () => {
   const lines = extractLineItems(page(`1 01500000 Disjoncteur fictif 4.08 1 4.08 20.00 4.90 4.90
 TTC : 0.49 € / HT : 0.49 €

@@ -1,5 +1,6 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { errorResponse, isIsoDate, json } from "@/server/http/json-route";
 import { resolveAiReader, type AiReader } from "@/server/ocr/ai-reading";
 import { isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
@@ -23,12 +24,9 @@ export async function GET(request: Request) {
   try {
     const workspaceId = new URL(request.url).searchParams.get("workspaceId");
     const result = await withAuthenticatedActor(request, async (client) => resolveAiReader(client, await requireOwnedWorkspace(client, workspaceId)));
-    return Response.json(result.reader ? { available: true, mode: result.reader.mode } : { available: false, mode: "manual" },
-      { headers: { "Cache-Control": "private, no-store" } });
+    return json(result.reader ? { available: true, mode: result.reader.mode } : { available: false, mode: "manual" });
   } catch (error) {
-    if (error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return jsonError(error.message, error.status);
-    if (error instanceof AccessConfigurationError) return jsonError("Authentication is not configured.", 503);
-    return jsonError("L’état de l’agent IA est indisponible.", 503);
+    return errorResponse(error, "L’état de l’agent IA est indisponible.");
   }
 }
 
@@ -54,7 +52,7 @@ export async function POST(request: Request) {
     if (error instanceof LedgerRequestError) return jsonError(error.message, error.status);
     if (error instanceof RequestAuthorizationError) return jsonError(error.message, error.status);
     if (error instanceof AccessConfigurationError) return jsonError("Authentication is not configured.", 503);
-    return jsonError("L’analyse LiteLLM a échoué. Vérifiez la configuration ou réessayez.", 502);
+    return jsonError("La lecture par l’agent IA a échoué. Vérifiez la configuration ou réessayez.", 502);
   }
 }
 
@@ -173,15 +171,9 @@ function normalizeResult(value: Record<string, unknown>, pageCount: number, mode
     pages, recognizedText, lines,
     supplierName: typeof value.supplierName === "string" ? value.supplierName.trim().slice(0, 300) : "",
     invoiceNumber: typeof value.invoiceNumber === "string" ? value.invoiceNumber.trim().slice(0, 120) : "",
-    invoiceDate: typeof value.invoiceDate === "string" && validIsoDate(value.invoiceDate) ? value.invoiceDate : "",
+    invoiceDate: isIsoDate(value.invoiceDate) ? value.invoiceDate : "",
     totalCents: Number.isSafeInteger(total) && Number(total) > 0 ? Number(total) : null,
   };
-}
-
-function validIsoDate(value: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(`${value}T00:00:00.000Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 function jsonError(error: string, status: number) {

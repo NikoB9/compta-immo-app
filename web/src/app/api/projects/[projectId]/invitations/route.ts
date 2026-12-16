@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { RequestBodyError, readUtf8Body } from "@/server/http/request-body";
+import { INVITATION_STATUS, type InvitationStatus } from "@/server/ledger/people";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -17,15 +18,15 @@ export async function GET(request: Request, { params }: RouteContext) {
     if (!isUuid(projectId)) throw new LedgerRequestError("Chantier introuvable.", 404);
     const invitations = await withAuthenticatedActor(request, async (client) => {
       await ownerProjectWorkspace(client, projectId);
-      const result = await client.query<{ id: string; email: string; expires_at: string; accepted_at: string | null; revoked_at: string | null; created_at: string; user_id: string | null }>(
-        `SELECT i.id, i.email, i.expires_at::text, i.accepted_at::text, i.revoked_at::text, i.created_at::text, m.user_id
+      const result = await client.query<{ id: string; email: string; expires_at: string; status: InvitationStatus; created_at: string; user_id: string | null }>(
+        `SELECT i.id, i.email, i.expires_at::text, ${INVITATION_STATUS} AS status, i.created_at::text, m.user_id
          FROM app.project_invitation i
          LEFT JOIN app.project_membership m ON m.project_id = i.project_id AND m.user_id = i.accepted_user_id
          WHERE i.project_id = $1
          ORDER BY i.created_at DESC LIMIT 100`,
         [projectId],
       );
-      return result.rows.map((row) => ({ id: row.id, email: row.email, expiresAt: row.expires_at, acceptedAt: row.accepted_at, revokedAt: row.revoked_at, createdAt: row.created_at, userId: row.user_id }));
+      return result.rows.map((row) => ({ id: row.id, email: row.email, expiresAt: row.expires_at, status: row.status, createdAt: row.created_at, userId: row.user_id }));
     });
     return json({ invitations });
   } catch (error) { return errorResponse(error); }
@@ -58,7 +59,7 @@ export async function POST(request: Request, { params }: RouteContext) {
          ON CONFLICT (project_id, lower(email)) WHERE accepted_at IS NULL DO UPDATE SET
            token_hash = EXCLUDED.token_hash, invited_by = EXCLUDED.invited_by, expires_at = EXCLUDED.expires_at,
            created_at = now(), revoked_at = NULL, opened_at = NULL
-         WHERE $5 OR i.expires_at <= now()
+         WHERE $5 OR i.revoked_at IS NOT NULL OR i.expires_at <= now()
          RETURNING id, expires_at::text`,
         [projectId, email, tokenHash, actorId, renew],
       );

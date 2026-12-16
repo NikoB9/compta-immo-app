@@ -3,7 +3,7 @@ import "server-only";
 import type { PoolClient } from "pg";
 import { appendAuditEvent, LedgerRequestError } from "@/server/ledger/repository";
 
-/** Text generated when a payment is recorded. Kept in step when the invoice is corrected. */
+/** Text generated when a payment is recorded. `correctInvoice` finds these entries by this exact text, so changing it needs a data migration. */
 export function paymentEntryLabel(supplierName: string, invoiceNumber: string | null) {
   return `Paiement facture ${supplierName}${invoiceNumber ? ` n° ${invoiceNumber}` : ""}`;
 }
@@ -66,7 +66,7 @@ export type InvoiceFields = { supplierName: string; invoiceNumber: string | null
 /** A person typed every field, so the correction also counts as the review of the invoice. */
 export async function correctInvoice(client: PoolClient, workspaceId: string, actorId: string, invoiceId: string, fields: InvoiceFields) {
   const before = await lockInvoice(client, workspaceId, invoiceId);
-  const paid = await paidCents(client, workspaceId, invoiceId);
+  const { paid } = await invoiceBalance(client, workspaceId, invoiceId);
   if (BigInt(fields.totalCents) < paid) {
     throw new LedgerRequestError("Le total ne peut pas être inférieur aux paiements déjà enregistrés. Annulez d’abord le paiement erroné.", 409);
   }
@@ -92,15 +92,9 @@ export async function correctInvoice(client: PoolClient, workspaceId: string, ac
 }
 
 /** Links an unassigned invoice and returns how many payments the project received. */
-export async function linkInvoiceToProject(client: PoolClient, workspaceId: string, actorId: string, invoiceId: string, documentId: string, projectId: string) {
+export async function linkInvoiceToProject(client: PoolClient, workspaceId: string, invoiceId: string, documentId: string, projectId: string) {
   const linked = await client.query<{ count: number }>(
     "SELECT app_private.link_accounting_document($1, $2, $3, $4, NULL) AS count", [workspaceId, documentId, projectId, invoiceId],
-  );
-  await shareDocuments(client, workspaceId, actorId, await invoiceProofs(client, workspaceId, invoiceId), projectId);
-  await client.query(
-    `UPDATE app.project_movement m SET evidence_document_id = p.proof_document_id FROM app.invoice_payment p
-     WHERE m.workspace_id = $1 AND m.invoice_id = $2 AND p.workspace_id = m.workspace_id AND p.id = m.invoice_payment_id
-       AND p.proof_document_id IS NOT NULL AND NOT m.paid_in_cash`, [workspaceId, invoiceId],
   );
   return linked.rows[0].count;
 }
@@ -116,8 +110,6 @@ export async function assignInvoiceProject(client: PoolClient, workspaceId: stri
   const previous = links.rows.map((row) => row.project_id);
   if (projectId && previous.length === 1 && previous[0] === projectId) return;
 
-  const proofs = await invoiceProofs(client, workspaceId, invoiceId);
-
   if (!projectId) {
     const blocking = await client.query(
       "SELECT 1 FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2 AND invoice_payment_id IS NULL LIMIT 1", [workspaceId, invoiceId],
@@ -125,18 +117,19 @@ export async function assignInvoiceProject(client: PoolClient, workspaceId: stri
     if (blocking.rowCount) {
       throw new LedgerRequestError("Un remboursement ou un ancien paiement de ce chantier est lié à cette facture. Annulez-le avant de détacher la facture.", 409);
     }
+    const proofs = await invoiceProofs(client, workspaceId, invoiceId);
     // The payments stay in the annual ledger. Only their project counterpart disappears.
     await client.query("DELETE FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2", [workspaceId, invoiceId]);
     await unshareDocuments(client, workspaceId, [invoice.invoice_document_id, ...proofs], null);
   } else if (!previous.length) {
-    await linkInvoiceToProject(client, workspaceId, actorId, invoiceId, invoice.invoice_document_id, projectId);
+    await linkInvoiceToProject(client, workspaceId, invoiceId, invoice.invoice_document_id, projectId);
   } else {
     const target = await client.query(
       "SELECT 1 FROM app.construction_project WHERE workspace_id = $1 AND id = $2 AND status = 'active' AND building_id = $3",
       [workspaceId, projectId, invoice.building_id],
     );
     if (!target.rowCount) throw new LedgerRequestError("Choisissez un chantier actif du même bien que la facture.", 422);
-    const documents = [invoice.invoice_document_id, ...proofs];
+    const documents = [invoice.invoice_document_id, ...await invoiceProofs(client, workspaceId, invoiceId)];
     await client.query("UPDATE app.project_movement SET project_id = $3 WHERE workspace_id = $1 AND invoice_id = $2", [workspaceId, invoiceId, projectId]);
     await unshareDocuments(client, workspaceId, documents, projectId);
     await shareDocuments(client, workspaceId, actorId, documents, projectId);
@@ -204,21 +197,20 @@ async function lockInvoice(client: PoolClient, workspaceId: string, invoiceId: s
   return found.rows[0];
 }
 
-async function paidCents(client: PoolClient, workspaceId: string, invoiceId: string) {
-  const result = await client.query<{ paid: string }>(
+/** Old project payments have no `invoice_payment` row, so they are counted from their movement. */
+export async function invoiceBalance(client: PoolClient, workspaceId: string, invoiceId: string, exceptRefundId: string | null = null) {
+  const result = await client.query<{ paid: string; refunded: string }>(
     `SELECT (COALESCE((SELECT sum(amount_cents) FROM app.invoice_payment WHERE workspace_id = $1 AND invoice_id = $2), 0)
-       + COALESCE((SELECT sum(amount_cents) FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2
-         AND movement_type = 'supplier_payment' AND invoice_payment_id IS NULL), 0))::text AS paid`, [workspaceId, invoiceId],
+       + COALESCE(sum(amount_cents) FILTER (WHERE movement_type = 'supplier_payment' AND invoice_payment_id IS NULL), 0))::text AS paid,
+       COALESCE(sum(amount_cents) FILTER (WHERE movement_type = 'supplier_refund' AND id IS DISTINCT FROM $3), 0)::text AS refunded
+     FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2`, [workspaceId, invoiceId, exceptRefundId],
   );
-  return BigInt(result.rows[0].paid);
+  return { paid: BigInt(result.rows[0].paid), refunded: BigInt(result.rows[0].refunded) };
 }
 
 async function requirePaidAboveRefunds(client: PoolClient, workspaceId: string, invoiceId: string, removedCents: string) {
-  const refunds = await client.query<{ refunded: string }>(
-    `SELECT COALESCE(sum(amount_cents), 0)::text AS refunded FROM app.project_movement
-     WHERE workspace_id = $1 AND invoice_id = $2 AND movement_type = 'supplier_refund'`, [workspaceId, invoiceId],
-  );
-  if (await paidCents(client, workspaceId, invoiceId) - BigInt(removedCents) < BigInt(refunds.rows[0].refunded)) {
+  const { paid, refunded } = await invoiceBalance(client, workspaceId, invoiceId);
+  if (paid - BigInt(removedCents) < refunded) {
     throw new LedgerRequestError("Un remboursement de cette facture dépend de ce paiement. Annulez d’abord le remboursement.", 409);
   }
 }

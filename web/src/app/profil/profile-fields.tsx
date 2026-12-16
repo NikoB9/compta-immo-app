@@ -4,6 +4,8 @@ export type ProfileValues = {
   partyStatus: "individual" | "professional"; companyName: string | null; siret: string | null;
 };
 
+export type OwnProfile = ProfileValues & { email: string; signatureImageAvailable?: boolean; signatureImageUpdatedAt?: string | null };
+
 /** Profile inputs, used by a person for their own profile and by an administrator. */
 export default function ProfileFields({ profile, idPrefix = "profile" }: { profile: ProfileValues; idPrefix?: string }) {
   return <>
