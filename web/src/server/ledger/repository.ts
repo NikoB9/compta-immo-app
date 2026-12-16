@@ -23,7 +23,7 @@ export type LedgerEntry = {
 };
 
 export class LedgerRequestError extends Error {
-  constructor(message: string, readonly status: 400 | 403 | 404 | 409 | 422 | 502) {
+  constructor(message: string, readonly status: 400 | 403 | 404 | 409 | 422 | 424) {
     super(message);
     this.name = "LedgerRequestError";
   }

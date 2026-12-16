@@ -34,7 +34,7 @@ async function openAdministration(page: Page) {
   await page.route("**/api/admin/ai-reading/models", (route) => {
     const body = route.request().postDataJSON() as { apiKey: string | null };
     return body.apiKey === "refused-key"
-      ? route.fulfill({ status: 502, json: { error: "L’agent IA refuse la clé." } })
+      ? route.fulfill({ status: 424, json: { error: "L’agent IA refuse la clé." } })
       : route.fulfill({ json: { models: [{ id: "text-test", vision: false }, { id: "vision-test", vision: true }] } });
   });
   await page.route("**/api/admin/ai-reading?*", (route) => route.fulfill({ json: unconfigured }));
@@ -90,6 +90,18 @@ test("the model is picked from the ones the agent offers", async ({ page }) => {
   expect(sent).toEqual([expect.objectContaining({ model: "vision-test" })]);
   await agent.getByLabel("Adresse de l’agent").fill("https://other.example.invalid");
   await expect(agent.getByRole("textbox", { name: "Modèle" })).toHaveValue("vision-test");
+});
+
+test("a failed agent test explains itself even when a proxy answers with a page", async ({ page }) => {
+  await openAdministration(page);
+  const agent = page.getByRole("region", { name: "Agent IA de lecture des factures" });
+  await agent.getByLabel("Adresse de l’agent").fill("https://agent.example.invalid");
+  await agent.getByLabel("Clé").fill("fictional-key");
+  await agent.getByLabel("Modèle").fill("vision-test");
+  await agent.getByRole("button", { name: "Enregistrer les réglages" }).click();
+  await page.route("**/api/ocr/litellm", (route) => route.fulfill({ status: 502, contentType: "text/html", body: "<!DOCTYPE html><title>Bad gateway</title>" }));
+  await agent.getByRole("button", { name: "Tester avec une facture fictive" }).click();
+  await expect(agent.getByRole("alert")).toContainText("code 502");
 });
 
 test("administration stays accessible on a small screen", async ({ page }) => {

@@ -8,7 +8,9 @@ export async function requestJson<T>(url: string, method = "GET", body?: unknown
     cache: "no-store",
     signal,
   });
-  const result = await response.json();
+  const result = await response.json().catch(() => {
+    throw new Error(`Le site a renvoyé une page au lieu d’une réponse (code ${response.status}). Rechargez la page, puis réessayez.`);
+  });
   if (!response.ok) throw new Error(result.error || "La requête n’a pas abouti.");
   return result as T;
 }

@@ -1,7 +1,7 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { errorResponse, isIsoDate, json } from "@/server/http/json-route";
-import { resolveAiReader, type AiReader } from "@/server/ocr/ai-reading";
+import { AGENT_FAILURE, resolveAiReader, type AiReader } from "@/server/ocr/ai-reading";
 import { isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -13,7 +13,7 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const IMAGE_PATTERN = /^data:image\/(?:jpeg|png|webp);base64,([A-Za-z0-9+/]*={0,2})$/;
 
 class LiteLlmRequestError extends Error {
-  constructor(message: string, readonly status: 413 | 502 | 503 | 504) {
+  constructor(message: string, readonly status: 413 | typeof AGENT_FAILURE | 503) {
     super(message);
     this.name = "LiteLlmRequestError";
   }
@@ -52,7 +52,7 @@ export async function POST(request: Request) {
     if (error instanceof LedgerRequestError) return jsonError(error.message, error.status);
     if (error instanceof RequestAuthorizationError) return jsonError(error.message, error.status);
     if (error instanceof AccessConfigurationError) return jsonError("Authentication is not configured.", 503);
-    return jsonError("La lecture par l’agent IA a échoué. Vérifiez la configuration ou réessayez.", 502);
+    return jsonError("La lecture par l’agent IA a échoué. Vérifiez la configuration ou réessayez.", AGENT_FAILURE);
   }
 }
 
@@ -103,7 +103,7 @@ async function callLiteLlm(config: AiReader, pages: string[]) {
       method: "POST", signal: controller.signal, redirect: "error",
       headers: { Authorization: `Bearer ${config.apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: config.model, temperature: 0, response_format: { type: "json_object" },
+        model: config.model, response_format: { type: "json_object" },
         messages: [
           { role: "system", content: "Tu lis des factures françaises à partir des images fournies. Retourne uniquement un JSON avec pages (tableau de texte reconnu, un élément par image), supplierName, invoiceNumber, invoiceDate (YYYY-MM-DD ou chaîne vide), totalCents (entier en centimes ou null), lines (tableau d’objets {description,lineTotalCents,sourcePage}). N’invente jamais une valeur illisible ou absente : utilise chaîne vide, null ou omets la ligne. Les lignes sont des produits ou prestations, sans sous-total, taxe ou total général." },
           ...(config.instructions ? [{ role: "system", content: `Consignes de l’administrateur, sans changer le format JSON demandé : ${config.instructions}` }] : []),
@@ -114,14 +114,14 @@ async function callLiteLlm(config: AiReader, pages: string[]) {
         ],
       }),
     });
-    if (!response.ok) throw new LiteLlmRequestError(upstreamMessage(response.status), 502);
+    if (!response.ok) throw new LiteLlmRequestError(upstreamMessage(response.status) + await upstreamReason(response, config.apiKey), AGENT_FAILURE);
     const responseBody = await response.json() as { choices?: Array<{ message?: { content?: unknown } }> };
     const content = responseBody.choices?.[0]?.message?.content;
     return normalizeResult(parseAnswer(content), pages.length, config.model);
   } catch (error) {
     if (error instanceof LiteLlmRequestError) throw error;
-    if (controller.signal.aborted) throw new LiteLlmRequestError("L’agent IA n’a pas répondu en 75 secondes. Réessayez avec moins de pages.", 504);
-    throw new LiteLlmRequestError("L’agent IA est injoignable. Vérifiez son adresse dans l’administration.", 502);
+    if (controller.signal.aborted) throw new LiteLlmRequestError("L’agent IA n’a pas répondu en 75 secondes. Réessayez avec moins de pages.", AGENT_FAILURE);
+    throw new LiteLlmRequestError("L’agent IA est injoignable. Vérifiez son adresse dans l’administration.", AGENT_FAILURE);
   } finally { clearTimeout(timeout); }
 }
 
@@ -133,6 +133,15 @@ function upstreamMessage(status: number) {
   return `L’agent IA a répondu par une erreur (${status}).`;
 }
 
+/** The gateway's own explanation, which names the refused option or model. */
+async function upstreamReason(response: Response, apiKey: string) {
+  if (response.status === 401 || response.status === 403) return "";
+  const body = await response.json().catch(() => null) as { error?: { message?: unknown } } | null;
+  const message = body?.error?.message;
+  if (typeof message !== "string" || !message.trim()) return "";
+  return ` Motif donné : ${message.replaceAll(apiKey, "…").replace(/\s+/g, " ").trim().slice(0, 300)}`;
+}
+
 /** Some models wrap the JSON in a Markdown block despite the requested format. */
 function parseAnswer(content: unknown) {
   try {
@@ -140,7 +149,7 @@ function parseAnswer(content: unknown) {
     const value: unknown = JSON.parse(text);
     if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
   } catch { /* Reported below with the other unusable answers. */ }
-  throw new LiteLlmRequestError("L’agent IA n’a pas renvoyé le format attendu. Essayez un autre modèle.", 502);
+  throw new LiteLlmRequestError("L’agent IA n’a pas renvoyé le format attendu. Essayez un autre modèle.", AGENT_FAILURE);
 }
 
 function normalizeResult(value: Record<string, unknown>, pageCount: number, model: string) {

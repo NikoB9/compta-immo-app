@@ -10,6 +10,8 @@ type Row = {
   enabled: boolean; mode: AiReadingMode; base_url: string | null; api_key_encrypted: string | null;
   model: string | null; instructions: string | null;
 };
+/** Status for a failure of the agent itself. Not 502 or 504: Cloudflare can replace those answers with its own HTML page, which hides the reason. */
+export const AGENT_FAILURE = 424;
 const DEFAULTS: Row = { enabled: true, mode: "manual", base_url: null, api_key_encrypted: null, model: null, instructions: null };
 
 /** Checks the address and returns the chat completion URL, or null when it is not usable. */
@@ -119,13 +121,13 @@ export async function listAgentModels({ endpoint, apiKey }: { endpoint: string; 
     return { status: response.status, data: Array.isArray(body?.data) ? body.data as Array<Record<string, unknown> | null> : [] };
   };
   const [models, details] = await Promise.all([
-    read("models").catch(() => { throw new LedgerRequestError("L’agent IA est injoignable. Vérifiez son adresse et l’accès du serveur à son réseau.", 502); }),
+    read("models").catch(() => { throw new LedgerRequestError("L’agent IA est injoignable. Vérifiez son adresse et l’accès du serveur à son réseau.", AGENT_FAILURE); }),
     // LiteLLM only: says which models accept images. The list is useful without it.
     read("model/info").catch(() => null),
   ]);
-  if (models.status === 401 || models.status === 403) throw new LedgerRequestError("L’agent IA refuse la clé.", 502);
+  if (models.status === 401 || models.status === 403) throw new LedgerRequestError("L’agent IA refuse la clé.", AGENT_FAILURE);
   const names = new Set(models.data.flatMap((item) => typeof item?.id === "string" && item.id && item.id.length <= 200 ? [item.id] : []));
-  if (!names.size) throw new LedgerRequestError("L’agent IA ne donne pas la liste de ses modèles. Saisissez le nom du modèle.", 502);
+  if (!names.size) throw new LedgerRequestError("L’agent IA ne donne pas la liste de ses modèles. Saisissez le nom du modèle.", AGENT_FAILURE);
   const vision = new Set(details?.data.flatMap((item) =>
     (item?.model_info as { supports_vision?: unknown } | undefined)?.supports_vision === true ? [item?.model_name] : []));
   return [...names].sort((a, b) => a.localeCompare(b)).slice(0, 500).map((id) => ({ id, vision: vision.has(id) }));
