@@ -4,17 +4,20 @@ import { useEffect, useRef, useState } from "react";
 import { useRefreshOnReturn } from "../use-refresh-on-return";
 import type { FormEvent } from "react";
 import Image from "next/image";
-import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
+import { formatEuroCents, parseEuroToCents, parseTaxRate } from "../../../../packages/domain/src/money.js";
 import { extractInvoiceLocally, extractMandateAmountProposal, parseMandateAmountEdit, type MandateAmountProposal } from "./invoice-ocr";
 import { changePayer, InvoiceCorrection, InvoicePayments, InvoiceProjectChange, PAYERS, PayerSelect, type RunAction } from "../invoice-actions";
 import { lineAmountsDiffer } from "../../../../packages/domain/src/invoice-lines.js";
 import { basisLabel, LINE_AMOUNTS_WARNING, LinesTotalCheck, quantityLabel } from "../invoice-lines";
 import InvitationLink, { type CreatedInvitation } from "../invitation-link";
 import { InvoiceReaderStatus, ocrPayload, useInvoiceReader } from "../invoice-reader";
+import DuplicateWarning, { duplicateFrom, isDuplicateConfirmed } from "../duplicate-warning";
+import { frenchDate, localToday } from "../ledger-format";
 import { centsInput, requestJson } from "../request-json";
 import ProjectExportLink from "./project-export-link";
 import PotOverview, { type PotSummary } from "./pot-overview";
 import type { Building, Project, ReusableProfile } from "./project-types";
+import type { DuplicateNotice } from "@/server/ledger/duplicates";
 import type { Invitation } from "@/server/ledger/people";
 
 type InvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: string | null; source: "native_pdf_text" | "local_ocr" | "litellm" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
@@ -63,9 +66,11 @@ function projectDetailUrl(projectId: string, search: string, min: string, max: s
   return `/api/projects/${encodeURIComponent(projectId)}/debours${suffix ? `?${suffix}` : ""}`;
 }
 
-function localToday() {
-  const date = new Date();
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+async function fileSha256(file: File) {
+  // Absent outside HTTPS. The server compares the file again after the upload.
+  if (!crypto.subtle) return null;
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function buildingAddress(building: Building | undefined) {
@@ -134,6 +139,8 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
   const reader = useInvoiceReader(selectedProject.can_edit ? workspaceId : "");
   const [movementType, setMovementType] = useState("advance");
   const [movementInvoiceId, setMovementInvoiceId] = useState("");
+  const [invoiceDuplicate, setInvoiceDuplicate] = useState<DuplicateNotice | null>(null);
+  const [paymentDuplicate, setPaymentDuplicate] = useState<DuplicateNotice | null>(null);
   const [projectInvitations, setProjectInvitations] = useState<ProjectInvitation[]>([]);
   const [inviteEmail, setInviteEmail] = useState("");
   const [createdInvitation, setCreatedInvitation] = useState<CreatedInvitation | null>(null);
@@ -215,6 +222,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
+    const confirmDuplicate = isDuplicateConfirmed(event);
     const file = data.get("invoiceFile");
     if (!(file instanceof File) || !file.size) { setError("Choisissez le fichier de la facture."); return; }
     let totalCents: number;
@@ -241,9 +249,15 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     }
     const attempt = projectInvoiceAttempt.current;
     try { sessionStorage.setItem(storageKey, JSON.stringify(attempt)); } catch { /* The request still uses its in-memory key. */ }
-    setSaving(true); setError(""); setMessage("");
+    setSaving(true); setError(""); setMessage(""); setInvoiceDuplicate(null);
     try {
       let documentId = attempt.documentId;
+      if (!documentId && !confirmDuplicate) {
+        const { duplicate } = await requestJson<{ duplicate: DuplicateNotice | null }>("/api/accounting/invoices/duplicates", "POST", {
+          workspaceId, supplierName: invoiceInput.supplierName, invoiceNumber: invoiceInput.invoiceNumber, totalCents, sha256: await fileSha256(file),
+        });
+        if (duplicate) { setInvoiceDuplicate(duplicate); return; }
+      }
       if (!documentId) {
         documentId = await uploadToProject(file);
         attempt.documentId = documentId;
@@ -256,6 +270,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
         totalCents,
         documentId,
         idempotencyKey: attempt.key,
+        confirmDuplicate,
       }) as { id: string };
       if (reader.ocr) {
         await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/ocr`, "POST", { workspaceId, ...ocrPayload(reader.ocr, invoiceInput) });
@@ -266,7 +281,11 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
       form.reset();
       reader.reset();
       setMessage("Facture enregistrée. Vérifiez ses informations et ses lignes avant de les confirmer.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Enregistrement de la facture impossible."); }
+    } catch (cause) {
+      const duplicate = duplicateFrom(cause);
+      if (duplicate) setInvoiceDuplicate(duplicate);
+      else setError(cause instanceof Error ? cause.message : "Enregistrement de la facture impossible.");
+    }
     finally { setSaving(false); }
   }
 
@@ -283,7 +302,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
         unit: String(data.get("unit")) || null,
         unitPriceCents: optionalEuroInput(String(data.get("unitPrice"))),
         amountBasis,
-        taxRateBasisPoints: String(data.get("taxRate")) === "" ? null : Math.round(Number(String(data.get("taxRate")).replace(",", ".")) * 100),
+        taxRateBasisPoints: parseTaxRate(String(data.get("taxRate"))),
         taxAmountCents: optionalEuroInput(String(data.get("taxAmount"))),
         lineTotalCents: optionalEuroInput(String(data.get("lineTotal"))),
         reviewStatus: status,
@@ -318,7 +337,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
 
   function cancelMovement(movement: Movement) {
     const ledgerNote = movement.financialEntryId ? " Son écriture comptable sera supprimée." : "";
-    if (!window.confirm(`Annuler ce mouvement de ${formatEuroCents(movement.amountCents)} du ${movement.occurredOn} ?${ledgerNote}`)) return;
+    if (!window.confirm(`Annuler ce mouvement de ${formatEuroCents(movement.amountCents)} du ${frenchDate(movement.occurredOn)} ?${ledgerNote}`)) return;
     run(async () => {
       await requestJson(`/api/projects/${encodeURIComponent(selectedProject.id)}/debours`, "DELETE", { movementId: movement.id });
       return "Mouvement annulé. Les soldes sont à jour.";
@@ -338,7 +357,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     event.preventDefault();
     const form = event.currentTarget;
     const report = (kind: MovementFeedback["kind"], text: string) => setMovementFeedback({ source: form.dataset.source === "pot" ? "pot" : "form", kind, text });
-    setMovementFeedback(null);
+    setMovementFeedback(null); setPaymentDuplicate(null);
     const data = new FormData(form);
     const type = String(data.get("type"));
     let amountCents: number;
@@ -386,6 +405,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
         ...movementRequest,
         evidenceDocumentId,
         idempotencyKey: attempt.key,
+        confirmDuplicate: isDuplicateConfirmed(event),
       });
       await reloadDetail();
       projectMovementAttempt.current = null;
@@ -393,7 +413,11 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
       form.reset();
       if (form.dataset.source !== "pot") { setMovementType("advance"); setMovementInvoiceId(""); }
       report("success", "Mouvement enregistré. La situation du pot est à jour.");
-    } catch (cause) { report("error", cause instanceof Error ? cause.message : "Enregistrement impossible."); }
+    } catch (cause) {
+      const duplicate = duplicateFrom(cause);
+      if (duplicate) setPaymentDuplicate(duplicate);
+      else report("error", cause instanceof Error ? cause.message : "Enregistrement impossible.");
+    }
     finally { setSaving(false); }
   }
 
@@ -653,13 +677,14 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
 
         {canAdd && <section className="ledger-panel" aria-labelledby="add-invoice-title">
           <h2 id="add-invoice-title">Ajouter une facture au chantier</h2>
-          <form className="ledger-bar" onSubmit={createInvoice}>
+          <form className="ledger-bar" onSubmit={createInvoice} onChange={() => setInvoiceDuplicate(null)}>
             <label>Fichier facture<input name="invoiceFile" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={(event) => { void reader.read(event.currentTarget.files?.[0] ?? null); }} required /></label>
             <label>Fournisseur<input name="supplier" value={reader.fields.supplierName} onChange={(event) => reader.setField("supplierName", event.target.value)} required maxLength={300} /></label>
             <label>Numéro de facture<input name="invoiceNumber" value={reader.fields.invoiceNumber} onChange={(event) => reader.setField("invoiceNumber", event.target.value)} maxLength={120} /></label>
             <label>Date de facture<input name="invoiceDate" type="date" value={reader.fields.invoiceDate} onChange={(event) => reader.setField("invoiceDate", event.target.value)} /></label>
             <label>Total de la facture<input name="total" inputMode="decimal" value={reader.fields.total} onChange={(event) => reader.setField("total", event.target.value)} required /></label>
             <button disabled={saving || reader.busy}>{saving ? "Enregistrement…" : reader.busy ? "Lecture OCR en cours…" : "Enregistrer la facture"}</button>
+            {invoiceDuplicate && <DuplicateWarning workspaceId={workspaceId} duplicate={invoiceDuplicate} busy={saving} onDismiss={() => setInvoiceDuplicate(null)} />}
           </form>
           <InvoiceReaderStatus reader={reader} />
           <p>Choisissez le fichier, les champs se remplissent seuls. Contrôlez-les avant d’enregistrer.</p>
@@ -673,7 +698,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
             <label>Montant max. (€)<input inputMode="decimal" value={invoiceMax} onChange={(event) => setInvoiceMax(event.target.value)} /></label>
           </div>
           {visibleInvoices.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="project-invoices-title"><table><thead><tr><th>Fournisseur</th><th>Référence</th><th>Date</th><th>Total</th><th>Paiement</th><th>Document et actions</th><th>Lignes reconnues</th></tr></thead><tbody>{visibleInvoices.map((invoice) => <tr key={invoice.id}>
-            <td>{invoice.supplierName}</td><td>{invoice.invoiceNumber || "-"}</td><td>{invoice.invoiceDate || "-"}</td><td>{formatEuroCents(invoice.totalCents)}</td>
+            <td>{invoice.supplierName}</td><td>{invoice.invoiceNumber || "-"}</td><td>{invoice.invoiceDate ? frenchDate(invoice.invoiceDate) : "-"}</td><td>{formatEuroCents(invoice.totalCents)}</td>
             <td>{invoicePaymentCell(invoice)}</td>
             <td><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">Prévisualiser</a><br /><span>{invoice.extractionStatus === "confirmed" ? "Informations vérifiées" : "Informations à vérifier"}</span>{selectedProject.can_edit && <>{invoice.extractionStatus !== "confirmed" && <><br /><button type="button" className="secondary-button" disabled={saving} onClick={() => confirmInvoiceReview(invoice)}>Confirmer les informations affichées</button></>}<br /><button type="button" className="secondary-button" disabled={saving} onClick={() => deleteProjectInvoice(invoice)}>Supprimer la facture</button>
               <InvoiceCorrection invoice={invoice} lines={invoice.lineItems} workspaceId={workspaceId} aiAvailable={reader.ai.available} busy={saving} run={run} />
@@ -710,7 +735,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
         {canAdd && <section className="ledger-panel" aria-labelledby="add-movement-title">
           <h2 id="add-movement-title">Ajouter un mouvement</h2>
           {movementFeedback?.source === "form" && <p role={movementFeedback.kind === "error" ? "alert" : "status"} className={movementFeedback.kind === "error" ? "ledger-error" : undefined}>{movementFeedback.text}</p>}
-          <form className="ledger-bar" onSubmit={addMovement}>
+          <form className="ledger-bar" onSubmit={addMovement} onChange={() => setPaymentDuplicate(null)}>
             <label>Type<select name="type" value={movementType} onChange={(event) => { setMovementType(event.target.value); if (event.target.value !== "supplier_payment" && event.target.value !== "supplier_refund") setMovementInvoiceId(""); }}>
               {MOVEMENT_TYPES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
             </select></label>
@@ -728,16 +753,17 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
             <label className="checkbox-label"><input name="paidInCash" type="checkbox" /> {movementType === "supplier_refund" ? "Remboursement reçu en espèces" : "Paiement en liquide"}</label>
             <label>Note<input name="note" maxLength={1000} /></label>
             <button disabled={saving}>{saving ? "Enregistrement…" : "Ajouter le mouvement"}</button>
+            {paymentDuplicate && <DuplicateWarning workspaceId={workspaceId} duplicate={paymentDuplicate} busy={saving} onDismiss={() => setPaymentDuplicate(null)} />}
           </form>
         </section>}
 
         <section className="ledger-panel" aria-labelledby="movements-title">
           <h2 id="movements-title">Mouvements ({detail.movements.length})</h2>
           {detail.movements.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="movements-title"><table><thead><tr><th>Date</th><th>Mouvement</th><th>Montant</th><th>Facture / justificatif</th><th>Note</th>{selectedProject.can_edit && <th>Action</th>}</tr></thead><tbody>{detail.movements.map((movement) => <tr key={movement.id}>
-            <td>{movement.occurredOn}</td><td>{movementLabel(movement.movementType)}{movement.paidInCash ? " · liquide" : ""}{movement.movementType === "supplier_payment" ? ` · payé par ${PAYERS[movement.paidBy ?? "other"]}` : ""}{movement.receivedBy ? ` · reçu par ${PAYERS[movement.receivedBy]}` : ""}{movement.movementType === "supplier_refund" && (movement.financialEntryId ? <span> · Inscrit au registre</span> : movement.invoiceId && selectedProject.can_edit ? <><span> · </span><button type="button" className="secondary-button" disabled={saving} onClick={() => reconcileHistoricalRefund(movement.id)}>Rapprocher au registre</button></> : movement.invoiceId ? <span> · À rapprocher par le propriétaire</span> : <span> · Facture à associer</span>)}</td><td>{formatEuroCents(movement.amountCents)}</td>
+            <td>{frenchDate(movement.occurredOn)}</td><td>{movementLabel(movement.movementType)}{movement.paidInCash ? " · liquide" : ""}{movement.movementType === "supplier_payment" ? ` · payé par ${PAYERS[movement.paidBy ?? "other"]}` : ""}{movement.receivedBy ? ` · reçu par ${PAYERS[movement.receivedBy]}` : ""}{movement.movementType === "supplier_refund" && (movement.financialEntryId ? <span> · Inscrit au registre</span> : movement.invoiceId && selectedProject.can_edit ? <><span> · </span><button type="button" className="secondary-button" disabled={saving} onClick={() => reconcileHistoricalRefund(movement.id)}>Rapprocher au registre</button></> : movement.invoiceId ? <span> · À rapprocher par le propriétaire</span> : <span> · Facture à associer</span>)}</td><td>{formatEuroCents(movement.amountCents)}</td>
             <td>{movement.invoiceId ? `${movement.supplierName ?? "Facture"}${movement.invoiceNumber ? ` · ${movement.invoiceNumber}` : ""}` : "Sans facture liée"}{movement.movementType === "supplier_refund" && !movement.invoiceId && selectedProject.can_edit && <form className="ledger-bar" onSubmit={(event) => { event.preventDefault(); const invoiceId = String(new FormData(event.currentTarget).get("invoiceId") ?? ""); if (invoiceId) reconcileHistoricalRefund(movement.id, invoiceId); }}><label>Associer à la facture<select name="invoiceId" defaultValue="" required><option value="">Choisir une facture du chantier</option>{detail.allInvoices.map((invoice) => <option key={invoice.id} value={invoice.id}>{invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""} · {formatEuroCents(invoice.totalCents)}</option>)}</select></label><button disabled={saving || detail.allInvoices.length === 0}>{saving ? "Rapprochement…" : "Associer et rapprocher"}</button></form>}{movement.evidenceDocumentId && <> · <a href={`/api/documents/${encodeURIComponent(movement.evidenceDocumentId)}`} target="_blank" rel="noreferrer">Justificatif</a></>}{movement.invoiceDocumentId && <> · <a href={`/api/documents/${encodeURIComponent(movement.invoiceDocumentId)}`} target="_blank" rel="noreferrer">Facture</a></>}{selectedProject.can_edit && !movement.paidInCash && <div className="ledger-bar"><form onSubmit={(event) => saveMovementEvidence(event)}><input type="hidden" name="movementId" value={movement.id} /><label>{movement.evidenceDocumentId ? "Remplacer le justificatif" : "Ajouter un justificatif"}<input name="evidenceFile" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required /></label><button disabled={saving}>{saving ? "Enregistrement…" : "Joindre"}</button></form>{movement.evidenceDocumentId && <button type="button" disabled={saving} onClick={() => removeMovementEvidence(movement.id)}>Retirer</button>}</div>}</td>
             <td>{movement.note || "—"}</td>
-            {selectedProject.can_edit && <td><button type="button" className="secondary-button" disabled={saving} aria-label={`Annuler le mouvement de ${formatEuroCents(movement.amountCents)} du ${movement.occurredOn}`} onClick={() => cancelMovement(movement)}>Annuler</button></td>}
+            {selectedProject.can_edit && <td><button type="button" className="secondary-button" disabled={saving} aria-label={`Annuler le mouvement de ${formatEuroCents(movement.amountCents)} du ${frenchDate(movement.occurredOn)}`} onClick={() => cancelMovement(movement)}>Annuler</button></td>}
           </tr>)}</tbody></table></div> : <p>Aucun mouvement enregistré pour ce chantier.</p>}
         </section>
 

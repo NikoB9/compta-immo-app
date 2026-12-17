@@ -1,3 +1,4 @@
+import { logFailure } from "@/server/http/log-failure";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
@@ -70,6 +71,6 @@ function errorResponse(error: unknown) {
   if (error instanceof RequestBodyError || error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
   if ((error as { code?: string } | null)?.code === "23505") return json({ error: "Ce code de catégorie existe déjà dans cet espace." }, 409);
-  console.error("Accounting category request failed.");
+  logFailure("Accounting category request failed.", error);
   return json({ error: "Les catégories sont indisponibles." }, 503);
 }

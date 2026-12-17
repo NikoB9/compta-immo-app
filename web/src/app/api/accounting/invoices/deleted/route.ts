@@ -1,3 +1,4 @@
+import { logFailure } from "@/server/http/log-failure";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
@@ -32,7 +33,7 @@ export async function GET(request: Request) {
       return Response.json({ error: error.message }, { status: error.status, headers: { "Cache-Control": "private, no-store" } });
     }
     if (error instanceof AccessConfigurationError) return Response.json({ error: "Authentication is not configured." }, { status: 503 });
-    console.error("Deleted invoices request failed.");
+    logFailure("Deleted invoices request failed.", error);
     return Response.json({ error: "Impossible de charger les factures supprimées." }, { status: 503 });
   }
 }

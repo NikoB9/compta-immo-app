@@ -1,3 +1,4 @@
+import { logFailure } from "@/server/http/log-failure";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import {
   RequestAuthorizationError,
@@ -47,6 +48,7 @@ export async function GET(request: Request) {
         review_status: "needs_review" | "draft" | "confirmed" | "excluded";
         linked_invoice_payment: boolean;
         linked_project_refund: boolean;
+        paid_by: "owner" | "mandatary" | "other" | null;
         archived_at: string | null;
         documents: Array<{ id: string; originalFilename: string }>;
       }>(
@@ -58,6 +60,7 @@ export async function GET(request: Request) {
                 e.building_id::text AS building_ref, u.unit_ref,
                 e.document_reference_snapshot AS document_ref, e.review_status,
                 e.archived_at::text,
+                (SELECT ip.paid_by FROM app.invoice_payment ip WHERE ip.workspace_id = e.workspace_id AND ip.financial_entry_id = e.id) AS paid_by,
                 EXISTS (SELECT 1 FROM app.invoice_payment ip WHERE ip.workspace_id = e.workspace_id AND ip.financial_entry_id = e.id) AS linked_invoice_payment,
                 EXISTS (SELECT 1 FROM app.project_movement pm WHERE pm.workspace_id = e.workspace_id AND pm.financial_entry_id = e.id) AS linked_project_refund,
                 COALESCE((
@@ -98,6 +101,7 @@ export async function GET(request: Request) {
         reviewStatus: row.review_status,
         linkedInvoicePayment: row.linked_invoice_payment,
         linkedProjectMovement: row.linked_project_refund,
+        paidBy: row.paid_by,
         archivedAt: row.archived_at,
       }));
     });
@@ -229,9 +233,9 @@ function errorResponse(error: unknown) {
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
 
   const code = (error as { code?: string } | null)?.code;
-  if (code === "23505") return json({ error: "Une écriture avec cet identifiant existe déjà." }, 409);
+  if (code === "23505") return json({ error: "Cette écriture est déjà enregistrée. Rechargez la page pour la voir." }, 409);
   if (code === "23503" || code === "23514") return json({ error: "Les références ou montants de l'écriture sont invalides." }, 422);
 
-  console.error("Accounting entry request failed.");
+  logFailure("Accounting entry request failed.", error);
   return json({ error: "Le registre comptable est indisponible." }, 503);
 }

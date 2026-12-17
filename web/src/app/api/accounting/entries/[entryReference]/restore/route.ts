@@ -1,3 +1,4 @@
+import { logFailure } from "@/server/http/log-failure";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { appendAuditEvent, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
@@ -34,7 +35,7 @@ export async function POST(request: Request, { params }: RouteContext) {
       return Response.json({ error: error.message }, { status: error.status, headers: { "Cache-Control": "private, no-store" } });
     }
     if (error instanceof AccessConfigurationError) return Response.json({ error: "Authentication is not configured." }, { status: 503 });
-    console.error("Accounting entry restore request failed.");
+    logFailure("Accounting entry restore request failed.", error);
     return Response.json({ error: "La restauration de l’écriture comptable est indisponible." }, { status: 503 });
   }
 }

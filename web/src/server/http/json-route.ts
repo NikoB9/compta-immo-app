@@ -19,7 +19,8 @@ export async function readJsonObject(request: Request, maxBytes = 16 * 1024) {
 
 /** @param byCode messages for the PostgreSQL error codes this route expects */
 export function errorResponse(error: unknown, fallback: string, byCode: Record<string, [string, number]> = {}) {
-  if (error instanceof RequestBodyError || error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) {
+  if (error instanceof LedgerRequestError) return json({ error: error.message, ...error.details }, error.status);
+  if (error instanceof RequestBodyError || error instanceof RequestAuthorizationError) {
     return json({ error: error.message }, error.status);
   }
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);

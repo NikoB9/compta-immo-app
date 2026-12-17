@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { logFailure } from "@/server/http/log-failure";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
+import { lockInvoiceCreation, refuseDuplicateInvoice } from "@/server/ledger/duplicates";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireActiveProject } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -36,6 +37,7 @@ export async function POST(request: Request, { params }: RouteContext) {
 
     const invoice = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
       const { workspaceId, buildingId } = await requireActiveProject(client, projectId);
+      await lockInvoiceCreation(client, workspaceId);
       const previousInvoice = await client.query<{
         id: string; created_by: string | null; idempotency_request_hash: string;
       }>(
@@ -49,9 +51,10 @@ export async function POST(request: Request, { params }: RouteContext) {
         }
         return { id: previous.id, replayed: true };
       }
-      const document = await client.query(
-        `SELECT 1 FROM app.project_document
-         WHERE workspace_id = $1 AND project_id = $2 AND document_id = $3`,
+      const document = await client.query<{ sha256: string }>(
+        `SELECT trim(d.sha256) AS sha256 FROM app.project_document pd
+         JOIN app.stored_document d ON d.workspace_id = pd.workspace_id AND d.id = pd.document_id
+         WHERE pd.workspace_id = $1 AND pd.project_id = $2 AND pd.document_id = $3`,
         [workspaceId, projectId, body.documentId],
       );
       if (!document.rows[0]) throw new LedgerRequestError("La facture doit être téléversée dans ce chantier.", 422);
@@ -69,6 +72,11 @@ export async function POST(request: Request, { params }: RouteContext) {
           "Ce fichier est lié à une facture supprimée. Rétablissez cette facture explicitement avant de réutiliser le fichier.",
           409,
         );
+      }
+      if (body.confirmDuplicate !== true) {
+        await refuseDuplicateInvoice(client, workspaceId, {
+          supplierName, invoiceNumber, totalCents: body.totalCents as number, sha256: document.rows[0].sha256,
+        });
       }
       const created = await client.query<{ id: string }>(
         `INSERT INTO app.supplier_invoice (
@@ -121,7 +129,7 @@ function json(value: unknown, status = 200) {
 
 function errorResponse(error: unknown) {
   if (error instanceof RequestBodyError) return json({ error: error.message }, error.status);
-  if (error instanceof LedgerRequestError) return json({ error: error.message }, error.status);
+  if (error instanceof LedgerRequestError) return json({ error: error.message, ...error.details }, error.status);
   if (error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
   if ((error as { code?: string } | null)?.code === "23505") return json({ error: "Cette facture a déjà été enregistrée." }, 409);

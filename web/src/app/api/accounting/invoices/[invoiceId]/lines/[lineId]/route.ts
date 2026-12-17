@@ -1,3 +1,4 @@
+import { logFailure } from "@/server/http/log-failure";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
@@ -45,7 +46,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     if (error instanceof LedgerRequestError) return json({ error: error.message }, error.status);
     if (error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
     if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
-    console.error("Accounting invoice line correction failed.");
+    logFailure("Accounting invoice line correction failed.", error);
     return json({ error: "La ligne de facture n’a pas pu être enregistrée." }, 503);
   }
 }

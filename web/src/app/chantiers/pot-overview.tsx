@@ -4,6 +4,7 @@ import type { FormEvent } from "react";
 import { formatEuroCents } from "../../../../packages/domain/src/money.js";
 import { describePot, mandateCeilings } from "../../../../packages/domain/src/pot-overview.js";
 import type { reconcileDebours } from "../../../../packages/domain/src/reconcile-debours.js";
+import { frenchDate } from "../ledger-format";
 import { centsInput } from "../request-json";
 import type { Mandate, Movement } from "./project-detail";
 
@@ -59,9 +60,9 @@ export default function PotOverview({ projectId, projectName, summary, mandates,
     {owed > 0 && mandataryPayments.length > 0 && <div className="pot-reason">
       <p>Pourquoi ? Ces factures sont enregistrées comme payées par le mandataire avec son argent{summary.advancesAndReimbursementsCents > 0 ? `, et il n’a reçu que ${formatEuroCents(summary.advancesAndReimbursementsCents)}` : ""}.</p>
       <ul>{mandataryPayments.map((payment) => <li key={payment.id}>
-        {payment.supplierName ?? "Sans facture"} : {formatEuroCents(payment.amountCents)} le {payment.occurredOn}{" "}
+        {payment.supplierName ?? "Sans facture"} : {formatEuroCents(payment.amountCents)} le {frenchDate(payment.occurredOn)}{" "}
         {canEdit && payment.invoiceId && payment.paymentId && <button type="button" className="secondary-button" disabled={busy}
-          aria-label={`Le propriétaire a payé les ${formatEuroCents(payment.amountCents)} du ${payment.occurredOn}`}
+          aria-label={`Le propriétaire a payé les ${formatEuroCents(payment.amountCents)} du ${frenchDate(payment.occurredOn)}`}
           onClick={() => onPaidByOwner(payment.invoiceId!, payment.paymentId!)}>Non, le propriétaire a payé</button>}
         {canEdit && !payment.paymentId && "Ancien paiement, sans payeur enregistré. Si le propriétaire a payé, annulez-le dans « Mouvements », puis saisissez-le à nouveau."}
       </li>)}</ul>

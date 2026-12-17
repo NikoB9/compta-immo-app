@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { errorResponse, isIsoDate, json, readJsonObject } from "@/server/http/json-route";
 import { cancelInvoicePayment, changePaymentPayer, paymentEntryLabel } from "@/server/ledger/corrections";
+import { refuseMatchingExpense } from "@/server/ledger/duplicates";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -94,6 +95,8 @@ export async function POST(request: Request, { params }: RouteContext) {
         category = found.rows[0] ?? null;
         if (!category) throw new LedgerRequestError("Catégorie de dépense inconnue.", 422);
       }
+
+      if (body.confirmDuplicate !== true) await refuseMatchingExpense(client, workspaceId, invoice.building_id, { paidOn, amountCents });
 
       const paymentId = randomUUID();
       const insertedPayment = await client.query<{ id: string }>(

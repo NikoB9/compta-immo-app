@@ -1,3 +1,4 @@
+import { logFailure } from "@/server/http/log-failure";
 import { parseAnnualLedgerCsv } from "../../../../../../packages/domain/src/annual-csv.js";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import {
@@ -104,6 +105,6 @@ function errorResponse(error: unknown) {
   if (code === "23505") return json({ error: "Une ou plusieurs écritures existent déjà dans le registre." }, 409);
   if (code === "23503" || code === "23514") return json({ error: "Une adresse, un appartement ou un montant importé est invalide." }, 422);
 
-  console.error("Annual ledger CSV import failed.");
+  logFailure("Annual ledger CSV import failed.", error);
   return json({ error: "L'import du registre comptable est indisponible." }, 503);
 }

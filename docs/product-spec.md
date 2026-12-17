@@ -16,7 +16,11 @@ A modular, self-hosted PWA for French real-estate owners to track properties, ap
 - Store private originals outside GitHub, with a content hash, upload provenance, access checks and temporary preview access.
 - Importing an invoice creates draft metadata; amount/date/vendor extraction is a proposal, always editable and confirmed by a person.
 - Preserve exact amounts in integer cents and currencies explicitly.
-- Annual CSV import is staged and previewed before an atomic commit; export records a schema version and does not include the document bytes.
+- Annual CSV import is staged and previewed before an atomic commit. The ledger has two exports, and neither contains document bytes:
+  - The readable register is in French (dates, euros, property address, category name, payer, status, document link). It follows the property filter and leaves out excluded entries. It cannot be imported.
+  - The re-importable backup keeps the versioned technical format, with every entry of the year. Excluded entries are in it and come back as "to review".
+  - Text that a spreadsheet would run as a formula gets a leading apostrophe. Import removes it, so the original label comes back.
+- Recording the same invoice twice (same file, or same supplier, number and total) asks for a confirmation and links to the first one. So does recording a payment when a hand-entered or imported expense of the same amount exists for the same property within five days. Deleted invoices do not count. A retry of the same request is never reported as a duplicate.
 - Let the owner define workspace-specific income and expense categories, assign them to ledger entries, and record review/exclusion actions in the audit log. These categories do not determine tax deductibility or map to a tax form.
 
 ## Invoice OCR, line items, and search
@@ -55,7 +59,11 @@ Accounting implementation: owners can define workspace-specific income/expense c
 
 Invoice accounting: an invoice can be created from the annual accounting screen and optionally linked to a project. Local PDF.js/Tesseract extraction can prefill editable invoice fields and stage recognized text and lines for review, including for invoices with no project. It remains an unpaid invoice until a payment is recorded. Each full or partial payment creates one expense entry on its actual payment date, linked to the invoice PDF and marked for human review. A project-linked invoice also receives a project movement referencing the same payment, avoiding a second count. Invoice creation and payment retries from accounting and project screens use persistent per-attempt keys and request hashes so they return existing records without duplicating documents, ledger entries, or movements. Refunds and credit notes still need a dedicated model and reconciled workflow.
 
-Global search: owners can search invoice fields, OCR text, recognized line descriptions, filenames, property/project context, and ledger descriptions in a selected workspace. Guests can search only invoices and OCR belonging to an assigned project. Search responses are no-store and document access continues through the authenticated document endpoint. The OCR index and live owner/guest isolation still need verification on the migrated database.
+Accounting page: three tabs (entries, invoices, settings). The tab, the year and the property are in the page address, so a reload or a link restores them. Each row has one main action and folds the rest. Rows become cards under 900 px.
+
+Annual totals: income, expenses, balance and the number of entries to review, with the administrative share shown apart, then a breakdown by category and by property. Excluded entries do not count and the page says how many there are. These totals add up ledger entries and never say what is deductible.
+
+Global search: owners search their whole workspace by default and can narrow to one project. Every word must be found, in any field, from the start of a word and without accents. An amount can be searched alone. Owners can search invoice fields, OCR text, recognized line descriptions, filenames, property/project context, and ledger descriptions in a selected workspace. Guests can search only invoices and OCR belonging to an assigned project. Search responses are no-store and document access continues through the authenticated document endpoint. Live owner/guest isolation still needs verification on the migrated database.
 
 ## Authentication and authorization
 

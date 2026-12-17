@@ -94,7 +94,8 @@ test("link a previously imported invoice to an active project without uploading 
     linked = true;
     return route.fulfill({ json: { payments: 1 } });
   });
-  await page.goto("/comptabilite");
+  await page.goto("/comptabilite?onglet=factures");
+  await page.getByRole("button", { name: /^Plus d’actions/ }).click();
   await page.getByText("Rattacher au chantier", { exact: true }).click();
   const select = page.getByLabel("Chantier destinataire");
   await expect(select.locator("option")).toHaveCount(2);
@@ -126,6 +127,7 @@ test("share a ledger attachment without creating a payment and refresh on return
     return route.fulfill({ json: { payments: 0 } });
   });
   await page.goto("/comptabilite");
+  await page.getByRole("button", { name: "Plus d’actions : Ticket fictif" }).click();
   await page.getByText("Rattacher au chantier", { exact: true }).click();
   await expect(page.getByText(/Aucun mouvement ne sera créé/)).toBeVisible();
   await page.getByLabel("Chantier destinataire").selectOption("work");
@@ -139,45 +141,31 @@ test("share a ledger attachment without creating a payment and refresh on return
 test("mobile accounting controls and disclosures meet the 44 px target", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await mockAccountingApi(page);
-  await page.goto("/comptabilite");
-
-  await expect(page.getByRole("heading", { name: "Registre annuel" })).toBeVisible();
-  await expect(page.locator('.ledger-table[role="region"]')).toHaveCount(1);
-
-  const targets = [
-    page.getByRole("link", { name: "Accueil", exact: true }),
-    page.getByRole("spinbutton", { name: "Année fiscale" }),
-    page.getByRole("button", { name: "Télécharger le CSV" }),
-    page.locator("summary").filter({ hasText: "Ajouter une catégorie" }),
-  ];
-  for (const target of targets) {
-    const box = await target.boundingBox();
-    expect(box?.height).toBeGreaterThanOrEqual(44);
+  for (const tab of ["ecritures", "factures", "reglages"]) {
+    await page.goto(`/comptabilite?onglet=${tab}`);
+    await expect(page.getByRole("tabpanel")).toBeVisible();
+    if (tab === "factures") await page.getByRole("button", { name: /^Payer/ }).click();
+    const tooSmall = await page.locator("main").locator("button, select, input, summary").evaluateAll((elements) => elements
+      .filter((element) => element.checkVisibility() && element.getBoundingClientRect().height < 44)
+      .map((element) => element.outerHTML.slice(0, 120)));
+    expect(tooSmall).toEqual([]);
+    const overflowing = await page.locator("html, main *").evaluateAll((elements) => elements
+      .filter((element) => element.checkVisibility() && !element.closest("thead") && element.scrollWidth > element.clientWidth + 1 && getComputedStyle(element).display !== "inline")
+      .map((element) => element.outerHTML.slice(0, 120)));
+    expect(overflowing).toEqual([]);
   }
-
-  const horizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  expect(horizontalOverflow).toBe(0);
 });
 
-test("invoice table has an accessible name and can be scrolled with the keyboard", async ({ page }) => {
+test("invoice cards keep the table semantics on phones", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await mockAccountingApi(page);
-  await page.goto("/comptabilite");
+  await page.goto("/comptabilite?onglet=factures");
 
-  const region = page.locator('.ledger-table[role="region"]');
-  await expect(region).toHaveAccessibleName(/Factures et paiements de/);
-  await expect(region).toHaveAttribute("tabindex", "0");
-
-  const dimensions = await region.evaluate((element) => ({
-    clientWidth: element.clientWidth,
-    scrollWidth: element.scrollWidth,
-  }));
-  expect(dimensions.scrollWidth).toBeGreaterThan(dimensions.clientWidth);
-
-  await region.focus();
-  await expect(region).toBeFocused();
-  await region.press("ArrowRight");
-  await expect.poll(() => region.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+  const table = page.getByRole("table", { name: /^Factures de/ });
+  await expect(table.getByRole("columnheader")).toHaveText(["Date", "Facture", "Bien", "Paiement", "Total", "Actions"]);
+  const row = table.getByRole("row", { name: /TEST-2026-001/ });
+  await expect(row.getByRole("cell")).toHaveCount(6);
+  await expect(row).toHaveCSS("display", "grid");
 });
 
 test("deleted invoices stay available after reload and can be restored explicitly", async ({ page }) => {
@@ -203,7 +191,7 @@ test("deleted invoices stay available after reload and can be restored explicitl
     return route.fulfill({ json: { restored: true } });
   });
 
-  await page.goto("/comptabilite");
+  await page.goto("/comptabilite?onglet=factures");
   await expect(page.getByText("Factures supprimées (1)")).toBeVisible();
   const deletedInvoices = page.locator("details").filter({ has: page.locator("summary").filter({ hasText: "Factures supprimées" }) });
   await page.getByText("Factures supprimées (1)").click();
@@ -224,18 +212,15 @@ test("deleted invoices stay available after reload and can be restored explicitl
 test("accounting page has no WCAG 2.2 A/AA violations on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await mockAccountingApi(page);
-  await page.goto("/comptabilite");
-
-  const results = await new AxeBuilder({ page })
-    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
-    .analyze();
-
-  expect(results.violations.map(({ id, impact, description, nodes }) => ({
-    id,
-    impact,
-    description,
-    elements: nodes.map(({ target, failureSummary }) => ({ target, failureSummary })),
-  }))).toEqual([]);
+  for (const tab of ["ecritures", "factures", "reglages"]) {
+    await page.goto(`/comptabilite?onglet=${tab}`);
+    await expect(page.getByRole("tabpanel")).toBeVisible();
+    if (tab === "factures") await page.getByRole("button", { name: /^Plus d’actions/ }).click();
+    const results = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    expect(results.violations.map(({ id, nodes }) => ({ id, elements: nodes.map(({ target, failureSummary }) => ({ target, failureSummary })) }))).toEqual([]);
+  }
 });
 
 test("document search stays accessible and reflows with long OCR results", async ({ page }) => {
@@ -255,6 +240,7 @@ test("document search stays accessible and reflows with long OCR results", async
       invoices: [{
         type: "invoice",
         invoiceId: "invoice-search-test",
+        year: 2026,
         supplierName: "Fournisseur avec un nom long pour vérifier le reflow mobile",
         invoiceNumber: "TEST-2026-002",
         invoiceDate: "2026-12-01",
@@ -275,10 +261,11 @@ test("document search stays accessible and reflows with long OCR results", async
     }),
   }));
   await page.goto("/recherche");
-  await page.getByLabel("Mot, fournisseur, référence ou désignation").fill("isolation");
+  await page.getByLabel("Mots, fournisseur, référence ou montant").fill("isolation");
   await page.getByRole("button", { name: "Rechercher" }).click();
   await expect(page.getByRole("heading", { name: /Résultats · 1/ })).toBeVisible();
   await expect(page.getByText("Extrait OCR fictif trouvé dans le document de test.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Ouvrir dans la comptabilité" })).toHaveAttribute("href", "/comptabilite?onglet=factures&annee=2026&espace=workspace-test&ligne=invoice-search-test");
 
   const horizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(horizontalOverflow).toBe(0);
@@ -737,7 +724,7 @@ test("the pot explains its debt and shows the spending of every invoice, listed 
   await openMobileProject(page);
   const pot = page.getByRole("region", { name: /Situation du pot de débours/ });
   await expect(pot).toContainText("Le propriétaire doit 25,00 € au mandataire");
-  await expect(pot).toContainText(/Fournisseur fictif.* : 25,00\s€ le 2026-12-03/);
+  await expect(pot).toContainText(/Fournisseur fictif.* : 25,00\s€ le 03\/12\/2026/);
   // 100,00 € left on the visible invoice and 80,00 € on the one outside the filter.
   await expect(pot.getByRole("img", { name: /Dépenses du chantier/ })).toHaveAccessibleName(/Payé par le mandataire, en débours 25,00\s€.*Factures restant à payer 180,00\s€/);
   const invoiceRow = page.getByRole("region", { name: /^Factures \(/ }).getByRole("row", { name: /TEST-2026-001/ }).first();

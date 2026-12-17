@@ -1,3 +1,4 @@
+import { logFailure } from "@/server/http/log-failure";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { RequestBodyError, readUtf8Body } from "@/server/http/request-body";
@@ -88,7 +89,7 @@ export async function POST(request: Request, { params }: RouteContext) {
     if (error instanceof LedgerRequestError) return json({ error: error.message }, error.status);
     if (error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
     if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
-    console.error("Accounting invoice OCR result could not be stored.");
+    logFailure("Accounting invoice OCR result could not be stored.", error);
     return json({ error: "Le résultat OCR n’a pas pu être enregistré." }, 503);
   }
 }

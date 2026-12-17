@@ -1,3 +1,4 @@
+import { logFailure } from "@/server/http/log-failure";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { appendAuditEvent, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
@@ -73,6 +74,6 @@ function json(value: unknown, status = 200) { return Response.json(value, { stat
 function errorResponse(error: unknown) {
   if (error instanceof RequestBodyError || error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
-  console.error("Accounting review request failed.");
+  logFailure("Accounting review request failed.", error);
   return json({ error: "La revue comptable est indisponible." }, 503);
 }

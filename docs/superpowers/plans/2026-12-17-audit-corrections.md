@@ -22,17 +22,17 @@ Preuve : un PDF de 15 Mio relu octet pour octet, un envoi tronqué refusé, `tes
 
 ### B. Comptabilité et recherche
 
-- [ ] Avertir avant d'enregistrer une facture déjà présente (même fichier, ou même fournisseur, numéro et total) et avant un paiement qui ressemble à une dépense saisie à la main. L'utilisateur peut confirmer.
-- [ ] Totaux de l'année : recettes, dépenses, solde, détail par catégorie, écritures à vérifier. Les écritures exclues n'y comptent pas.
-- [ ] Filtre par bien et colonne « Bien ».
-- [ ] Export lisible en français, en euros, séparé de la sauvegarde réimportable. Un libellé commençant par `-` ne bloque plus rien.
-- [ ] Payeur visible dans le registre et l'export.
-- [ ] Recherche sur tout l'espace par défaut, par début de mot, sans accent, ou par montant seul ; les liens ouvrent la bonne année et le bon chantier.
+- [x] Avertir avant d'enregistrer une facture déjà présente (même fichier, ou même fournisseur, numéro et total) et avant un paiement qui ressemble à une dépense saisie à la main. L'utilisateur peut confirmer.
+- [x] Totaux de l'année : recettes, dépenses, solde, détail par catégorie, écritures à vérifier. Les écritures exclues n'y comptent pas.
+- [x] Filtre par bien et colonne « Bien ».
+- [x] Export lisible en français, en euros, séparé de la sauvegarde réimportable. Un libellé commençant par `-` ne bloque plus rien.
+- [x] Payeur visible dans le registre et l'export.
+- [x] Recherche sur tout l'espace par défaut, par début de mot, sans accent, ou par montant seul ; les liens ouvrent la bonne année et le bon chantier.
 
 ### C. Page Comptabilité
 
-- [ ] Onglets Écritures, Factures et Réglages ; onglet, année et bien conservés dans l'adresse.
-- [ ] Une action principale par ligne, le reste replié ; lignes en fiches sur téléphone.
+- [x] Onglets Écritures, Factures et Réglages ; onglet, année et bien conservés dans l'adresse.
+- [x] Une action principale par ligne, le reste replié ; lignes en fiches sur téléphone.
 
 Preuve : avec 7 factures et 15 écritures, aucune table ne déborde à 390 px et l'onglet ouvert tient en moins de la moitié de la hauteur mesurée avant (8,9 écrans à 1300 px).
 

@@ -67,6 +67,12 @@ const MAX_LITELLM_PAGES = 20;
 // Sharpest first. A long document falls back to a lighter rendering that fits the size limit.
 const AI_PAGE_RENDERINGS = [{ scale: 2, quality: 0.85 }, { scale: 1.5, quality: 0.78 }];
 
+/** PDF.js explains its failures in English. */
+function refusePdf(cause: unknown): never {
+  const locked = cause instanceof Error && cause.name === "PasswordException";
+  throw new Error(locked ? "Ce PDF est protégé par un mot de passe. Enregistrez-en une copie sans mot de passe." : "Ce PDF est illisible ou abîmé. Vérifiez le fichier.", { cause });
+}
+
 /** Sends page images to the configured agent. Callers run it on a user action, or when the administrator chose the automatic mode. */
 export async function extractInvoiceWithLiteLLM(file: File, workspaceId: string): Promise<InvoiceOcrResult> {
   if (!file.size || file.size > MAX_FILE_BYTES) throw new Error("Le fichier doit faire entre 1 octet et 25 Mio.");
@@ -75,7 +81,7 @@ export async function extractInvoiceWithLiteLLM(file: File, workspaceId: string)
     const pdfjs = await import("pdfjs-dist");
     pdfjs.GlobalWorkerOptions.workerSrc = `${window.location.origin}/ocr/pdf.worker.min.mjs`;
     const loadingTask = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
-    const pdf = await loadingTask.promise;
+    const pdf = await loadingTask.promise.catch(refusePdf);
     try {
       if (pdf.numPages > MAX_LITELLM_PAGES) throw new Error(`Le PDF dépasse la limite de ${MAX_LITELLM_PAGES} pages pour l’agent IA.`);
       let rendered: string[] | null = null;
@@ -197,7 +203,7 @@ async function recognizePdf(file: File, onProgress: (message: string) => void) {
     cMapPacked: true,
     standardFontDataUrl: `${window.location.origin}/ocr/standard_fonts/`,
   });
-  const pdf = await loadingTask.promise;
+  const pdf = await loadingTask.promise.catch(refusePdf);
   if (pdf.numPages > MAX_PDF_PAGES) {
     await loadingTask.destroy();
     throw new Error(`Le PDF dépasse la limite de ${MAX_PDF_PAGES} pages pour l’OCR automatique.`);
