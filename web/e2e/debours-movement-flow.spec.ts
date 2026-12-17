@@ -156,3 +156,22 @@ test("a payment wrongly given to the mandatary is corrected from the pot", async
   await expect(pot).toContainText("Personne ne doit d’argent");
   await expect(pot.getByRole("img", { name: /Dépenses du chantier/ })).toHaveAccessibleName(/propriétaire, hors débours 69,07\s€, Payé par le mandataire, en débours 0,00\s€/);
 });
+
+test("a refused project export is explained in the page, then the archive downloads", async ({ page }) => {
+  await mockProject(page, []);
+  let refused = true;
+  await page.route("**/api/projects/project-test/export", (route) => refused
+    ? route.fulfill({ status: 422, json: { error: "L’export dépasse la limite de 100 Mio." } })
+    : route.fulfill({ body: "archive", contentType: "application/zip", headers: { "Content-Disposition": "attachment; filename*=UTF-8''Chantier-d%C3%A9t%C3%A9.zip" } }));
+  await page.goto("/chantiers?projectId=project-test");
+  const link = page.getByRole("link", { name: /export complet du chantier/ });
+  await link.click();
+  await expect(page.getByRole("alert").filter({ hasText: "limite de 100 Mio" })).toBeVisible();
+  await expect(link).toBeVisible();
+
+  refused = false;
+  const download = page.waitForEvent("download");
+  await link.click();
+  expect((await download).suggestedFilename()).toBe("Chantier-dété.zip");
+  await expect(page.getByText("limite de 100 Mio")).toHaveCount(0);
+});

@@ -19,7 +19,8 @@ export function createZip(entries: ZipEntry[]) {
     if (filename.length > 0xffff || entry.bytes.byteLength > 0xffffffff || offset > 0xffffffff) {
       throw new Error("Project archive exceeds ZIP format limits.");
     }
-    const data = Buffer.from(entry.bytes);
+    // A view, not a copy: an archive can hold 100 MiB of documents.
+    const data = Buffer.from(entry.bytes.buffer, entry.bytes.byteOffset, entry.bytes.byteLength);
     const crc = crc32(data);
     const local = Buffer.alloc(30 + filename.length);
     local.writeUInt32LE(0x04034b50, 0);

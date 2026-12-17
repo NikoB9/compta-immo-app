@@ -12,6 +12,7 @@ import { basisLabel, LINE_AMOUNTS_WARNING, LinesTotalCheck, quantityLabel } from
 import InvitationLink, { type CreatedInvitation } from "../invitation-link";
 import { InvoiceReaderStatus, ocrPayload, useInvoiceReader } from "../invoice-reader";
 import { centsInput, requestJson } from "../request-json";
+import ProjectExportLink from "./project-export-link";
 import PotOverview, { type PotSummary } from "./pot-overview";
 import type { Building, Project, ReusableProfile } from "./project-types";
 import type { Invitation } from "@/server/ledger/people";
@@ -636,7 +637,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
           </form>
           <p>Un chantier clôturé reste consultable. Les formulaires d’ajout sont masqués jusqu’à sa réouverture.</p>
         </details>}
-        <p><a href={`/api/projects/${encodeURIComponent(selectedProject.id)}/export`}>Télécharger l&apos;export complet du chantier (ZIP)</a></p>
+        <ProjectExportLink projectId={selectedProject.id} />
       </section>
       {error && <p role="alert" className="ledger-error">{error}</p>}
       {message && <p role="status">{message}</p>}

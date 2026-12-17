@@ -4,6 +4,8 @@ import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth
 import { detectDocumentMediaType, PrivateDocumentError, readPrivateDocument } from "@/server/documents/private-store";
 import { MAX_SIGNATURE_IMAGE_BYTES, type SignatureImageMediaType } from "@/server/mandate-signature-image";
 import { mandateDataSha256, mandateTemplateVersion, renderMandatePdf, type MandatePdfData } from "@/server/mandate-pdf";
+import { contentDisposition } from "@/server/http/content-disposition";
+import { logFailure } from "@/server/http/log-failure";
 import { createZip, type ZipEntry } from "@/server/project-export-zip";
 import { isUuid, LedgerRequestError } from "@/server/ledger/repository";
 
@@ -13,6 +15,17 @@ const MAX_ARCHIVE_ITEMS = 100;
 const MAX_ROWS_PER_SECTION = 10_000;
 
 type RouteContext = { params: Promise<{ projectId: string }> };
+type InvoiceRow = {
+  id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null;
+  totalCents: string; reviewStatus: string; documentId: string;
+};
+type MovementRow = {
+  id: string; type: "advance" | "supplier_payment" | "reimbursement" | "supplier_refund" | "return"; occurredOn: string; amountCents: string;
+  invoiceId: string | null; invoiceNumber: string | null; supplierName: string | null; evidenceDocumentId: string | null;
+  paidInCash: boolean; note: string | null; receivedBy: Party | null; paidBy: Party | null;
+  financialEntryId: string | null; entryStatus: string | null;
+};
+type Party = "owner" | "mandatary" | "other";
 type DocumentRow = { id: string; object_key: string; original_filename: string; media_type: string; byte_size: string; sha256: string };
 
 export async function GET(request: Request, { params }: RouteContext) {
@@ -21,17 +34,18 @@ export async function GET(request: Request, { params }: RouteContext) {
     if (!isUuid(projectId)) throw new LedgerRequestError("Chantier introuvable.", 404);
 
     const data = await withAuthenticatedActor(request, async (client) => {
-      const project = await client.query<{ id: string; name: string; status: string; address: string }>(
+      // Row security hides the address, the accounting entries and their status from a guest: those stay empty.
+      const project = await client.query<{ id: string; name: string; status: string; address: string | null }>(
         `SELECT p.id, p.name, p.status,
-                concat_ws(', ', b.address_line1, b.postal_code || ' ' || b.locality) AS address
+                NULLIF(concat_ws(', ', b.address_line1, b.postal_code || ' ' || b.locality), '') AS address
          FROM app.construction_project p
-         JOIN app.building_address b ON b.workspace_id = p.workspace_id AND b.id = p.building_id
+         LEFT JOIN app.building_address b ON b.workspace_id = p.workspace_id AND b.id = p.building_id
          WHERE p.id = $1`, [projectId],
       );
       if (!project.rows[0]) throw new LedgerRequestError("Chantier introuvable.", 404);
 
       const [invoices, movements, mandates, documentRows] = await Promise.all([
-        client.query(
+        client.query<InvoiceRow>(
           `SELECT i.id, i.supplier_name AS "supplierName", i.invoice_number AS "invoiceNumber",
                   i.invoice_date::text AS "invoiceDate", i.invoice_total_cents::text AS "totalCents",
                   i.extraction_status AS "reviewStatus", i.invoice_document_id AS "documentId"
@@ -39,13 +53,17 @@ export async function GET(request: Request, { params }: RouteContext) {
            JOIN app.project_document d ON d.workspace_id = i.workspace_id AND d.document_id = i.invoice_document_id
            WHERE d.project_id = $1 AND i.deleted_at IS NULL ORDER BY i.invoice_date NULLS LAST, i.created_at, i.id`, [projectId],
         ),
-        client.query(
+        client.query<MovementRow>(
           `SELECT m.id, m.movement_type AS "type", m.occurred_on::text AS "occurredOn",
                   m.amount_cents::text AS "amountCents", m.invoice_id AS "invoiceId",
                   m.evidence_document_id AS "evidenceDocumentId", m.paid_in_cash AS "paidInCash", m.note,
-                  m.received_by AS "receivedBy", m.financial_entry_id AS "financialEntryId", ip.paid_by AS "paidBy"
+                  m.received_by AS "receivedBy", ip.paid_by AS "paidBy",
+                  i.supplier_name AS "supplierName", i.invoice_number AS "invoiceNumber",
+                  COALESCE(m.financial_entry_id, ip.financial_entry_id) AS "financialEntryId", e.review_status AS "entryStatus"
            FROM app.project_movement m
            LEFT JOIN app.invoice_payment ip ON ip.workspace_id = m.workspace_id AND ip.id = m.invoice_payment_id
+           LEFT JOIN app.supplier_invoice i ON i.workspace_id = m.workspace_id AND i.id = m.invoice_id
+           LEFT JOIN app.financial_entry e ON e.workspace_id = m.workspace_id AND e.id = COALESCE(m.financial_entry_id, ip.financial_entry_id)
            WHERE m.project_id = $1
            ORDER BY m.occurred_on, m.created_at, m.id`, [projectId],
         ),
@@ -158,10 +176,10 @@ export async function GET(request: Request, { params }: RouteContext) {
       return { archive, filename: `${safeName}-${projectId.slice(0, 8)}.zip` };
     });
 
-    return new Response(new Uint8Array(data.archive), {
+    return new Response(data.archive, {
       headers: {
         "Cache-Control": "private, no-store",
-        "Content-Disposition": `attachment; filename="${data.filename}"`,
+        "Content-Disposition": contentDisposition("attachment", data.filename),
         "Content-Length": String(data.archive.byteLength),
         "Content-Type": "application/zip",
         "X-Content-Type-Options": "nosniff",
@@ -172,28 +190,47 @@ export async function GET(request: Request, { params }: RouteContext) {
       return json({ error: error.message }, error.status);
     }
     if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
-    console.error("Project export failed.");
+    logFailure("Project export failed.", error);
     return json({ error: "L’export du chantier est indisponible." }, 503);
   }
 }
 
-function createLedgerCsv(
-  invoices: Array<Record<string, unknown>>,
-  movements: Array<Record<string, unknown>>,
-  evidenceFiles: Array<{ id: string; path: string }>,
-) {
+const MOVEMENT_LABELS: Record<MovementRow["type"], string> = {
+  advance: "avance",
+  supplier_payment: "paiement fournisseur",
+  reimbursement: "remboursement au mandataire",
+  supplier_refund: "remboursement fournisseur",
+  return: "restitution au propriétaire",
+};
+const PARTY_LABELS: Record<Party, string> = { owner: "propriétaire", mandatary: "mandataire", other: "tiers" };
+const STATUS_LABELS: Record<string, string> = { draft: "brouillon", needs_review: "à vérifier", confirmed: "confirmé", excluded: "exclu" };
+
+/** Who gave the money and who received it. Only supplier payments and refunds leave a choice; older ones without it were the mandatary's. */
+function movementParties(movement: MovementRow): [payer: string, recipient: string] {
+  switch (movement.type) {
+    case "advance": case "reimbursement": return [PARTY_LABELS.owner, PARTY_LABELS.mandatary];
+    case "return": return [PARTY_LABELS.mandatary, PARTY_LABELS.owner];
+    case "supplier_payment": return [PARTY_LABELS[movement.paidBy ?? "mandatary"], "fournisseur"];
+    case "supplier_refund": return ["fournisseur", PARTY_LABELS[movement.receivedBy ?? "mandatary"]];
+  }
+}
+
+function movementStatus(movement: MovementRow) {
+  if (!movement.financialEntryId) return "sans écriture comptable";
+  return movement.entryStatus ? STATUS_LABELS[movement.entryStatus] ?? movement.entryStatus : "réservé au propriétaire";
+}
+
+function createLedgerCsv(invoices: InvoiceRow[], movements: MovementRow[], evidenceFiles: Array<{ id: string; path: string }>) {
   const evidence = new Map(evidenceFiles.map((file) => [file.id, file.path]));
   const rows: unknown[][] = [["type", "date", "fournisseur", "référence", "montant_eur", "payé_par", "reçu_par", "écriture_comptable", "statut", "justificatif", "note"]];
-  for (const invoice of invoices) rows.push(["facture", invoice.invoiceDate ?? "", invoice.supplierName, invoice.invoiceNumber ?? "", centsToEuro(invoice.totalCents), "", "", "", invoice.reviewStatus, evidence.get(String(invoice.documentId)) ?? "", ""]);
-  const movementLabels: Record<string, string> = {
-    advance: "avance",
-    supplier_payment: "paiement fournisseur",
-    reimbursement: "remboursement au mandataire",
-    supplier_refund: "remboursement fournisseur",
-    return: "restitution au propriétaire",
-  };
-  for (const movement of movements) rows.push([movementLabels[String(movement.type)] ?? movement.type, movement.occurredOn, "", movement.invoiceId ?? "", centsToEuro(movement.amountCents), movement.paidBy ?? "", movement.receivedBy ?? "", movement.financialEntryId ?? "", "à vérifier", evidence.get(String(movement.evidenceDocumentId)) ?? "", movement.note ?? ""]);
-  return rows.map((row) => row.map(csvCell).join(";")).join("\r\n") + "\r\n";
+  for (const invoice of invoices) rows.push(["facture", invoice.invoiceDate ?? "", invoice.supplierName, invoice.invoiceNumber ?? "", centsToEuro(invoice.totalCents), "", "", "", STATUS_LABELS[invoice.reviewStatus] ?? invoice.reviewStatus, evidence.get(invoice.documentId) ?? "", ""]);
+  for (const movement of movements) {
+    const [payer, recipient] = movementParties(movement);
+    rows.push([MOVEMENT_LABELS[movement.type], movement.occurredOn, movement.supplierName ?? "", movement.invoiceNumber ?? "", centsToEuro(movement.amountCents),
+      payer, recipient, movement.financialEntryId ?? "", movementStatus(movement), evidence.get(movement.evidenceDocumentId ?? "") ?? "", movement.note ?? ""]);
+  }
+  // Excel needs the byte order mark to read the accents.
+  return "\ufeff" + rows.map((row) => row.map(csvCell).join(";")).join("\r\n") + "\r\n";
 }
 
 function centsToEuro(value: unknown) {
