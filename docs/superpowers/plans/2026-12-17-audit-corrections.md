@@ -10,13 +10,13 @@ Les lots A, B et D n'écrivent pas dans les mêmes fichiers et avancent en paral
 
 ### A. Pièces et serveur
 
-- [ ] Accepter réellement 25 Mio : limite du proxy Next relevée, corps incomplet refusé.
-- [ ] Signaler dans Administration les pièces enregistrées dont la taille correspond à une coupure à 10 Mo.
-- [ ] Restaurer une archive qui contient des signatures de profil ; le test CI en contient une.
-- [ ] Export ZIP d'un chantier pour un invité, téléchargement d'un mandat au nom accentué.
-- [ ] Contrôle de santé qui vérifie la base, le dossier des pièces et l'antivirus ; code d'erreur dans les journaux, sans donnée personnelle.
-- [ ] Déploiement : sauvegarde avant migration, image précédente conservée, retour automatique si le contrôle échoue.
-- [ ] Mémoire : limites par service, antivirus arrêté pendant la construction, rechargement simultané désactivé. Journaux Docker limités en taille.
+- [x] Accepter réellement 25 Mio : limite du proxy Next relevée, corps incomplet refusé.
+- [x] Signaler dans Administration les pièces enregistrées dont la taille correspond à une coupure à 10 Mo.
+- [x] Restaurer une archive qui contient des signatures de profil ; le test CI en contient une.
+- [x] Export ZIP d'un chantier pour un invité, téléchargement d'un mandat au nom accentué.
+- [x] Contrôle de santé qui vérifie la base, le dossier des pièces et l'antivirus ; code d'erreur dans les journaux, sans donnée personnelle.
+- [x] Déploiement : sauvegarde avant migration, image précédente conservée, retour automatique si le contrôle échoue.
+- [x] Mémoire : limites par service, antivirus arrêté pendant la construction, rechargement simultané désactivé. Journaux Docker limités en taille.
 
 Preuve : un PDF de 15 Mio relu octet pour octet, un envoi tronqué refusé, `test-restore.sh` vert, un déploiement en échec simulé qui remet l'ancienne image.
 
@@ -38,8 +38,8 @@ Preuve : avec 7 factures et 15 écritures, aucune table ne déborde à 390 px et
 
 ### D. Copie vers OneDrive
 
-- [ ] Connexion par code depuis Administration, réservée au propriétaire. Accès limité au dossier de l'application dans OneDrive. Jeton chiffré avec `SETTINGS_ENCRYPTION_KEY`.
-- [ ] Copie à sens unique des pièces et d'un registre par année. Manuelle par défaut, quotidienne au choix. Aucune suppression n'est répercutée et un fichier déjà copié n'est pas renvoyé.
+- [x] Connexion par code depuis Administration, réservée au propriétaire. Accès limité au dossier de l'application dans OneDrive. Jeton chiffré avec `SETTINGS_ENCRYPTION_KEY`.
+- [x] Copie à sens unique des pièces et d'un registre par année. Manuelle par défaut, quotidienne au choix. Aucune suppression n'est répercutée et un fichier déjà copié n'est pas renvoyé.
 
 Preuve : parcours complet contre un faux service Microsoft. L'essai avec un vrai compte attend l'identifiant d'application du propriétaire.
 
