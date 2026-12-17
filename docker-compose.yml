@@ -13,7 +13,7 @@ services:
     restart: unless-stopped
     logging: *logging
     # 128 MiB of shared buffers, at most 5 connections from the app, and pg_dump.
-    mem_limit: 384m
+    mem_limit: 320m
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-compta}
       POSTGRES_USER: ${POSTGRES_ADMIN_USER:?Set POSTGRES_ADMIN_USER in infra/deploy/.env}
@@ -69,8 +69,8 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     logging: *logging
-    # A project export can hold 100 MiB of documents and is built in memory.
-    mem_limit: 640m
+    # A project export of 100 MiB is built in memory and needs about 600 MiB in all.
+    mem_limit: 704m
     environment:
       APP_BASE_URL: ${APP_BASE_URL:?Set APP_BASE_URL in infra/deploy/.env}
       CLOUDFLARE_ACCESS_AUD: ${CLOUDFLARE_ACCESS_AUD:?Set CLOUDFLARE_ACCESS_AUD in infra/deploy/.env}
