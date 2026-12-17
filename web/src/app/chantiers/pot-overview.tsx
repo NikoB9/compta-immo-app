@@ -5,13 +5,9 @@ import { formatEuroCents } from "../../../../packages/domain/src/money.js";
 import { describePot, mandateCeilings } from "../../../../packages/domain/src/pot-overview.js";
 import type { reconcileDebours } from "../../../../packages/domain/src/reconcile-debours.js";
 import { centsInput } from "../request-json";
+import type { Mandate, Movement } from "./project-detail";
 
 export type PotSummary = ReturnType<typeof reconcileDebours>;
-type PotMandate = {
-  id: string; title: string; status?: string; imported?: boolean; archivedAt?: string | null; amountLimitCents?: number | null;
-  amountLimitReviewStatus?: string | null; mandateData: { amountLimitCents: number | null } | null;
-};
-type PotPayment = { id: string; paymentId: string | null; invoiceId: string | null; occurredOn: string; amountCents: number; supplierName: string | null; paidBy: string };
 /** The color belongs to the meaning, so a part keeps its color when another one is missing. */
 type Part = { label: string; cents: number; tone: "mandatary" | "due" | "owner" | "other" | "rest" };
 
@@ -32,12 +28,12 @@ function SplitBar({ title, parts }: { title: string; parts: Part[] }) {
   </>;
 }
 
-export default function PotOverview({ projectId, projectName, summary, mandates, payments, unpaidCents, canEdit, canAdd, busy, today, error, message, onMovement, onPaidByOwner }: {
-  projectId: string; projectName: string; summary: PotSummary; mandates: PotMandate[]; payments: PotPayment[]; unpaidCents: number;
-  canEdit: boolean; canAdd: boolean; busy: boolean; today: string; error: string; message: string;
+export default function PotOverview({ projectId, projectName, summary, mandates, payments, unpaidCents, canEdit, canAdd, busy, today, feedback, onMovement, onPaidByOwner }: {
+  projectId: string; projectName: string; summary: PotSummary; mandates: Mandate[] | null; payments: Movement[]; unpaidCents: number;
+  canEdit: boolean; canAdd: boolean; busy: boolean; today: string; feedback: { kind: "success" | "error"; text: string } | null;
   onMovement: (event: FormEvent<HTMLFormElement>) => void; onPaidByOwner: (invoiceId: string, paymentId: string) => void;
 }) {
-  const { validated, pending } = mandateCeilings(mandates);
+  const { validated, pending } = mandateCeilings(mandates ?? []);
   const pot = describePot(summary, validated);
   const mandataryPayments = payments.filter((payment) => payment.paidBy === "mandatary");
   const owed = summary.ownerOwesMandataryCents;
@@ -48,10 +44,6 @@ export default function PotOverview({ projectId, projectName, summary, mandates,
     { label: "Payé par un tiers", cents: summary.supplierPaymentsFromOtherCents, tone: "other" },
     { label: "Factures restant à payer", cents: unpaidCents, tone: "rest" },
   ];
-  const used: Part[] = [
-    { label: "Dépensé et déjà remboursé ou avancé", cents: pot.settledCents, tone: "mandatary" },
-    { label: "Dépensé et à rembourser", cents: pot.toReimburseCents, tone: "due" },
-  ];
 
   return <section className="ledger-panel" aria-labelledby="debours-balance-title">
     <h2 id="debours-balance-title">Situation du pot de débours — {projectName}</h2>
@@ -61,8 +53,7 @@ export default function PotOverview({ projectId, projectName, summary, mandates,
         : held > 0
           ? <>Le mandataire détient encore <strong>{formatEuroCents(held)}</strong> au propriétaire. Cette somme reste à dépenser ou à rendre.</>
           : <>Les comptes sont à jour. Personne ne doit d’argent.</>}</p>
-      {error && <p role="alert" className="ledger-error">{error}</p>}
-      {message && <p role="status">{message}</p>}
+      {feedback && <p role={feedback.kind === "error" ? "alert" : "status"} className={feedback.kind === "error" ? "ledger-error" : undefined}>{feedback.text}</p>}
     </div>
 
     {owed > 0 && mandataryPayments.length > 0 && <div className="pot-reason">
@@ -72,6 +63,7 @@ export default function PotOverview({ projectId, projectName, summary, mandates,
         {canEdit && payment.invoiceId && payment.paymentId && <button type="button" className="secondary-button" disabled={busy}
           aria-label={`Le propriétaire a payé les ${formatEuroCents(payment.amountCents)} du ${payment.occurredOn}`}
           onClick={() => onPaidByOwner(payment.invoiceId!, payment.paymentId!)}>Non, le propriétaire a payé</button>}
+        {canEdit && !payment.paymentId && "Ancien paiement, sans payeur enregistré. Si le propriétaire a payé, annulez-le dans « Mouvements », puis saisissez-le à nouveau."}
       </li>)}</ul>
       {canAdd && <details>
         <summary>Le mandataire a été remboursé</summary>
@@ -87,11 +79,15 @@ export default function PotOverview({ projectId, projectName, summary, mandates,
 
     <h3>Ce que le mandat autorise</h3>
     {pot.ceilingCents === null || pot.availableCents === null
-      ? <p>Aucun mandat validé. Dépensé par le mandataire : <strong>{formatEuroCents(pot.usedCents)}</strong>.</p>
+      ? <p>{mandates ? "Aucun mandat validé." : "Le plafond s’affiche après le chargement des mandats."} Dépensé par le mandataire : <strong>{formatEuroCents(pot.usedCents)}</strong>.</p>
       : <>
         <p>Plafond validé : <strong>{formatEuroCents(pot.ceilingCents)}</strong>. Utilisé : <strong>{formatEuroCents(pot.usedCents)}</strong>. Reste disponible : <strong>{formatEuroCents(pot.availableCents)}</strong>.</p>
         {pot.exceededCents > 0 && <p role="alert" className="ledger-error">Le plafond est dépassé de {formatEuroCents(pot.exceededCents)}.</p>}
-        <SplitBar title="Utilisation du mandat" parts={[...used, { label: "Disponible", cents: pot.availableCents, tone: "rest" }]} />
+        <SplitBar title="Utilisation du mandat" parts={[
+          { label: "Dépensé et déjà remboursé ou avancé", cents: pot.settledCents, tone: "mandatary" },
+          { label: "Dépensé et à rembourser", cents: pot.toReimburseCents, tone: "due" },
+          { label: "Disponible", cents: pot.availableCents, tone: "rest" },
+        ]} />
       </>}
     {validated.length > 0 && <ul>{validated.map(({ mandate, ceilingCents }) => <li key={mandate.id}>
       <a href={`/api/projects/${encodeURIComponent(projectId)}/mandates/${encodeURIComponent(mandate.id)}/pdf?inline=1`} target="_blank" rel="noreferrer">{mandate.title}</a> : {formatEuroCents(ceilingCents ?? 0)}, {mandate.status === "signed" ? "signé par les deux parties" : "montant validé"}

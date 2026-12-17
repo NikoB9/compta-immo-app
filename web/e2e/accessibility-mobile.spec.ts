@@ -737,7 +737,7 @@ test("the pot explains its debt and shows the spending of every invoice, listed 
   await openMobileProject(page);
   const pot = page.getByRole("region", { name: /Situation du pot de débours/ });
   await expect(pot).toContainText("Le propriétaire doit 25,00 € au mandataire");
-  await expect(pot).toContainText(/Fournisseur fictif.* : 25,00 € le 2026-12-03/);
+  await expect(pot).toContainText(/Fournisseur fictif.* : 25,00\s€ le 2026-12-03/);
   // 100,00 € left on the visible invoice and 80,00 € on the one outside the filter.
   await expect(pot.getByRole("img", { name: /Dépenses du chantier/ })).toHaveAccessibleName(/Payé par le mandataire, en débours 25,00\s€.*Factures restant à payer 180,00\s€/);
   const invoiceRow = page.getByRole("region", { name: /^Factures \(/ }).getByRole("row", { name: /TEST-2026-001/ }).first();

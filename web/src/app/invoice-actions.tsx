@@ -100,7 +100,7 @@ export function InvoiceProjectChange({ invoiceId, workspaceId, projectId, projec
 }
 
 export const PAYERS = { owner: "le propriétaire", mandatary: "le mandataire", other: "un tiers" } as const;
-export type InvoicePayment = { id: string; paidOn: string; amountCents: number; paidBy: keyof typeof PAYERS };
+export type InvoicePayment = { id: string; paidOn: string; amountCents: number; paidBy: keyof typeof PAYERS; readOnly?: boolean };
 
 /** No payer is selected in advance: a wrong guess creates a debt that does not exist. */
 export function PayerSelect({ label = "Payé par", current }: { label?: string; current?: InvoicePayment["paidBy"] }) {
@@ -123,7 +123,7 @@ export function InvoicePayments({ invoiceId, workspaceId, payments, busy, run }:
   if (!payments.length) return null;
   return <ul>{payments.map((payment) => <li key={payment.id}>
     {formatEuroCents(payment.amountCents)} le {payment.paidOn}, par {PAYERS[payment.paidBy]}{" "}
-    <button type="button" className="secondary-button" disabled={busy} aria-label={`Annuler le paiement de ${formatEuroCents(payment.amountCents)} du ${payment.paidOn}`} onClick={() => {
+    {!payment.readOnly && <><button type="button" className="secondary-button" disabled={busy} aria-label={`Annuler le paiement de ${formatEuroCents(payment.amountCents)} du ${payment.paidOn}`} onClick={() => {
       if (!window.confirm(`Annuler le paiement de ${formatEuroCents(payment.amountCents)} du ${payment.paidOn} ? Son écriture comptable et son mouvement de chantier seront supprimés.`)) return;
       run(async () => {
         await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoiceId)}/payments`, "DELETE", { workspaceId, paymentId: payment.id });
@@ -139,6 +139,6 @@ export function InvoicePayments({ invoiceId, workspaceId, payments, busy, run }:
         <PayerSelect key={payment.paidBy} label="Payé en réalité par" current={payment.paidBy} />
         <button disabled={busy}>Enregistrer le payeur</button>
       </form>
-    </details>
+    </details></>}
   </li>)}</ul>;
 }

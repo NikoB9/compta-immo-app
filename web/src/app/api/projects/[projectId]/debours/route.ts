@@ -498,7 +498,7 @@ function parseMovement(body: Record<string, unknown>) {
   if (type !== "supplier_payment" && body.paidBy !== undefined) throw new LedgerRequestError("Seul un paiement fournisseur a un payeur à renseigner.", 422);
   // A guess here would turn a purchase made by the owner into a debt to the mandatary.
   if (type === "supplier_payment" && body.paidBy === undefined) throw new LedgerRequestError("Choisissez qui a payé la facture.", 422);
-  const paidBy = body.paidBy === "owner" || body.paidBy === "mandatary" || body.paidBy === "other" ? body.paidBy : "mandatary";
+  const paidBy = body.paidBy === "owner" || body.paidBy === "mandatary" || body.paidBy === "other" ? body.paidBy : null;
   if (body.receivedBy !== undefined && body.receivedBy !== "owner" && body.receivedBy !== "mandatary" && body.receivedBy !== "other") {
     throw new LedgerRequestError("Destinataire du remboursement invalide.", 422);
   }

@@ -18,7 +18,7 @@ import type { Invitation } from "@/server/ledger/people";
 
 type InvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: string | null; source: "native_pdf_text" | "local_ocr" | "litellm" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
 type Invoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number; documentId: string; extractionStatus: "needs_review" | "confirmed"; lineItems: InvoiceLine[] };
-type Movement = {
+export type Movement = {
   id: string; movementType: string; occurredOn: string; amountCents: number; invoiceId: string | null;
   evidenceDocumentId: string | null; paidInCash: boolean; note: string | null; supplierName: string | null;
   invoiceNumber: string | null; invoiceTotalCents: number | null; invoiceDocumentId: string | null;
@@ -30,7 +30,7 @@ type Movement = {
 };
 const INVITATION_LABELS: Record<Invitation["status"], string> = { pending: "Lien pas encore ouvert", opened: "Connectée, invitation à accepter", expired: "Expirée", revoked: "Révoquée", accepted: "Acceptée" };
 type ProjectInvitation = { id: string; email: string; expiresAt: string; status: Invitation["status"]; createdAt: string; userId: string | null };
-type Mandate = {
+export type Mandate = {
   id: string; title: string; status?: "imported" | "draft" | "to_sign" | "signed"; imported?: boolean; archivedAt?: string | null; sourceDocumentId?: string | null; originalFilename?: string | null; createdAt?: string; amountLimitCents?: number | null; amountLimitReviewStatus?: "needs_review" | "confirmed" | null; amountLimitEvidence?: string | null; mandateData: {
     parties: Record<"mandant" | "mandataire", {
       name: string; email: string; address: string; partyStatus?: "individual" | "professional";
@@ -41,6 +41,7 @@ type Mandate = {
   } | null; contentSha256: string | null; yourPartyRole: "mandant" | "mandataire" | null;
   signatures: Array<{ partyRole: "mandant" | "mandataire"; signerEmail: string; signerName: string; signedAt: string; signatureImageDocumentId: string | null }>;
 };
+type MovementFeedback = { source: "pot" | "form"; kind: "success" | "error"; text: string };
 type MandateData = NonNullable<Mandate["mandateData"]> & { version: 2 };
 type Detail = {
   project: Project;
@@ -125,9 +126,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [movementMessage, setMovementMessage] = useState("");
-  const [movementError, setMovementError] = useState("");
-  const [movementSource, setMovementSource] = useState<"pot" | "form">("form");
+  const [movementFeedback, setMovementFeedback] = useState<MovementFeedback | null>(null);
   const [invoiceSearch, setInvoiceSearch] = useState("");
   const [invoiceMin, setInvoiceMin] = useState("");
   const [invoiceMax, setInvoiceMax] = useState("");
@@ -138,6 +137,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
   const [inviteEmail, setInviteEmail] = useState("");
   const [createdInvitation, setCreatedInvitation] = useState<CreatedInvitation | null>(null);
   const [mandates, setMandates] = useState<Mandate[]>([]);
+  const [mandatesLoaded, setMandatesLoaded] = useState(false);
   const [mandateBusyKeys, setMandateBusyKeys] = useState<Set<string>>(() => new Set());
   const [mandateFeedback, setMandateFeedback] = useState<{ key: string; kind: "success" | "error"; text: string } | null>(null);
   const [includeArchivedMandates, setIncludeArchivedMandates] = useState(false);
@@ -174,7 +174,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
   useEffect(() => {
     let active = true;
     requestJson<Mandate[]>(`/api/projects/${encodeURIComponent(projectId)}/mandates${includeArchivedMandates && selectedProject.can_edit ? "?includeArchived=1" : ""}`).then((result) => {
-      if (active) setMandates(result);
+      if (active) { setMandates(result); setMandatesLoaded(true); }
     }).catch((cause) => {
       if (active) setError(cause instanceof Error ? cause.message : "Mandats indisponibles.");
     });
@@ -335,19 +335,18 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
 
   async function addMovement(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setMovementError("");
-    setMovementMessage("");
     const form = event.currentTarget;
-    setMovementSource(form.dataset.source === "pot" ? "pot" : "form");
+    const report = (kind: MovementFeedback["kind"], text: string) => setMovementFeedback({ source: form.dataset.source === "pot" ? "pot" : "form", kind, text });
+    setMovementFeedback(null);
     const data = new FormData(form);
     const type = String(data.get("type"));
     let amountCents: number;
     try { amountCents = parseEuroToCents(String(data.get("amount"))); if (amountCents <= 0) throw new RangeError(); }
-    catch { setMovementError("Saisissez un montant positif, avec deux décimales au maximum."); return; }
+    catch { report("error", "Saisissez un montant positif, avec deux décimales au maximum."); return; }
     const file = data.get("proof");
     const paidInCash = data.get("paidInCash") === "on";
-    if (paidInCash && file instanceof File && file.size && type !== "supplier_refund") { setMovementError("Ne joignez pas une preuve de virement à un paiement liquide."); return; }
-    if (type === "supplier_refund" && (!(file instanceof File) || !file.size)) { setMovementError("Joignez un justificatif du remboursement réellement reçu."); return; }
+    if (paidInCash && file instanceof File && file.size && type !== "supplier_refund") { report("error", "Ne joignez pas une preuve de virement à un paiement liquide."); return; }
+    if (type === "supplier_refund" && (!(file instanceof File) || !file.size)) { report("error", "Joignez un justificatif du remboursement réellement reçu."); return; }
     const movementRequest = {
       type,
       occurredOn: String(data.get("occurredOn")),
@@ -393,8 +392,8 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
       form.reset();
       setMovementType("advance");
       setMovementInvoiceId("");
-      setMovementMessage("Mouvement enregistré. La situation du pot est à jour.");
-    } catch (cause) { setMovementError(cause instanceof Error ? cause.message : "Enregistrement impossible."); }
+      report("success", "Mouvement enregistré. La situation du pot est à jour.");
+    } catch (cause) { report("error", cause instanceof Error ? cause.message : "Enregistrement impossible."); }
     finally { setSaving(false); }
   }
 
@@ -598,23 +597,22 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     finally { setMandateBusyKeys((current) => { const next = new Set(current); next.delete(mandate.id); return next; }); }
   }
 
-  const paidByInvoice = new Map<string, number>();
+  const paymentsByInvoice = new Map<string | null, Movement[]>();
   for (const movement of detail?.movements ?? []) {
-    if (movement.movementType === "supplier_payment" && movement.invoiceId) {
-      paidByInvoice.set(movement.invoiceId, (paidByInvoice.get(movement.invoiceId) ?? 0) + movement.amountCents);
-    }
+    if (movement.movementType !== "supplier_payment") continue;
+    paymentsByInvoice.set(movement.invoiceId, [...paymentsByInvoice.get(movement.invoiceId) ?? [], movement]);
   }
-  const remainingCents = (invoice: { id: string; totalCents: number }) => Math.max(0, invoice.totalCents - (paidByInvoice.get(invoice.id) ?? 0));
+  const remainingCents = (invoice: { id: string; totalCents: number }) =>
+    (paymentsByInvoice.get(invoice.id) ?? []).reduce((remaining, payment) => Math.max(0, remaining - payment.amountCents), invoice.totalCents);
 
   function invoicePaymentCell(invoice: Invoice) {
     const remaining = remainingCents(invoice);
-    const payments = (detail?.movements ?? []).filter((movement) => movement.movementType === "supplier_payment" && movement.invoiceId === invoice.id);
     return <>
       {remaining === 0 ? "Payée" : remaining === invoice.totalCents ? "Pas encore payée" : `Reste ${formatEuroCents(remaining)} à payer`}
-      {selectedProject.can_edit
-        ? <InvoicePayments invoiceId={invoice.id} workspaceId={workspaceId} busy={saving} run={run}
-          payments={payments.flatMap(({ paymentId, occurredOn, amountCents, paidBy }) => paymentId ? [{ id: paymentId, paidOn: occurredOn, amountCents, paidBy }] : [])} />
-        : payments.length > 0 && <ul>{payments.map((payment) => <li key={payment.id}>{formatEuroCents(payment.amountCents)} le {payment.occurredOn}, par {PAYERS[payment.paidBy]}</li>)}</ul>}
+      <InvoicePayments invoiceId={invoice.id} workspaceId={workspaceId} busy={saving} run={run}
+        payments={(paymentsByInvoice.get(invoice.id) ?? []).map(({ id, paymentId, occurredOn, amountCents, paidBy }) => ({
+          id: paymentId ?? id, paidOn: occurredOn, amountCents, paidBy, readOnly: !selectedProject.can_edit || !paymentId,
+        }))} />
     </>;
   }
 
@@ -646,11 +644,11 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
       {!detail && !error && <p role="status">Chargement du chantier.</p>}
 
       {detail && <>
-        <PotOverview projectId={projectId} projectName={selectedProject.name} summary={detail.summary} mandates={mandates}
-          payments={detail.movements.filter((movement) => movement.movementType === "supplier_payment")}
+        <PotOverview projectId={projectId} projectName={selectedProject.name} summary={detail.summary} mandates={mandatesLoaded ? mandates : null}
+          payments={[...paymentsByInvoice.values()].flat()}
           unpaidCents={detail.allInvoices.reduce((total, invoice) => total + remainingCents(invoice), 0)}
           canEdit={selectedProject.can_edit} canAdd={canAdd} busy={saving} today={localToday()}
-          error={movementSource === "pot" ? movementError : ""} message={movementSource === "pot" ? movementMessage : ""}
+          feedback={movementFeedback?.source === "pot" ? movementFeedback : null}
           onMovement={addMovement} onPaidByOwner={(invoiceId, paymentId) => changePayer(invoiceId, workspaceId, paymentId, "owner", run)} />
 
         {canAdd && <section className="ledger-panel" aria-labelledby="add-invoice-title">
@@ -711,8 +709,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
 
         {canAdd && <section className="ledger-panel" aria-labelledby="add-movement-title">
           <h2 id="add-movement-title">Ajouter un mouvement</h2>
-          {movementSource === "form" && movementError && <p role="alert" className="ledger-error">{movementError}</p>}
-          {movementSource === "form" && movementMessage && <p role="status">{movementMessage}</p>}
+          {movementFeedback?.source === "form" && <p role={movementFeedback.kind === "error" ? "alert" : "status"} className={movementFeedback.kind === "error" ? "ledger-error" : undefined}>{movementFeedback.text}</p>}
           <form className="ledger-bar" onSubmit={addMovement}>
             <label>Type<select name="type" value={movementType} onChange={(event) => { setMovementType(event.target.value); if (event.target.value !== "supplier_payment" && event.target.value !== "supplier_refund") setMovementInvoiceId(""); }}>
               {MOVEMENT_TYPES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
