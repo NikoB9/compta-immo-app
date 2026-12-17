@@ -4,7 +4,8 @@ import { once } from "node:events";
 import { connect, type Socket } from "node:net";
 
 const DEFAULT_PORT = 3310;
-const SOCKET_TIMEOUT_MS = 120_000;
+const SCAN_TIMEOUT_MS = 120_000;
+const PING_TIMEOUT_MS = 3_000;
 const STREAM_CHUNK_BYTES = 64 * 1024;
 const MAX_REPLY_BYTES = 8 * 1024;
 const MAX_SCANNED_BYTES = 25 * 1024 * 1024;
@@ -33,7 +34,7 @@ export async function assertDocumentIsClean(bytes: Uint8Array) {
 
   let result: string;
   try {
-    result = await scanStream(host, port, bytes);
+    result = await askScanner(host, port, SCAN_TIMEOUT_MS, (socket) => sendInstream(socket, bytes));
   } catch {
     throw new DocumentScanError("L’analyse antivirus est indisponible ; le fichier n’a pas été enregistré.", 503);
   }
@@ -45,7 +46,16 @@ export async function assertDocumentIsClean(bytes: Uint8Array) {
   throw new DocumentScanError("L’analyse antivirus n’a pas pu valider le fichier.", 503);
 }
 
-function scanStream(host: string, port: number, bytes: Uint8Array) {
+/** For the health check: whether the scanner answers, without sending it a file. */
+export async function assertScannerAnswers() {
+  const host = process.env.DOCUMENT_SCANNER_HOST;
+  if (!host) throw new DocumentScanError("L’analyse antivirus n’est pas configurée.", 503);
+  const port = Number(process.env.DOCUMENT_SCANNER_PORT ?? DEFAULT_PORT);
+  const reply = await askScanner(host, port, PING_TIMEOUT_MS, (socket) => writeWithBackpressure(socket, Buffer.from("zPING\0", "ascii")));
+  if (reply !== "PONG") throw new DocumentScanError("L’antivirus a donné une réponse inattendue.", 503);
+}
+
+function askScanner(host: string, port: number, timeoutMs: number, send: (socket: Socket) => Promise<void>) {
   return new Promise<string>((resolve, reject) => {
     const socket = connect({ host, port });
     let reply = Buffer.alloc(0);
@@ -63,7 +73,7 @@ function scanStream(host: string, port: number, bytes: Uint8Array) {
       }
     };
 
-    socket.setTimeout(SOCKET_TIMEOUT_MS, () => finish(new Error("ClamAV scan timed out.")));
+    socket.setTimeout(timeoutMs, () => finish(new Error("ClamAV did not answer in time.")));
     socket.once("error", (error) => finish(error));
     socket.once("close", () => {
       if (!settled) finish(new Error("ClamAV closed the connection without a verdict."));
@@ -79,8 +89,8 @@ function scanStream(host: string, port: number, bytes: Uint8Array) {
     });
 
     socket.once("connect", () => {
-      void sendInstream(socket, bytes).catch((error: unknown) => {
-        finish(error instanceof Error ? error : new Error("Unable to stream the file to ClamAV."));
+      void send(socket).catch((error: unknown) => {
+        finish(error instanceof Error ? error : new Error("Unable to send the request to ClamAV."));
       });
     });
   });

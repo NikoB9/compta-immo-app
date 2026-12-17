@@ -40,5 +40,6 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|manifest.webmanifest|icons/).*)"],
+  // /api/health answers the container's own health check, which has no Access identity.
+  matcher: ["/((?!api/health$|_next/static|_next/image|favicon.ico|manifest.webmanifest|icons/).*)"],
 };
