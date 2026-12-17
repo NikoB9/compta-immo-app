@@ -1,7 +1,19 @@
+# Docker keeps every log line by default and can fill the disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+# The limits add up to 2816 MiB on a 3 GiB server. The rest is for the system and Docker.
+# A service that grows too much is stopped and restarted alone instead of taking the others down.
 services:
   database:
     image: postgres:18
     restart: unless-stopped
+    logging: *logging
+    # 128 MiB of shared buffers, at most 5 connections from the app, and pg_dump.
+    mem_limit: 384m
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-compta}
       POSTGRES_USER: ${POSTGRES_ADMIN_USER:?Set POSTGRES_ADMIN_USER in infra/deploy/.env}
@@ -36,9 +48,16 @@ services:
   clamav:
     image: clamav/clamav:1.5.5
     restart: unless-stopped
+    logging: *logging
+    # The signatures alone take more than 1.2 GiB.
+    mem_limit: 1792m
     environment:
       CLAMAV_NO_MILTERD: "true"
       CLAMD_CONF_StreamMaxLength: 32M
+      # Both defaults load a second copy of the signatures, which needs 2.4 GiB for a moment.
+      # Without them, uploads wait while the daily update is loaded.
+      CLAMD_CONF_ConcurrentDatabaseReload: "no"
+      FRESHCLAM_CONF_TestDatabases: "no"
     volumes:
       - clamav_signatures:/var/lib/clamav
     networks:
@@ -49,6 +68,9 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    logging: *logging
+    # A project export can hold 100 MiB of documents and is built in memory.
+    mem_limit: 640m
     environment:
       APP_BASE_URL: ${APP_BASE_URL:?Set APP_BASE_URL in infra/deploy/.env}
       CLOUDFLARE_ACCESS_AUD: ${CLOUDFLARE_ACCESS_AUD:?Set CLOUDFLARE_ACCESS_AUD in infra/deploy/.env}
@@ -68,8 +90,9 @@ services:
     depends_on:
       database:
         condition: service_healthy
+      # The site stays readable without the antivirus. It only refuses new files.
       clamav:
-        condition: service_healthy
+        condition: service_started
     networks:
       - private
     security_opt:
@@ -81,9 +104,10 @@ services:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.status === 401 ? 0 : 1)).catch(() => process.exit(1))"
+        # An image older than /api/health answers 401 there. It must stay healthy when a deployment puts it back.
+        - "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit([200, 401].includes(r.status) ? 0 : 1)).catch(() => process.exit(1))"
       interval: 30s
-      timeout: 5s
+      timeout: 10s
       retries: 3
       start_period: 30s
 
