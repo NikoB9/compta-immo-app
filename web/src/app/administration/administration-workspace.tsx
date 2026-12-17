@@ -6,6 +6,7 @@ import InvitationLink, { type CreatedInvitation } from "../invitation-link";
 import { requestJson } from "../request-json";
 import { useRefreshOnReturn } from "../use-refresh-on-return";
 import AiReadingSettings from "./ai-reading-settings";
+import OneDriveSettings from "./onedrive-settings";
 import type { Account, Invitation } from "@/server/ledger/people";
 import UserSheet from "./user-sheet";
 
@@ -140,6 +141,7 @@ export default function AdministrationWorkspace() {
     </section>
 
     {workspace.role === "owner" && <AiReadingSettings key={workspaceId} workspaceId={workspaceId} />}
+    {workspace.role === "owner" && <OneDriveSettings key={`onedrive-${workspaceId}`} workspaceId={workspaceId} />}
   </>;
 }
 
