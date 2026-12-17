@@ -75,7 +75,9 @@ Global search: owners search their whole workspace by default and can narrow to 
 
 - The public GitHub repository contains source and generic docs only. It never contains real names, emails, addresses, invoices, mandates, signatures, balances, database files, backups, secrets or production logs.
 - PostgreSQL and private object storage run on the operator's server infrastructure outside GitHub.
-- External storage connectors are provider adapters: Microsoft first (OneDrive or SharePoint pending account type), Google Drive and configurable SFTP later. Per-folder policy can be manual, automatic or scheduled; manual is default; conflicts are resolved explicitly; deletes never propagate implicitly.
+- External storage connectors are provider adapters: OneDrive first (personal, work or school account), Google Drive and configurable SFTP later. Copies are manual by default or daily; conflicts are resolved explicitly; deletes never propagate.
+
+Current implementation: the owner connects OneDrive from Administration with a code typed on Microsoft's site, using the application ID of their own Microsoft registration. The app can reach only its own folder there. It copies, one way, every invoice, payment or movement proof, ledger attachment, signed or imported mandate, and two CSV files per year, a readable ledger and a backup that can be imported back, under `year/property or project`. A document already copied is not sent again and keeps its first name. A file that the owner edits, renames or removes in OneDrive is left alone; an explicit action sends the missing ones again. The yearly ledger file is replaced when the entries change. A copy runs in the server, survives the closing of the page, and resumes after a restart.
 
 ## Initial technical choices
 

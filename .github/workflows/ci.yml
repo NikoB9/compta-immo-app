@@ -74,6 +74,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f infra/postgres/tests/project_invitation_acceptance.sql
           psql -v ON_ERROR_STOP=1 -f infra/postgres/tests/user_administration.sql
           psql -v ON_ERROR_STOP=1 -f infra/postgres/tests/ai_reading_settings.sql
+          psql -v ON_ERROR_STOP=1 -f infra/postgres/tests/external_storage.sql
 
   web:
     name: Web checks

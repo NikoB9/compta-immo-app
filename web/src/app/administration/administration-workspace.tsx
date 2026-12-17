@@ -7,6 +7,7 @@ import { requestJson } from "../request-json";
 import { useRefreshOnReturn } from "../use-refresh-on-return";
 import AiReadingSettings from "./ai-reading-settings";
 import IncompleteDocuments from "./incomplete-documents";
+import OneDriveSettings from "./onedrive-settings";
 import type { Account, Invitation } from "@/server/ledger/people";
 import UserSheet from "./user-sheet";
 
@@ -142,6 +143,7 @@ export default function AdministrationWorkspace() {
     </section>
 
     {workspace.role === "owner" && <AiReadingSettings key={workspaceId} workspaceId={workspaceId} />}
+    {workspace.role === "owner" && <OneDriveSettings key={`onedrive-${workspaceId}`} workspaceId={workspaceId} />}
   </>;
 }
 
