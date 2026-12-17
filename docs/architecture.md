@@ -61,7 +61,7 @@ The browser first extracts each PDF page's native text with PDF.js. It renders o
 
 The OCR/PDF workers, WASM cores, French model, PDF CMaps, and standard fonts are copied from pinned npm packages into ignored build output under `web/public/ocr`. This keeps OCR assets same-origin and avoids sending invoice contents to an external OCR service. Deployments must run the asset-copy lifecycle script before serving the app.
 
-Invoice search is executed on the server within the selected workspace or shared project. French full-text GIN indexes cover supplier/reference, product/service descriptions, OCR text and ledger descriptions; B-tree indexes cover invoice totals and line totals. Amount and date filters bound the results. Project debours totals remain computed separately from search results.
+Invoice search is executed on the server within the selected workspace or shared project. `app_private.fold_text` removes accents and case, like `foldText` in the domain package, and each search term must match the start of a word. The folded OCR text is a stored generated column, because folding it at each search takes seconds. The search scans the rows of one workspace and no longer uses the French full-text indexes of migration 0018. Amount and date filters bound the results. Project debours totals remain computed separately from search results.
 
 
 ## Project debours

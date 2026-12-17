@@ -2,7 +2,7 @@ import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { parseEuroToCents } from "../../../../../packages/domain/src/money.js";
 import { parseSearchQuery, searchExcerpt } from "../../../../../packages/domain/src/search.js";
-import { foldSql, termsSql } from "@/server/ledger/search-sql";
+import { termsSql } from "@/server/ledger/search-sql";
 import { isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -57,7 +57,7 @@ export async function GET(request: Request) {
       const invoiceParams: unknown[] = [workspaceId, projectId, minCents, maxCents, dateFrom, dateTo];
       const invoices = await client.query(
         `WITH latest_ocr AS (
-           SELECT DISTINCT ON (workspace_id, invoice_id) workspace_id, invoice_id, recognized_text, status
+           SELECT DISTINCT ON (workspace_id, invoice_id) workspace_id, invoice_id, recognized_text, folded_text, status
            FROM app.invoice_extraction_run
            WHERE workspace_id = $1 AND status IN ('completed', 'needs_review')
            ORDER BY workspace_id, invoice_id, created_at DESC, id DESC
@@ -85,8 +85,8 @@ export async function GET(request: Request) {
            FROM app.invoice_line_item li WHERE li.workspace_id = i.workspace_id AND li.invoice_id = i.id
          ) lines ON true
          -- OFFSET 0 keeps the folded text from being computed again for each word.
-         CROSS JOIN LATERAL (SELECT ${foldSql(`concat_ws(' ', i.supplier_name, i.invoice_number, b.label, b.address_line1, b.postal_code, b.locality,
-           u.unit_ref, p.name, sd.original_filename, array_to_string(lines.descriptions, ' '), o.recognized_text)`)} AS folded OFFSET 0) text
+         CROSS JOIN LATERAL (SELECT app_private.fold_text(concat_ws(' ', i.supplier_name, i.invoice_number, b.label, b.address_line1, b.postal_code, b.locality,
+           u.unit_ref, p.name, sd.original_filename, array_to_string(lines.descriptions, ' '))) || COALESCE(o.folded_text, '') AS folded OFFSET 0) text
          WHERE i.workspace_id = $1 AND i.deleted_at IS NULL
            AND ($2::uuid IS NULL OR EXISTS (
              SELECT 1 FROM app.project_document pd WHERE pd.workspace_id = i.workspace_id
@@ -122,8 +122,8 @@ export async function GET(request: Request) {
              JOIN app.stored_document sd ON sd.workspace_id = ed.workspace_id AND sd.id = ed.document_id
              WHERE ed.workspace_id = e.workspace_id AND ed.entry_id = e.id
            ) docs ON true
-           CROSS JOIN LATERAL (SELECT ${foldSql(`concat_ws(' ', e.description, e.category_code_snapshot, c.label, b.label, b.address_line1,
-             b.postal_code, b.locality, u.unit_ref, i.supplier_name, i.invoice_number, array_to_string(docs.names, ' '))`)} AS folded OFFSET 0) text
+           CROSS JOIN LATERAL (SELECT app_private.fold_text(concat_ws(' ', e.description, e.category_code_snapshot, c.label, b.label, b.address_line1,
+             b.postal_code, b.locality, u.unit_ref, i.supplier_name, i.invoice_number, array_to_string(docs.names, ' '))) AS folded OFFSET 0) text
            WHERE e.workspace_id = $1 AND e.archived_at IS NULL
              AND ($2::uuid IS NULL
                OR EXISTS (SELECT 1 FROM app.project_movement m WHERE m.workspace_id = e.workspace_id AND m.project_id = $2
