@@ -6,6 +6,14 @@ Ce paquet contient des calculs purs, séparés de l'interface et du stockage.
 
 Le format `ledger-v2` transporte des lignes génériques de revenus et dépenses en centimes, avec les parts administrative et interne, l'année, les références de bâtiment/lot/pièce et le statut de revue source. L'import conserve aussi la compatibilité avec `ledger-v1`, dont le montant complet devient la part administrative. L'export filtre sur l'année sélectionnée et n'embarque jamais de fichier justificatif. L'import accepte les délimiteurs `;` et `,`, gère les champs entre guillemets, signale les lignes invalides et les doublons, puis remet le statut applicatif à `needs_review`. C'est un import à prévisualiser : aucune écriture de base de données ou mise à jour automatique n'est réalisée ici.
 
+Un texte qui ressemble à une formule de tableur reçoit une apostrophe en tête. L'import la retire, donc le libellé revient à l'identique. L'export lisible (`serializeReadableLedgerCsv`) sert à la lecture : dates et euros au format français, noms en clair, écritures exclues absentes. Il ne se réimporte pas.
+
+## Doublons, totaux et recherche
+
+- `duplicates.js` reconnaît une facture déjà enregistrée (même fichier, ou même fournisseur, numéro et total) et une dépense du même montant à cinq jours près. Sans numéro de facture, rien n'est signalé.
+- `annual-totals.js` additionne une année sans les écritures exclues, avec la part administrative à part. Il ne dit jamais ce qui est déductible.
+- `search.js` découpe une recherche en mots sans accent et en montants. Le serveur applique le même repli de texte dans PostgreSQL (`search-sql.ts`).
+
 ## Montants
 
 Les montants sont conservés en centimes entiers. La saisie accepte les décimales françaises ou les montants avec espaces de groupement. Une précision supérieure à deux décimales, une valeur négative ou un groupement ambigu est rejeté ; aucune valeur n'est arrondie silencieusement.

@@ -1,3 +1,5 @@
+import { frenchDate } from "./text.js";
+
 export const ANNUAL_LEDGER_CSV_VERSION = "ledger-v2";
 
 const VERSION_1_COLUMNS = [
@@ -35,15 +37,7 @@ const ENTRY_TYPES = new Set(["income", "expense"]);
  * @returns {string}
  */
 export function serializeAnnualLedgerCsv(taxYear, entries) {
-  validateYear(taxYear);
-  if (!Array.isArray(entries)) {
-    throw new TypeError("Ledger entries must be an array.");
-  }
-
-  const selected = entries.filter((entry) => entry.taxYear === taxYear);
-  selected.forEach(validateEntry);
-  selected.sort((left, right) => left.occurredOn.localeCompare(right.occurredOn)
-    || left.id.localeCompare(right.id));
+  const selected = entriesOfYear(taxYear, entries);
   const rows = [ANNUAL_LEDGER_CSV_COLUMNS];
 
   for (const entry of selected) {
@@ -66,6 +60,59 @@ export function serializeAnnualLedgerCsv(taxYear, entries) {
     ]);
   }
 
+  return toCsv(rows);
+}
+
+const REVIEW_LABELS = { draft: "Brouillon", needs_review: "À vérifier", confirmed: "Vérifiée" };
+const PAYER_LABELS = { owner: "Propriétaire", mandatary: "Mandataire", other: "Tiers" };
+
+/**
+ * A register to read in a French spreadsheet: dates and euros in French format, names instead of codes.
+ * Excluded entries are left out, like in the totals. This file cannot be imported back.
+ *
+ * @param {number} taxYear
+ * @param {object[]} entries
+ * @param {{ propertyName: (buildingRef: string) => string, documentUrl: (documentId: string) => string }} names
+ * @returns {string}
+ */
+export function serializeReadableLedgerCsv(taxYear, entries, { propertyName, documentUrl }) {
+  const counted = entriesOfYear(taxYear, entries).filter((entry) => entry.reviewStatus !== "excluded");
+  return toCsv([
+    ["Date", "Type", "Bien", "Appartement", "Libellé", "Catégorie", "Recette (€)", "Dépense (€)", "Part administrative (€)", "Payé par", "Statut", "Pièces", "Lien de la première pièce"],
+    ...counted.map((entry) => [
+      frenchDate(entry.occurredOn),
+      entry.entryType === "income" ? "Recette" : "Dépense",
+      entry.buildingRef ? propertyName(entry.buildingRef) : "",
+      entry.unitRef ?? "",
+      entry.description,
+      entry.categoryLabel ?? entry.categoryCode ?? "",
+      entry.entryType === "income" ? plainEuros(entry.amountCents) : "",
+      entry.entryType === "expense" ? plainEuros(entry.amountCents) : "",
+      plainEuros(entry.administrativeAmountCents ?? entry.amountCents),
+      PAYER_LABELS[entry.paidBy] ?? "",
+      REVIEW_LABELS[entry.reviewStatus ?? "needs_review"],
+      (entry.documents ?? []).map((file) => file.originalFilename).join(", "),
+      entry.documents?.[0] ? documentUrl(entry.documents[0].id) : "",
+    ]),
+  ]);
+}
+
+/** No currency sign and no thousands separator, so a spreadsheet reads a number. @param {number} cents */
+function plainEuros(cents) {
+  return `${Math.floor(cents / 100)},${String(cents % 100).padStart(2, "0")}`;
+}
+
+/** @param {number} taxYear @param {object[]} entries */
+function entriesOfYear(taxYear, entries) {
+  validateYear(taxYear);
+  if (!Array.isArray(entries)) throw new TypeError("Liste d’écritures invalide.");
+  const selected = entries.filter((entry) => entry.taxYear === taxYear);
+  selected.forEach(validateEntry);
+  return selected.sort((left, right) => left.occurredOn.localeCompare(right.occurredOn) || left.id.localeCompare(right.id));
+}
+
+/** @param {unknown[][]} rows */
+function toCsv(rows) {
   return `\ufeff${rows.map((row) => row.map(escapeCsvCell).join(";")).join("\r\n")}\r\n`;
 }
 
@@ -79,7 +126,7 @@ export function serializeAnnualLedgerCsv(taxYear, entries) {
  */
 export function parseAnnualLedgerCsv(input, { expectedTaxYear } = {}) {
   if (typeof input !== "string") {
-    throw new TypeError("CSV content must be text.");
+    throw new TypeError("Le contenu du fichier doit être du texte.");
   }
   if (expectedTaxYear !== undefined) validateYear(expectedTaxYear);
 
@@ -102,7 +149,7 @@ export function parseAnnualLedgerCsv(input, { expectedTaxYear } = {}) {
     return {
       delimiter,
       rows: [],
-      errors: [{ row: 1, field: "header", message: "CSV file is empty." }],
+      errors: [{ row: 1, field: "header", message: "Le fichier CSV est vide." }],
       canImport: false,
     };
   }
@@ -114,7 +161,7 @@ export function parseAnnualLedgerCsv(input, { expectedTaxYear } = {}) {
     return {
       delimiter,
       rows: [],
-      errors: [{ row: 1, field: "schema_version", message: "Unsupported CSV header or column order." }],
+      errors: [{ row: 1, field: "schema_version", message: "Ce fichier n’est pas une sauvegarde réimportable de Compta Immo. Ses colonnes ne correspondent pas." }],
       canImport: false,
     };
   }
@@ -130,77 +177,77 @@ export function parseAnnualLedgerCsv(input, { expectedTaxYear } = {}) {
       errors.push({
         row: rowNumber,
         field: "_row",
-        message: `Expected ${columns.length} columns but found ${cells.length}.`,
+        message: `La ligne compte ${cells.length} colonnes au lieu de ${columns.length}.`,
       });
       return;
     }
 
     const values = Object.fromEntries(columns.map((column, cellIndex) => [
       column,
-      cells[cellIndex],
+      restoreCell(cells[cellIndex]),
     ]));
     const addError = (field, message) => errors.push({ row: rowNumber, field, message });
 
     const expectedSchemaVersion = version === 2 ? "ledger-v2" : "ledger-v1";
     if (values.schema_version !== expectedSchemaVersion) {
-      addError("schema_version", "Unsupported row schema version.");
+      addError("schema_version", "Version de format inconnue.");
     }
     if (!values.entry_id || values.entry_id.length > 128) {
-      addError("entry_id", "Entry ID is required and must be at most 128 characters.");
+      addError("entry_id", "L’identifiant est obligatoire, avec 128 caractères au maximum.");
     } else if (seenIds.has(values.entry_id)) {
-      addError("entry_id", "Entry ID is duplicated in this file.");
+      addError("entry_id", "Cet identifiant apparaît deux fois dans le fichier.");
     } else {
       seenIds.add(values.entry_id);
     }
 
     const taxYear = parseYear(values.tax_year);
     if (taxYear === null) {
-      addError("tax_year", "Tax year must be a four-digit year between 1900 and 2200.");
+      addError("tax_year", "L’année doit être comprise entre 1900 et 2200.");
     } else if (expectedTaxYear !== undefined && taxYear !== expectedTaxYear) {
-      addError("tax_year", `Row year does not match the selected year ${expectedTaxYear}.`);
+      addError("tax_year", `L’année de la ligne n’est pas l’année affichée, ${expectedTaxYear}.`);
     }
 
     if (!isIsoDate(values.occurred_on)) {
-      addError("occurred_on", "Date must be a real calendar date in YYYY-MM-DD format.");
+      addError("occurred_on", "La date doit exister et s’écrire AAAA-MM-JJ.");
     } else if (taxYear !== null && Number(values.occurred_on.slice(0, 4)) !== taxYear) {
-      addError("occurred_on", "Date must belong to the selected tax year.");
+      addError("occurred_on", "La date n’appartient pas à l’année de la ligne.");
     }
     if (!ENTRY_TYPES.has(values.entry_type)) {
-      addError("entry_type", "Entry type must be income or expense.");
+      addError("entry_type", "Le type doit être income (recette) ou expense (dépense).");
     }
     if (!values.description.trim()) {
-      addError("description", "Description is required.");
+      addError("description", "Le libellé est obligatoire.");
     } else if (values.description.length > 2000) {
-      addError("description", "Description must be at most 2000 characters.");
+      addError("description", "Le libellé accepte 2000 caractères au maximum.");
     }
     if (values.category_code.length > 80) {
-      addError("category_code", "Category code must be at most 80 characters.");
+      addError("category_code", "Le code de catégorie accepte 80 caractères au maximum.");
     }
 
     const amountCents = parsePositiveCents(values.amount_cents);
     if (amountCents === null) {
-      addError("amount_cents", "Amount must be a positive integer number of cents.");
+      addError("amount_cents", "Le montant doit être un nombre entier de centimes, supérieur à zéro.");
     }
     if (values.currency !== "EUR") {
-      addError("currency", "This schema version accepts EUR only.");
+      addError("currency", "Seul l’euro (EUR) est accepté.");
     }
     const administrativeAmountCents = version === 1
       ? amountCents
       : parseNonNegativeCents(values.administrative_amount_cents);
     const internalOnlyCents = version === 1 ? 0 : parseNonNegativeCents(values.internal_only_cents);
-    if (administrativeAmountCents === null) addError("administrative_amount_cents", "Administrative amount must be non-negative integer cents.");
-    if (internalOnlyCents === null) addError("internal_only_cents", "Internal amount must be non-negative integer cents.");
+    if (administrativeAmountCents === null) addError("administrative_amount_cents", "La part administrative doit être un nombre entier de centimes.");
+    if (internalOnlyCents === null) addError("internal_only_cents", "La part interne doit être un nombre entier de centimes.");
     if (amountCents !== null && administrativeAmountCents !== null && internalOnlyCents !== null
       && administrativeAmountCents + internalOnlyCents !== amountCents) {
-      addError("amount_cents", "Total amount must equal the administrative and internal shares.");
+      addError("amount_cents", "Le total doit être égal à la part administrative plus la part interne.");
     }
     if (!STATUSES.has(values.review_status)) {
-      addError("review_status", "Review status is not supported.");
+      addError("review_status", "Statut de revue inconnu.");
     }
 
     for (const field of ["building_ref", "unit_ref", "document_ref"]) {
       if (values[field].length > 200) {
-        addError(field, "Reference must be at most 200 characters.");
+        addError(field, "La référence accepte 200 caractères au maximum.");
       }
     }
 
@@ -279,7 +326,7 @@ function parseDelimitedText(text, delimiter) {
     }
 
     if (afterQuote && char !== delimiter && char !== "\r" && char !== "\n") {
-      throw new SyntaxError("Unexpected content after a quoted CSV field.");
+      throw new SyntaxError("Du texte suit un champ entre guillemets. Vérifiez les guillemets du fichier.");
     }
     if (char === delimiter) {
       record.push(cell);
@@ -287,7 +334,7 @@ function parseDelimitedText(text, delimiter) {
       afterQuote = false;
     } else if (char === '"') {
       if (cell !== "" || afterQuote) {
-        throw new SyntaxError("Quote found inside an unquoted CSV field.");
+        throw new SyntaxError("Un guillemet se trouve au milieu d’un champ. Vérifiez les guillemets du fichier.");
       }
       inQuotes = true;
     } else if (char === "\r" || char === "\n") {
@@ -303,7 +350,7 @@ function parseDelimitedText(text, delimiter) {
   }
 
   if (inQuotes) {
-    throw new SyntaxError("CSV contains an unterminated quoted field.");
+    throw new SyntaxError("Un guillemet n’est pas refermé dans le fichier.");
   }
   if (cell !== "" || record.length > 0 || afterQuote) {
     record.push(cell);
@@ -312,14 +359,20 @@ function parseDelimitedText(text, delimiter) {
   return records;
 }
 
+// Quoting a cell does not prevent a spreadsheet from evaluating a formula. An apostrophe in front does.
+// A text that already starts with apostrophes before a formula sign gets one more, so the import can always remove exactly one.
+const FORMULA_LIKE = /^'*(?:[\s\u0000-\u001f\u007f]*[=+\-@＝＋－＠]|[\t\r\n])/u;
+
 /** @param {unknown} cell */
 function escapeCsvCell(cell) {
-  const value = String(cell);
-  // Quoting a cell does not prevent a spreadsheet from evaluating a formula.
-  if (/^[\s\u0000-\u001f\u007f]*[=+\-@＝＋－＠]|^[\t\r\n]/u.test(value)) {
-    throw new TypeError("CSV export contains a cell that could be evaluated as a formula.");
-  }
+  const text = String(cell);
+  const value = FORMULA_LIKE.test(text) ? `'${text}` : text;
   return /[;"\r\n]/u.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+}
+
+/** @param {string} cell */
+function restoreCell(cell) {
+  return cell.startsWith("'") && FORMULA_LIKE.test(cell) ? cell.slice(1) : cell;
 }
 
 /** @param {string[]} left @param {string[]} right */
@@ -337,7 +390,7 @@ function parseYear(value) {
 /** @param {number} year */
 function validateYear(year) {
   if (!Number.isInteger(year) || year < 1900 || year > 2200) {
-    throw new RangeError("Year must be an integer between 1900 and 2200.");
+    throw new RangeError("L’année doit être comprise entre 1900 et 2200.");
   }
 }
 
@@ -365,41 +418,41 @@ function parseNonNegativeCents(value) {
 /** @param {object} entry */
 function validateEntry(entry) {
   if (!entry || typeof entry.id !== "string" || entry.id.length === 0 || entry.id.length > 128) {
-    throw new TypeError("Every ledger entry must have an ID of at most 128 characters.");
+    throw new TypeError("Une écriture a un identifiant invalide.");
   }
   validateYear(entry.taxYear);
   if (!isIsoDate(entry.occurredOn)) {
-    throw new TypeError("Entry date must be a real YYYY-MM-DD date.");
+    throw new TypeError("Une écriture a une date invalide.");
   }
   if (!ENTRY_TYPES.has(entry.entryType)) {
-    throw new TypeError("Entry type must be income or expense.");
+    throw new TypeError("Le type doit être income (recette) ou expense (dépense).");
   }
   if (typeof entry.description !== "string" || !entry.description.trim() || entry.description.length > 2000) {
-    throw new TypeError("Entry description must be non-empty text of at most 2000 characters.");
+    throw new TypeError("Une écriture a un libellé vide ou trop long.");
   }
   if (typeof entry.categoryCode !== "string" && entry.categoryCode !== undefined && entry.categoryCode !== null) {
-    throw new TypeError("Category code must be text.");
+    throw new TypeError("Une écriture a une catégorie invalide.");
   }
   if (!Number.isSafeInteger(entry.amountCents) || entry.amountCents <= 0) {
-    throw new RangeError("Amount must be positive safe integer cents.");
+    throw new RangeError("Une écriture a un montant invalide.");
   }
   const administrativeAmountCents = entry.administrativeAmountCents ?? entry.amountCents;
   const internalOnlyCents = entry.internalOnlyCents ?? 0;
   if (!Number.isSafeInteger(administrativeAmountCents) || administrativeAmountCents < 0
     || !Number.isSafeInteger(internalOnlyCents) || internalOnlyCents < 0
     || administrativeAmountCents + internalOnlyCents !== entry.amountCents) {
-    throw new RangeError("Total amount must equal its administrative and internal shares.");
+    throw new RangeError("Le total d’une écriture ne correspond pas à ses parts administrative et interne.");
   }
   if (entry.currency !== "EUR") {
-    throw new TypeError("This schema version accepts EUR only.");
+    throw new TypeError("Seul l’euro (EUR) est accepté.");
   }
   if (entry.reviewStatus !== undefined && !STATUSES.has(entry.reviewStatus)) {
-    throw new TypeError("Review status is not supported.");
+    throw new TypeError("Statut de revue inconnu.");
   }
   for (const property of ["buildingRef", "unitRef", "documentRef"]) {
     const value = entry[property];
     if (value !== undefined && value !== null && (typeof value !== "string" || value.length > 200)) {
-      throw new TypeError(`${property} must be text of at most 200 characters.`);
+      throw new TypeError(`Référence ${property} invalide.`);
     }
   }
 }

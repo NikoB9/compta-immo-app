@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseAnnualLedgerCsv, serializeAnnualLedgerCsv } from "../src/annual-csv.js";
+import { parseAnnualLedgerCsv, serializeAnnualLedgerCsv, serializeReadableLedgerCsv } from "../src/annual-csv.js";
 
 const entries = [
   {
@@ -43,10 +43,29 @@ const entries = [
   },
 ];
 
-test("annual CSV rejects cells that spreadsheet applications could evaluate", () => {
-  for (const description of ["=2+2", "  +3", "\t@SUM(1)", "＝1"]) {
-    assert.throws(() => serializeAnnualLedgerCsv(2026, [{ ...entries[0], description }]), /evaluated as a formula/);
+test("a label that looks like a formula is neutralised and comes back unchanged", () => {
+  for (const description of ["=2+2", "  +3", "- 10 % de remise", "@mention", "＝1", "'=2+2", "''-3", "'déjà cité", "l'eau; \"chaude\""]) {
+    const csv = serializeAnnualLedgerCsv(2026, [{ ...entries[0], description }]);
+    const cell = csv.split("\r\n")[1].split(";")[5].replace(/^"/u, "");
+    assert.doesNotMatch(cell, /^\s*[=+\-@＝]/u);
+    const result = parseAnnualLedgerCsv(csv, { expectedTaxYear: 2026 });
+    assert.deepEqual(result.errors, []);
+    assert.equal(result.rows[0].description, description);
   }
+});
+
+test("the readable export is in French, in euros, and leaves excluded entries out", () => {
+  const csv = serializeReadableLedgerCsv(2026, [
+    { ...entries[0], categoryLabel: "Matériaux", paidBy: "mandatary", documents: [{ id: "doc-1", originalFilename: "facture.pdf" }, { id: "doc-2", originalFilename: "preuve.pdf" }] },
+    { ...entries[1], description: "-Loyer" },
+    { ...entries[0], id: "hidden", description: "Doublon", reviewStatus: "excluded" },
+  ], { propertyName: () => "Maison, 1 rue Fictive, 00000 Ville", documentUrl: (id) => `https://example.test/${id}` });
+  assert.equal(csv, "\ufeff" + [
+    "Date;Type;Bien;Appartement;Libellé;Catégorie;Recette (€);Dépense (€);Part administrative (€);Payé par;Statut;Pièces;Lien de la première pièce",
+    "10/02/2026;Recette;Maison, 1 rue Fictive, 00000 Ville;;'-Loyer;rent;750,00;;750,00;;À vérifier;;",
+    '09/04/2026;Dépense;Maison, 1 rue Fictive, 00000 Ville;unit-2;"Peinture; murs du séjour";Matériaux;;25,75;25,75;Mandataire;Vérifiée;facture.pdf, preuve.pdf;https://example.test/doc-1',
+    "",
+  ].join("\r\n"));
 });
 
 test("annual CSV exports only the selected year in stable order", () => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatEuroCents, parseEuroToCents, safeIntegerCents } from "../src/money.js";
+import { formatEuroCents, parseEuroToCents, parseTaxRate, safeIntegerCents } from "../src/money.js";
 import { reconcileDebours } from "../src/reconcile-debours.js";
 
 test("parseEuroToCents reads French currency strings without floating point", () => {
@@ -27,8 +27,8 @@ test("safeIntegerCents converts PostgreSQL bigint text before API serialization"
   assert.equal(safeIntegerCents("12500"), 12500);
   assert.equal(safeIntegerCents(0), 0);
   assert.equal(formatEuroCents(safeIntegerCents("27500")), "275,00 €");
-  assert.throws(() => safeIntegerCents("9007199254740992"), /safe integer/);
-  assert.throws(() => safeIntegerCents("12.5"), /safe integer/);
+  assert.throws(() => safeIntegerCents("9007199254740992"), /invalide/);
+  assert.throws(() => safeIntegerCents("12.5"), /invalide/);
 });
 
 test("reconcileDebours reports an unused advance awaiting supporting invoices", () => {
@@ -186,4 +186,12 @@ test("reconcileDebours rejects invoice over-allocation and totals beyond safe ce
     reimbursements: [{ amountCents: 1 }],
     returns: [],
   }), { name: "RangeError" });
+});
+
+test("a tax rate accepts the percent sign and refuses what it cannot read", () => {
+  assert.equal(parseTaxRate("20 %"), 2000);
+  assert.equal(parseTaxRate("5,5"), 550);
+  assert.equal(parseTaxRate("2.10%"), 210);
+  assert.equal(parseTaxRate(" "), null);
+  for (const value of ["vingt", "120", "-5", "5,555"]) assert.throws(() => parseTaxRate(value), /taux de taxe/u);
 });
