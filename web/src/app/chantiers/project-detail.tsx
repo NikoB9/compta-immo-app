@@ -6,12 +6,13 @@ import type { FormEvent } from "react";
 import Image from "next/image";
 import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
 import { extractInvoiceLocally, extractMandateAmountProposal, parseMandateAmountEdit, type MandateAmountProposal } from "./invoice-ocr";
-import { InvoiceCorrection, InvoiceProjectChange, PAYERS, type RunAction } from "../invoice-actions";
+import { changePayer, InvoiceCorrection, InvoicePayments, InvoiceProjectChange, PAYERS, PayerSelect, type RunAction } from "../invoice-actions";
 import { lineAmountsDiffer } from "../../../../packages/domain/src/invoice-lines.js";
 import { basisLabel, LINE_AMOUNTS_WARNING, LinesTotalCheck, quantityLabel } from "../invoice-lines";
 import InvitationLink, { type CreatedInvitation } from "../invitation-link";
 import { InvoiceReaderStatus, ocrPayload, useInvoiceReader } from "../invoice-reader";
 import { centsInput, requestJson } from "../request-json";
+import PotOverview, { type PotSummary } from "./pot-overview";
 import type { Building, Project, ReusableProfile } from "./project-types";
 import type { Invitation } from "@/server/ledger/people";
 
@@ -23,6 +24,8 @@ type Movement = {
   invoiceNumber: string | null; invoiceTotalCents: number | null; invoiceDocumentId: string | null;
   financialEntryId: string | null;
   paidBy: "owner" | "mandatary" | "other";
+  /** Missing on payments recorded before payments had their own row. */
+  paymentId: string | null;
   receivedBy: "owner" | "mandatary" | "other" | null;
 };
 const INVITATION_LABELS: Record<Invitation["status"], string> = { pending: "Lien pas encore ouvert", opened: "Connectée, invitation à accepter", expired: "Expirée", revoked: "Révoquée", accepted: "Acceptée" };
@@ -46,7 +49,7 @@ type Detail = {
   attachments?: Array<{ id: string; filename: string }>;
   invoiceCount: number;
   movements: Movement[];
-  summary: Record<string, number>;
+  summary: PotSummary;
 };
 
 function projectDetailUrl(projectId: string, search: string, min: string, max: string) {
@@ -95,14 +98,16 @@ function optionalEuroInput(value: string) {
   return value.trim() ? parseEuroToCents(value) : null;
 }
 
+const MOVEMENT_TYPES = [
+  { value: "advance", label: "Avance vers le mandataire", effect: "Le propriétaire confie de l’argent au mandataire avant un achat." },
+  { value: "supplier_payment", label: "Paiement fournisseur", effect: "Une facture est payée. Si le mandataire a payé, la dépense utilise le mandat et doit lui être remboursée. Si le propriétaire a payé, le pot ne bouge pas. Le paiement est ajouté au registre annuel à la date indiquée." },
+  { value: "reimbursement", label: "Remboursement au mandataire", effect: "Le propriétaire rend au mandataire ce qu’il a avancé pour une facture." },
+  { value: "supplier_refund", label: "Remboursement fournisseur", effect: "N’enregistrez ce mouvement que lorsque l’argent a réellement été reçu. Un avoir imputé sur une facture future n’est pas un encaissement et reste à rapprocher séparément. Le remboursement reçu est plafonné aux paiements enregistrés et ajouté au registre à vérifier, sans qualification fiscale automatique." },
+  { value: "return", label: "Restitution au propriétaire", effect: "Le mandataire rend une avance qu’il n’a pas dépensée." },
+];
+
 function movementLabel(type: string) {
-  return ({
-    advance: "Avance vers le mandataire",
-    reimbursement: "Remboursement au mandataire",
-    supplier_payment: "Paiement fournisseur",
-    supplier_refund: "Remboursement fournisseur",
-    return: "Restitution au propriétaire",
-  } as Record<string, string>)[type] ?? type;
+  return MOVEMENT_TYPES.find((item) => item.value === type)?.label ?? type;
 }
 
 /** Everything that belongs to one project. The page remounts it when the selection changes, so no draft leaks between projects. */
@@ -122,6 +127,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
   const [error, setError] = useState("");
   const [movementMessage, setMovementMessage] = useState("");
   const [movementError, setMovementError] = useState("");
+  const [movementSource, setMovementSource] = useState<"pot" | "form">("form");
   const [invoiceSearch, setInvoiceSearch] = useState("");
   const [invoiceMin, setInvoiceMin] = useState("");
   const [invoiceMax, setInvoiceMax] = useState("");
@@ -332,6 +338,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     setMovementError("");
     setMovementMessage("");
     const form = event.currentTarget;
+    setMovementSource(form.dataset.source === "pot" ? "pot" : "form");
     const data = new FormData(form);
     const type = String(data.get("type"));
     let amountCents: number;
@@ -599,13 +606,25 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
   }
   const remainingCents = (invoice: { id: string; totalCents: number }) => Math.max(0, invoice.totalCents - (paidByInvoice.get(invoice.id) ?? 0));
 
+  function invoicePaymentCell(invoice: Invoice) {
+    const remaining = remainingCents(invoice);
+    const payments = (detail?.movements ?? []).filter((movement) => movement.movementType === "supplier_payment" && movement.invoiceId === invoice.id);
+    return <>
+      {remaining === 0 ? "Payée" : remaining === invoice.totalCents ? "Pas encore payée" : `Reste ${formatEuroCents(remaining)} à payer`}
+      {selectedProject.can_edit
+        ? <InvoicePayments invoiceId={invoice.id} workspaceId={workspaceId} busy={saving} run={run}
+          payments={payments.flatMap(({ paymentId, occurredOn, amountCents, paidBy }) => paymentId ? [{ id: paymentId, paidOn: occurredOn, amountCents, paidBy }] : [])} />
+        : payments.length > 0 && <ul>{payments.map((payment) => <li key={payment.id}>{formatEuroCents(payment.amountCents)} le {payment.occurredOn}, par {PAYERS[payment.paidBy]}</li>)}</ul>}
+    </>;
+  }
+
   return (
     <>
       <section className="ledger-panel" aria-labelledby="project-title">
         <h2 id="project-title">{selectedProject.name}</h2>
         <p>{buildingAddress(selectedBuilding)}{selectedProject.status === "closed" && <> <span className="status-badge">Clôturé</span></>}</p>
         <nav className="ledger-bar" aria-label="Rubriques du chantier">
-          <a href="#debours-balance-title">Solde</a>
+          <a href="#debours-balance-title">Pot de débours</a>
           <a href="#project-invoices-title">Factures</a>
           <a href="#movements-title">Mouvements</a>
           <a href="#project-mandates-title">Mandats</a>
@@ -627,57 +646,12 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
       {!detail && !error && <p role="status">Chargement du chantier.</p>}
 
       {detail && <>
-        <section className="ledger-panel" aria-labelledby="debours-balance-title">
-          <h2 id="debours-balance-title">Situation du pot de débours — {selectedProject.name}</h2>
-          <div className="ledger-bar" aria-live="polite">
-            <p><strong>À restituer au propriétaire :</strong> {formatEuroCents(detail.summary.mandataryOwesOwnerCents)}</p>
-            <p><strong>À rembourser au mandataire :</strong> {formatEuroCents(detail.summary.ownerOwesMandataryCents)}</p>
-            <p><strong>Avances sans facture :</strong> {formatEuroCents(detail.summary.advanceAwaitingInvoiceCents)}</p>
-            <p><strong>Paiements sans facture :</strong> {formatEuroCents(detail.summary.paymentsAwaitingInvoiceCents)}</p>
-            <p><strong>Solde de trésorerie du pot :</strong> {formatEuroCents(detail.summary.cashHeldCents)}</p>
-          </div>
-          {!selectedProject.can_edit && <p role="note">Accès invité en lecture seule.</p>}
-        </section>
-
-        <section className="ledger-panel" aria-labelledby="project-reconciliation-title">
-          <h2 id="project-reconciliation-title">Récapitulatif du chantier</h2>
-          <p>Les factures représentent les montants dus aux fournisseurs ; les paiements sont affichés séparément. Leurs montants ne sont pas additionnés une seconde fois.</p>
-          <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="project-reconciliation-title">
-            <table>
-              <thead><tr><th>Élément</th><th>Date / validité</th><th>Montant</th><th>Payé / rapproché</th><th>Reste / lien</th><th>Pièce</th></tr></thead>
-              <tbody>
-                {mandates.map((mandate) => <tr key={`mandate-${mandate.id}`}>
-                  <td>{mandate.imported ? "Mandat importé" : "Mandat"} · {mandate.title} · {mandateStatusLabel(mandate)}</td>
-                  <td>{mandate.mandateData ? `${mandate.mandateData.effectiveOn} – ${mandate.mandateData.expiresOn}` : mandate.createdAt ? new Date(mandate.createdAt).toLocaleDateString("fr-FR") : "—"}</td>
-                  <td>{mandate.mandateData?.amountLimitCents ? `Plafond ${formatEuroCents(mandate.mandateData.amountLimitCents)}` : mandate.amountLimitCents ? `Plafond ${formatEuroCents(mandate.amountLimitCents)}` : "Montant non renseigné"}</td>
-                  <td>{mandate.imported ? "PDF reçu" : `${mandate.signatures.length}/2 signatures`}</td>
-                  <td>{mandate.imported ? "À consulter" : "Plafond contractuel, pas une dépense"}</td>
-                  <td><a href={`/api/projects/${encodeURIComponent(selectedProject.id)}/mandates/${encodeURIComponent(mandate.id)}/pdf?inline=1`} target="_blank" rel="noreferrer">Ouvrir le mandat</a></td>
-                </tr>)}
-                {detail.allInvoices.map((invoice) => {
-                  const remaining = remainingCents(invoice);
-                  return <tr key={`invoice-${invoice.id}`}>
-                    <td>Facture · {invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""}</td>
-                    <td>{invoice.invoiceDate ?? "Date non renseignée"}</td>
-                    <td>{formatEuroCents(invoice.totalCents)}</td>
-                    <td>{formatEuroCents(invoice.totalCents - remaining)}</td>
-                    <td>{formatEuroCents(remaining)} à payer avant remboursements</td>
-                    <td><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">Facture</a></td>
-                  </tr>;
-                })}
-                {detail.movements.map((movement) => <tr key={`movement-${movement.id}`}>
-                  <td>{movementLabel(movement.movementType)}{movement.invoiceId ? ` · ${movement.supplierName ?? "Facture liée"}` : " · Non rapproché"}</td>
-                  <td>{movement.occurredOn}</td>
-                  <td>{formatEuroCents(movement.amountCents)}</td>
-                  <td>{movement.movementType === "supplier_payment" && movement.invoiceId ? "Compté dans le payé de la facture" : movement.movementType === "supplier_refund" && movement.financialEntryId ? "Rapproché au registre" : "—"}</td>
-                  <td>{movement.invoiceId ? `Facture ${movement.invoiceNumber ?? "associée"}` : "À rapprocher si applicable"}</td>
-                  <td>{movement.evidenceDocumentId ? <a href={`/api/documents/${encodeURIComponent(movement.evidenceDocumentId)}`} target="_blank" rel="noreferrer">Justificatif</a> : movement.invoiceDocumentId ? <a href={`/api/documents/${encodeURIComponent(movement.invoiceDocumentId)}`} target="_blank" rel="noreferrer">Facture liée</a> : "—"}</td>
-                </tr>)}
-                {!mandates.length && !detail.allInvoices.length && !detail.movements.length && <tr><td colSpan={6}>Aucun mandat, facture ou mouvement enregistré pour ce chantier.</td></tr>}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        <PotOverview projectId={projectId} projectName={selectedProject.name} summary={detail.summary} mandates={mandates}
+          payments={detail.movements.filter((movement) => movement.movementType === "supplier_payment")}
+          unpaidCents={detail.allInvoices.reduce((total, invoice) => total + remainingCents(invoice), 0)}
+          canEdit={selectedProject.can_edit} canAdd={canAdd} busy={saving} today={localToday()}
+          error={movementSource === "pot" ? movementError : ""} message={movementSource === "pot" ? movementMessage : ""}
+          onMovement={addMovement} onPaidByOwner={(invoiceId, paymentId) => changePayer(invoiceId, workspaceId, paymentId, "owner", run)} />
 
         {canAdd && <section className="ledger-panel" aria-labelledby="add-invoice-title">
           <h2 id="add-invoice-title">Ajouter une facture au chantier</h2>
@@ -700,8 +674,9 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
             <label>Montant min. (€)<input inputMode="decimal" value={invoiceMin} onChange={(event) => setInvoiceMin(event.target.value)} /></label>
             <label>Montant max. (€)<input inputMode="decimal" value={invoiceMax} onChange={(event) => setInvoiceMax(event.target.value)} /></label>
           </div>
-          {visibleInvoices.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="project-invoices-title"><table><thead><tr><th>Fournisseur</th><th>Référence</th><th>Date</th><th>Total</th><th>Document et actions</th><th>Lignes reconnues</th></tr></thead><tbody>{visibleInvoices.map((invoice) => <tr key={invoice.id}>
+          {visibleInvoices.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="project-invoices-title"><table><thead><tr><th>Fournisseur</th><th>Référence</th><th>Date</th><th>Total</th><th>Paiement</th><th>Document et actions</th><th>Lignes reconnues</th></tr></thead><tbody>{visibleInvoices.map((invoice) => <tr key={invoice.id}>
             <td>{invoice.supplierName}</td><td>{invoice.invoiceNumber || "-"}</td><td>{invoice.invoiceDate || "-"}</td><td>{formatEuroCents(invoice.totalCents)}</td>
+            <td>{invoicePaymentCell(invoice)}</td>
             <td><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">Prévisualiser</a><br /><span>{invoice.extractionStatus === "confirmed" ? "Informations vérifiées" : "Informations à vérifier"}</span>{selectedProject.can_edit && <>{invoice.extractionStatus !== "confirmed" && <><br /><button type="button" className="secondary-button" disabled={saving} onClick={() => confirmInvoiceReview(invoice)}>Confirmer les informations affichées</button></>}<br /><button type="button" className="secondary-button" disabled={saving} onClick={() => deleteProjectInvoice(invoice)}>Supprimer la facture</button>
               <InvoiceCorrection invoice={invoice} lines={invoice.lineItems} workspaceId={workspaceId} aiAvailable={reader.ai.available} busy={saving} run={run} />
               <InvoiceProjectChange invoiceId={invoice.id} workspaceId={workspaceId} projectId={selectedProject.id} projects={projects.filter((item) => item.building_id === selectedProject.building_id && item.status === "active")} busy={saving} run={run} />
@@ -736,13 +711,11 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
 
         {canAdd && <section className="ledger-panel" aria-labelledby="add-movement-title">
           <h2 id="add-movement-title">Ajouter un mouvement</h2>
-          {movementError && <p role="alert" className="ledger-error">{movementError}</p>}
-          {movementMessage && <p role="status">{movementMessage}</p>}
+          {movementSource === "form" && movementError && <p role="alert" className="ledger-error">{movementError}</p>}
+          {movementSource === "form" && movementMessage && <p role="status">{movementMessage}</p>}
           <form className="ledger-bar" onSubmit={addMovement}>
             <label>Type<select name="type" value={movementType} onChange={(event) => { setMovementType(event.target.value); if (event.target.value !== "supplier_payment" && event.target.value !== "supplier_refund") setMovementInvoiceId(""); }}>
-              <option value="advance">Avance vers le mandataire</option><option value="reimbursement">Remboursement au mandataire</option>
-              <option value="supplier_payment">Paiement fournisseur</option><option value="supplier_refund">Remboursement fournisseur</option>
-              <option value="return">Restitution au propriétaire</option>
+              {MOVEMENT_TYPES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
             </select></label>
             <label>Date<input name="occurredOn" type="date" defaultValue={localToday()} required /></label>
             <label>Montant<input name="amount" inputMode="decimal" required /></label>
@@ -752,9 +725,8 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
                 {invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""} — {movementType === "supplier_payment" ? `reste ${formatEuroCents(remainingCents(invoice))}` : formatEuroCents(invoice.totalCents)}
               </option>)}
             </select></label>
-            {movementType === "supplier_payment" && <p>Le paiement sera ajouté au registre annuel à la date indiquée. Choisissez d&apos;abord la facture correspondante.</p>}
-            {movementType === "supplier_refund" && <p>N&apos;enregistrez ce mouvement que lorsque l&apos;argent a réellement été reçu. Un avoir imputé sur une facture future n&apos;est pas un encaissement et reste à rapprocher séparément. Le remboursement reçu est plafonné aux paiements enregistrés et ajouté au registre à vérifier, sans qualification fiscale automatique.</p>}
-            {movementType === "supplier_refund" ? <label>Remboursement reçu par<select name="receivedBy" defaultValue="mandatary"><option value="mandatary">Mandataire</option><option value="owner">Propriétaire</option><option value="other">Autre</option></select></label> : movementType === "supplier_payment" && <label>Payé par<select name="paidBy" defaultValue="mandatary"><option value="mandatary">Mandataire</option><option value="owner">Propriétaire</option><option value="other">Autre</option></select></label>}
+            <p>{MOVEMENT_TYPES.find((item) => item.value === movementType)?.effect}</p>
+            {movementType === "supplier_refund" ? <label>Remboursement reçu par<select name="receivedBy" defaultValue="mandatary"><option value="mandatary">Mandataire</option><option value="owner">Propriétaire</option><option value="other">Autre</option></select></label> : movementType === "supplier_payment" && <PayerSelect />}
             <label>{movementType === "supplier_refund" ? "Justificatif du remboursement reçu" : "Preuve de virement ou justificatif"}<input name="proof" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required={movementType === "supplier_refund"} /></label>
             <label className="checkbox-label"><input name="paidInCash" type="checkbox" /> {movementType === "supplier_refund" ? "Remboursement reçu en espèces" : "Paiement en liquide"}</label>
             <label>Note<input name="note" maxLength={1000} /></label>

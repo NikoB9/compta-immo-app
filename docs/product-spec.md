@@ -39,6 +39,10 @@ Current implementation: owners can add, replace or detach a movement's payment e
 
 Current implementation: the authenticated project ZIP includes a JSON index, French semicolon-separated invoice/movement register, a versioned PDF for each mandate, signature metadata, and integrity-checked evidence. It is limited to 100 evidence files and mandates combined and 100 MiB per archive.
 
+Pot implementation: the debours pot compares what the mandatary paid with the ceiling of the validated mandates. A mandate is validated when both parties signed it, or when the owner confirmed the amount of an imported PDF. Invoices paid by the owner or by a third party count in the project spending, never in the pot. The payer of a supplier payment is always chosen by a person and can be corrected afterwards, with an audit event. A reimbursement settles the debt to the mandatary and does not raise the remaining ceiling.
+
+Pinned project: each account can pin one active project, which then opens first on the projects page.
+
 ## Mandates and signatures
 
 - Generate a fresh PDF from a clean, versioned template. Never copy signatures from an already signed example.

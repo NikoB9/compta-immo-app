@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { reconcileDebours } from "../../packages/domain/src/reconcile-debours.js";
 import AxeBuilder from "@axe-core/playwright";
 
 function makeTextPdf(text: string) {
@@ -638,13 +639,10 @@ async function openMobileProject(page: Page, options: {
         supplierName: invoice.supplierName, invoiceNumber: invoice.invoiceNumber, invoiceTotalCents: invoice.totalCents,
         invoiceDocumentId: invoice.documentId, financialEntryId: "entry-payment", paidBy: "mandatary", receivedBy: null,
       }],
-      summary: {
-        mandataryOwesOwnerCents: 0,
-        ownerOwesMandataryCents: 2_500,
-        advanceAwaitingInvoiceCents: 0,
-        paymentsAwaitingInvoiceCents: 0,
-        cashHeldCents: 0,
-      },
+      summary: reconcileDebours({
+        advances: [], reimbursements: [], supplierRefunds: [], returns: [], invoices: [{ id: invoice.id, totalCents: invoice.totalCents }],
+        supplierPayments: [{ amountCents: 2_500, invoiceId: invoice.id, paidBy: "mandatary" }],
+      }),
     } });
     return route.fulfill({ status: 404, json: {} });
   });
@@ -735,15 +733,15 @@ test("mobile project invoice and OCR review controls stay accessible", async ({ 
   await expect(lines.getByRole("cell", { name: "Peinture intérieure satinée blanche" })).toBeVisible();
 });
 
-test("project reconciliation shows unfiltered invoices and separates invoice totals from linked payments", async ({ page }) => {
+test("the pot explains its debt and shows the spending of every invoice, listed once", async ({ page }) => {
   await openMobileProject(page);
-  const reconciliation = page.getByRole("region", { name: "Récapitulatif du chantier" });
-  await expect(reconciliation.getByText("Autre facture fictive · TEST-2026-002")).toBeVisible();
-  const mainInvoiceRow = reconciliation.getByRole("row", { name: /Facture · Fournisseur fictif.*TEST-2026-001/ });
-  await expect(mainInvoiceRow).toContainText("125,00 €");
-  await expect(mainInvoiceRow).toContainText("25,00 €");
-  await expect(mainInvoiceRow).toContainText("100,00 € à payer avant remboursements");
-  await expect(reconciliation.getByText("Compté dans le payé de la facture")).toBeVisible();
+  const pot = page.getByRole("region", { name: /Situation du pot de débours/ });
+  await expect(pot).toContainText("Le propriétaire doit 25,00 € au mandataire");
+  await expect(pot).toContainText(/Fournisseur fictif.* : 25,00 € le 2026-12-03/);
+  // 100,00 € left on the visible invoice and 80,00 € on the one outside the filter.
+  await expect(pot.getByRole("img", { name: /Dépenses du chantier/ })).toHaveAccessibleName(/Payé par le mandataire, en débours 25,00\s€.*Factures restant à payer 180,00\s€/);
+  const invoiceRow = page.getByRole("region", { name: /^Factures \(/ }).getByRole("row", { name: /TEST-2026-001/ }).first();
+  await expect(invoiceRow).toContainText("Reste 100,00 € à payer");
 });
 
 test("mobile project mandate draft and PDF actions stay accessible", async ({ page }) => {

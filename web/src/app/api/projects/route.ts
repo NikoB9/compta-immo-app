@@ -18,9 +18,11 @@ export async function GET(request: Request) {
         name: string;
         status: "active" | "closed" | "archived";
         can_edit: boolean;
+        pinned: boolean;
       }>(
         `SELECT p.id, p.workspace_id, p.building_id, p.name, p.status,
-                app_private.owns_workspace(p.workspace_id) AS can_edit
+                app_private.owns_workspace(p.workspace_id) AS can_edit,
+                EXISTS (SELECT 1 FROM app.user_pinned_project up WHERE up.project_id = p.id) AS pinned
          FROM app.construction_project p
          WHERE ($1::uuid IS NULL OR p.workspace_id = $1)
          ORDER BY p.created_at DESC, p.id`,

@@ -102,6 +102,21 @@ export function InvoiceProjectChange({ invoiceId, workspaceId, projectId, projec
 export const PAYERS = { owner: "le propriétaire", mandatary: "le mandataire", other: "un tiers" } as const;
 export type InvoicePayment = { id: string; paidOn: string; amountCents: number; paidBy: keyof typeof PAYERS };
 
+/** No payer is selected in advance: a wrong guess creates a debt that does not exist. */
+export function PayerSelect({ label = "Payé par", current }: { label?: string; current?: InvoicePayment["paidBy"] }) {
+  return <label>{label}<select name="paidBy" defaultValue={current ?? ""} required>
+    {!current && <option value="" disabled>Choisir qui a payé</option>}
+    <option value="owner">Propriétaire</option><option value="mandatary">Mandataire</option><option value="other">Autre</option>
+  </select></label>;
+}
+
+export function changePayer(invoiceId: string, workspaceId: string, paymentId: string, paidBy: InvoicePayment["paidBy"], run: RunAction) {
+  run(async () => {
+    await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoiceId)}/payments`, "PATCH", { workspaceId, paymentId, paidBy });
+    return `Paiement attribué : payé par ${PAYERS[paidBy]}. Le pot de débours est à jour.`;
+  });
+}
+
 export function InvoicePayments({ invoiceId, workspaceId, payments, busy, run }: {
   invoiceId: string; workspaceId: string; payments: InvoicePayment[]; busy: boolean; run: RunAction;
 }) {
@@ -115,5 +130,15 @@ export function InvoicePayments({ invoiceId, workspaceId, payments, busy, run }:
         return "Paiement annulé, avec son écriture et son mouvement de chantier.";
       });
     }}>Annuler ce paiement</button>
+    <details>
+      <summary>Changer le payeur</summary>
+      <form className="ledger-bar" onSubmit={(event) => {
+        event.preventDefault();
+        changePayer(invoiceId, workspaceId, payment.id, String(new FormData(event.currentTarget).get("paidBy")) as InvoicePayment["paidBy"], run);
+      }}>
+        <PayerSelect key={payment.paidBy} label="Payé en réalité par" current={payment.paidBy} />
+        <button disabled={busy}>Enregistrer le payeur</button>
+      </form>
+    </details>
   </li>)}</ul>;
 }

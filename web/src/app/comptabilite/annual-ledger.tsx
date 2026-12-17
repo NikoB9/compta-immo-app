@@ -5,7 +5,7 @@ import { useRefreshOnReturn } from "../use-refresh-on-return";
 import type { ChangeEvent, FormEvent } from "react";
 import { parseAnnualLedgerCsv, serializeAnnualLedgerCsv } from "../../../../packages/domain/src/annual-csv.js";
 import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
-import { InvoiceCorrection, InvoicePayments, InvoiceProjectChange, type InvoicePayment, type RunAction } from "../invoice-actions";
+import { InvoiceCorrection, InvoicePayments, PayerSelect, InvoiceProjectChange, type InvoicePayment, type RunAction } from "../invoice-actions";
 import { lineAmounts, LinesTotalCheck } from "../invoice-lines";
 import { InvoiceReaderStatus, ocrPayload, useInvoiceReader } from "../invoice-reader";
 import { centsInput, requestJson } from "../request-json";
@@ -911,7 +911,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
             <td>{remaining > 0 ? <form className="ledger-bar" onSubmit={(event) => void recordInvoicePayment(event, invoice)}>
               <label>Date de paiement<input name="paidOn" type="date" defaultValue={localToday()} required /></label>
               <label>Montant payé (€)<input name="paidAmount" inputMode="decimal" defaultValue={formatEuroCents(remaining)} required /></label>
-              <label>Payé par<select name="paidBy" defaultValue={invoice.projectId ? "mandatary" : "owner"}><option value="owner">Propriétaire</option><option value="mandatary">Mandataire</option><option value="other">Autre</option></select></label>
+              <PayerSelect />
               <label>Catégorie à classer<select name="categoryCode" defaultValue=""><option value="">À choisir ensuite</option>{categories.filter((category) => category.entryType === "expense").map((category) => <option key={category.code} value={category.code}>{category.label}</option>)}</select></label>
               <button disabled={invoiceBusy || saving}>{invoiceBusy ? "Enregistrement…" : "Enregistrer le paiement"}</button>
             </form> : <span>Soldée</span>}</td>

@@ -35,6 +35,8 @@ export function reconcileDebours(ledger) {
   const supplierPaymentsFromMandataryCents = sumAmounts(
     supplierPayments.filter(({ paidBy }) => paidBy === "mandatary"),
   );
+  const supplierPaymentsFromOwnerCents = sumAmounts(supplierPayments.filter(({ paidBy }) => paidBy === "owner"));
+  const supplierPaymentsFromOtherCents = sumAmounts(supplierPayments.filter(({ paidBy }) => paidBy === "other"));
   const supplierRefundsCents = sumAmounts(supplierRefunds);
   const supplierRefundsReceivedByMandataryCents = sumAmounts(
     supplierRefunds.filter(({ receivedBy }) => receivedBy === "mandatary"),
@@ -60,9 +62,13 @@ export function reconcileDebours(ledger) {
   );
 
   return {
+    advancedCents: sumAmounts(advances),
+    reimbursedCents: sumAmounts(reimbursements),
     advancesAndReimbursementsCents,
     supplierPaymentsCents,
     supplierPaymentsFromMandataryCents,
+    supplierPaymentsFromOwnerCents,
+    supplierPaymentsFromOtherCents,
     supplierRefundsCents,
     supplierRefundsReceivedByMandataryCents,
     returnedToOwnerCents,

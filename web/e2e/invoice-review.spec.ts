@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { reconcileDebours } from "../../packages/domain/src/reconcile-debours.js";
 
 test("invoice review confirms visible fields without changing payments or pot balance", async ({ page }) => {
   const projectId = "project-review-test";
@@ -47,7 +48,10 @@ test("invoice review confirms visible fields without changing payments or pot ba
         invoiceNumber: "F-01", invoiceTotalCents: 5000, invoiceDocumentId: "document-test",
         financialEntryId: null, paidBy: "mandatary", receivedBy: null,
       }],
-      summary: { mandataryOwesOwnerCents: 0, ownerOwesMandataryCents: 2500, advanceAwaitingInvoiceCents: 0, paymentsAwaitingInvoiceCents: 0, cashHeldCents: 0 },
+      summary: reconcileDebours({
+        advances: [], reimbursements: [], supplierRefunds: [], returns: [], invoices: [{ id: invoiceId, totalCents: 5000 }],
+        supplierPayments: [{ amountCents: 2500, invoiceId, paidBy: "mandatary" }],
+      }),
     });
     return route.fulfill({ status: 404, json: { error: "Not found" } });
   });

@@ -33,6 +33,20 @@ export async function cancelInvoicePayment(client: PoolClient, workspaceId: stri
   }, "invoice_payment");
 }
 
+/** Changes who paid, so the balance of the project follows. The amount and the ledger entry stay the same. */
+export async function changePaymentPayer(client: PoolClient, workspaceId: string, actorId: string, invoiceId: string, paymentId: string, paidBy: "owner" | "mandatary" | "other") {
+  await lockInvoice(client, workspaceId, invoiceId);
+  const found = await client.query<{ paid_by: string }>(
+    "SELECT paid_by FROM app.invoice_payment WHERE workspace_id = $1 AND invoice_id = $2 AND id = $3 FOR UPDATE", [workspaceId, invoiceId, paymentId],
+  );
+  if (!found.rows[0]) throw new LedgerRequestError("Paiement introuvable pour cette facture.", 404);
+  if (found.rows[0].paid_by === paidBy) return;
+  await client.query("UPDATE app.invoice_payment SET paid_by = $3 WHERE workspace_id = $1 AND id = $2", [workspaceId, paymentId, paidBy]);
+  await appendAuditEvent(client, workspaceId, actorId, "invoice_payment_payer_changed", paymentId, {
+    invoiceId, previousPaidBy: found.rows[0].paid_by, paidBy,
+  }, "invoice_payment");
+}
+
 export async function cancelProjectMovement(client: PoolClient, workspaceId: string, actorId: string, projectId: string, movementId: string) {
   // Read without a lock first: the invoice is always locked before its movements.
   const found = await client.query<{ movement_type: string; amount_cents: string; occurred_on: string; invoice_id: string | null; invoice_payment_id: string | null; financial_entry_id: string | null }>(

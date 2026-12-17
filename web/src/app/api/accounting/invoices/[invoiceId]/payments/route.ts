@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { errorResponse, isIsoDate, json, readJsonObject } from "@/server/http/json-route";
-import { cancelInvoicePayment, paymentEntryLabel } from "@/server/ledger/corrections";
+import { cancelInvoicePayment, changePaymentPayer, paymentEntryLabel } from "@/server/ledger/corrections";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -19,6 +19,21 @@ export async function DELETE(request: Request, { params }: RouteContext) {
     });
     return json({ cancelled: true });
   } catch (error) { return errorResponse(error, "Le paiement n’a pas pu être annulé."); }
+}
+
+export async function PATCH(request: Request, { params }: RouteContext) {
+  try {
+    const { invoiceId } = await params;
+    const body = await readJsonObject(request);
+    const { paymentId, paidBy } = body;
+    if (!isUuid(invoiceId) || !isUuid(paymentId)) throw new LedgerRequestError("Paiement introuvable.", 404);
+    if (paidBy !== "owner" && paidBy !== "mandatary" && paidBy !== "other") throw new LedgerRequestError("Choisissez qui a payé la facture.", 422);
+    await withAuthenticatedActor(request, async (client, _identity, actorId) => {
+      const workspaceId = await requireOwnedWorkspace(client, body.workspaceId);
+      await changePaymentPayer(client, workspaceId, actorId, invoiceId, paymentId, paidBy);
+    });
+    return json({ paidBy });
+  } catch (error) { return errorResponse(error, "Le payeur n’a pas pu être modifié."); }
 }
 
 export async function POST(request: Request, { params }: RouteContext) {

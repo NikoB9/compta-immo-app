@@ -41,6 +41,24 @@ a { color: inherit; text-decoration: none; }
 .ledger th, .ledger td { padding: .6rem; text-align: left; border-bottom: 1px solid var(--line); }
 .ledger td:nth-child(2) { overflow-wrap: anywhere; min-width: 9rem; }
 .ledger-error { color: #8a201c; }
+.ledger-panel h3 { margin: 1.5rem 0 .5rem; font-size: 1rem; }
+.pot-verdict { margin: 0 0 .75rem; font-size: 1.15rem; }
+.pot-reason { padding: .25rem 1rem; border-left: 3px solid #f47230; background: #faf5ec; }
+.split-bar { display: flex; gap: 2px; height: 12px; margin: .75rem 0; overflow: hidden; border-radius: 999px; background: #d9dbd2; }
+.split-bar > span { flex: 0 1 0; min-width: 3px; }
+.split-list { display: grid; gap: .35rem; max-width: 34rem; margin: 0; padding: 0; list-style: none; }
+.split-list li { display: flex; align-items: center; gap: .5rem; }
+.split-list strong { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.split-key { flex: none; width: .75rem; height: .75rem; border-radius: .2rem; }
+.tone-mandatary { background: #257de0; }
+.tone-due { background: #f47230; }
+.tone-owner { background: #00b894; }
+.tone-other { background: #6a4ce2; }
+.tone-rest { background: #d9dbd2; }
+@media (forced-colors: active) { .split-bar > span, .split-key { forced-color-adjust: none; } }
+.ledger .pot-account { max-width: 34rem; }
+.ledger .pot-account th { font-weight: 400; }
+.ledger .pot-account td { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .mandate-feedback { padding: .55rem .7rem; border-left: 3px solid #315f50; background: #edf4ef; color: #214638; }
 .ledger-actions button { margin: .2rem; }
 .mandate-print article { overflow-wrap: anywhere; }

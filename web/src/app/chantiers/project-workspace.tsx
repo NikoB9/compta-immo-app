@@ -35,7 +35,8 @@ export default function ProjectWorkspace() {
     ]).then(([nextSession, nextProjects, nextProfile]) => {
       if (controller.signal.aborted) return;
       const requested = new URLSearchParams(window.location.search).get("projectId");
-      const initial = nextProjects.find((item) => item.id === requested) ?? nextProjects.find((item) => item.status === "active") ?? nextProjects[0];
+      const initial = nextProjects.find((item) => item.id === requested) ?? nextProjects.find((item) => item.pinned && item.status === "active")
+        ?? nextProjects.find((item) => item.status === "active") ?? nextProjects[0];
       setSession(nextSession); setProjects(nextProjects); setProfile(nextProfile); setProjectId(initial?.id ?? "");
       setLoading(false);
     }).catch((cause: unknown) => {
@@ -49,6 +50,17 @@ export default function ProjectWorkspace() {
   function select(id: string) {
     setProjectId(id); setMessage("");
     window.history.replaceState(null, "", `?projectId=${encodeURIComponent(id)}`);
+  }
+
+  async function togglePin(target: Project) {
+    const pinned = !target.pinned;
+    setSaving(true); setError(""); setMessage("");
+    try {
+      await requestJson("/api/projects/pinned", "PUT", { projectId: pinned ? target.id : null });
+      setProjects((current) => current.map((item) => ({ ...item, pinned: pinned && item.id === target.id })));
+      setMessage(pinned ? `« ${target.name} » s’ouvrira en premier dans l’onglet Chantiers, sur tous vos appareils.` : "Chantier désépinglé.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Épinglage impossible."); }
+    finally { setSaving(false); }
   }
 
   async function createProject(event: FormEvent<HTMLFormElement>) {
@@ -91,13 +103,16 @@ export default function ProjectWorkspace() {
 
       {projects.length > 0 ? <div className="ledger-bar project-picker">
         <label>Chantier affiché<select value={projectId} onChange={(event) => select(event.target.value)}>
-          {projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.status === "active" ? "" : " (clôturé)"}</option>)}
+          {projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.status === "active" ? "" : " (clôturé)"}{item.pinned ? " (épinglé)" : ""}</option>)}
         </select></label>
+        {project && (project.pinned || project.status === "active") && <button type="button" className="secondary-button" disabled={saving} onClick={() => void togglePin(project)}>
+          {project.pinned ? "★ Désépingler" : "☆ Épingler ce chantier"}
+        </button>}
       </div> : !error && <p>{session?.workspaces.length ? "Aucun chantier pour le moment." : "Aucun chantier n’est partagé avec ce compte."}</p>}
 
       {project && <ProjectDetail key={project.id} project={project} projects={projects} profile={profile}
         building={session?.buildings.find((building) => building.building_id === project.building_id)}
-        onProjectChange={(next) => setProjects((current) => current.map((item) => item.id === next.id ? next : item))} />}
+        onProjectChange={(next) => setProjects((current) => current.map((item) => item.id === next.id ? { ...item, ...next } : item))} />}
     </>
   );
 }

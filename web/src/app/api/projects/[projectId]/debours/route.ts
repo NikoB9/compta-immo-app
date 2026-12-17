@@ -46,11 +46,12 @@ export async function GET(request: Request, { params }: RouteContext) {
         financial_entry_id: string | null;
         received_by: "owner" | "mandatary" | "other" | null;
         paid_by: "owner" | "mandatary" | "other" | null;
+        invoice_payment_id: string | null;
       }>(
         `SELECT m.id, m.movement_type, m.occurred_on::text, m.amount_cents::text,
                 m.invoice_id, m.evidence_document_id, m.paid_in_cash, m.note,
                 i.supplier_name, i.invoice_number, i.invoice_total_cents::text, i.invoice_document_id,
-                m.received_by, COALESCE(m.financial_entry_id, ip.financial_entry_id) AS financial_entry_id, ip.paid_by
+                m.received_by, COALESCE(m.financial_entry_id, ip.financial_entry_id) AS financial_entry_id, ip.paid_by, m.invoice_payment_id
          FROM app.project_movement m
          LEFT JOIN app.supplier_invoice i ON i.workspace_id = m.workspace_id AND i.id = m.invoice_id
          LEFT JOIN app.invoice_payment ip ON ip.workspace_id = m.workspace_id AND ip.id = m.invoice_payment_id
@@ -176,6 +177,7 @@ export async function GET(request: Request, { params }: RouteContext) {
           financialEntryId: movement.financial_entry_id,
           receivedBy: movement.received_by,
           paidBy: movement.paid_by ?? "mandatary",
+          paymentId: movement.invoice_payment_id,
         };
       });
       const summary = reconcileDebours({
@@ -494,6 +496,8 @@ function parseMovement(body: Record<string, unknown>) {
   if (paidInCash && evidenceDocumentId && type !== "supplier_refund") throw new LedgerRequestError("Un paiement liquide n'a pas de preuve de virement.", 422);
   // Only a supplier payment stores its payer. Accepting one elsewhere would lose it silently.
   if (type !== "supplier_payment" && body.paidBy !== undefined) throw new LedgerRequestError("Seul un paiement fournisseur a un payeur à renseigner.", 422);
+  // A guess here would turn a purchase made by the owner into a debt to the mandatary.
+  if (type === "supplier_payment" && body.paidBy === undefined) throw new LedgerRequestError("Choisissez qui a payé la facture.", 422);
   const paidBy = body.paidBy === "owner" || body.paidBy === "mandatary" || body.paidBy === "other" ? body.paidBy : "mandatary";
   if (body.receivedBy !== undefined && body.receivedBy !== "owner" && body.receivedBy !== "mandatary" && body.receivedBy !== "other") {
     throw new LedgerRequestError("Destinataire du remboursement invalide.", 422);
