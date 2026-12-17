@@ -28,13 +28,13 @@ export default function InvoicesTab({ invoices, ledger }: { invoices: Accounting
   const reader = useInvoiceReader(workspaceId);
   const [adding, setAdding] = useState(false);
   const [open, setOpen] = useState<{ id: string; panel: "pay" | "more" } | null>(null);
-  const [deleted, setDeleted] = useState<DeletedInvoice[]>([]);
+  const [deleted, setDeleted] = useState<DeletedInvoice[] | "failed">([]);
   const addButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     requestJson<DeletedInvoice[]>(`/api/accounting/invoices/deleted?workspaceId=${encodeURIComponent(workspaceId)}`, "GET", undefined, controller.signal)
-      .then(setDeleted).catch(() => { if (!controller.signal.aborted) setDeleted([]); });
+      .then(setDeleted).catch(() => { if (!controller.signal.aborted) setDeleted("failed"); });
     return () => controller.abort();
   }, [workspaceId, revision]);
 
@@ -91,13 +91,13 @@ export default function InvoicesTab({ invoices, ledger }: { invoices: Accounting
     <p>Les factures plus anciennes encore à payer sont aussi affichées.</p>
     {invoices.length ? <RecordTable label={`Factures de ${year}`} columns={COLUMNS}>{invoices.map(row)}</RecordTable>
       : <p>{loading ? "Chargement des factures…" : "Aucune facture de cette année ni facture plus ancienne à payer."}</p>}
-    <details>
+    {deleted === "failed" ? <p role="alert" className="ledger-error">Impossible de charger les factures supprimées. Rechargez la page.</p> : <details>
       <summary>Factures supprimées ({deleted.length})</summary>
       {deleted.length ? <ul>{deleted.map((invoice) => <li key={invoice.id}>
         {invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""} · {formatEuroCents(invoice.totalCents)} · {invoice.buildingLabel} · supprimée le {new Date(invoice.deletedAt).toLocaleDateString("fr-FR")}
         {invoice.invoiceDate ? ` · facture du ${frenchDate(invoice.invoiceDate)}` : ""} · <a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a>{" "}
         <button type="button" className="secondary-button" disabled={busy} onClick={() => restore(invoice)}>Rétablir</button>
       </li>)}</ul> : <p>Aucune facture supprimée.</p>}
-    </details>
+    </details>}
   </section>;
 }

@@ -232,7 +232,7 @@ function errorResponse(error: unknown) {
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
 
   const code = (error as { code?: string } | null)?.code;
-  if (code === "23505") return json({ error: "Une écriture avec cet identifiant existe déjà." }, 409);
+  if (code === "23505") return json({ error: "Cette écriture est déjà enregistrée. Rechargez la page pour la voir." }, 409);
   if (code === "23503" || code === "23514") return json({ error: "Les références ou montants de l'écriture sont invalides." }, 422);
 
   console.error("Accounting entry request failed.");

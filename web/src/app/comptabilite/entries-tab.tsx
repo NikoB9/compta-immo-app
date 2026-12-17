@@ -24,16 +24,16 @@ export default function EntriesTab({ entries, ledger }: { entries: Entry[]; ledg
   const { year, workspaceId, buildingId, propertyName, busy, loading, run, attempt, revision } = ledger;
   const [adding, setAdding] = useState(false);
   const [open, setOpen] = useState<{ id: string; panel: "more" | "edit" } | null>(null);
-  const [archive, setArchive] = useState<Entry[] | null>(null);
+  const [archive, setArchive] = useState<Entry[] | "failed" | null>(null);
   const [showArchive, setShowArchive] = useState(false);
   const addButton = useRef<HTMLButtonElement>(null);
-  const archived = archive?.filter((entry) => !buildingId || entry.buildingRef === buildingId) ?? [];
+  const archived = Array.isArray(archive) ? archive.filter((entry) => !buildingId || entry.buildingRef === buildingId) : [];
 
   useEffect(() => {
     if (!showArchive) return;
     const controller = new AbortController();
     requestJson<Entry[]>(`/api/accounting/entries?workspaceId=${encodeURIComponent(workspaceId)}&year=${year}&archived=true`, "GET", undefined, controller.signal)
-      .then(setArchive).catch(() => { if (!controller.signal.aborted) setArchive([]); });
+      .then(setArchive).catch(() => { if (!controller.signal.aborted) setArchive("failed"); });
     return () => controller.abort();
   }, [showArchive, workspaceId, year, revision]);
 
@@ -149,7 +149,8 @@ export default function EntriesTab({ entries, ledger }: { entries: Entry[]; ledg
         {archived.length ? <RecordTable label={`Écritures archivées de ${year}`} columns={COLUMNS}>{archived.map((entry) => <RecordRow key={entry.id} id={entry.id} columns={COLUMNS} cells={{
           ...entryCells(entry, ledger),
           actions: <button type="button" disabled={busy} aria-label={`Restaurer l’écriture : ${entryTitle(entry)}`} onClick={() => restore(entry)}>Restaurer</button>,
-        }} />)}</RecordTable> : <p>{archive ? "Aucune écriture archivée pour cette année." : "Chargement des écritures archivées…"}</p>}
+        }} />)}</RecordTable> : archive === "failed" ? <p role="alert" className="ledger-error">Impossible de charger les écritures archivées. Rechargez la page.</p>
+          : <p>{archive ? "Aucune écriture archivée pour cette année." : "Chargement des écritures archivées…"}</p>}
       </details>
     </section>
   </>;

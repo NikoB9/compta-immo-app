@@ -15,6 +15,8 @@ function centsOrZero(text: string) {
 /** Adds an entry, or corrects the one given. */
 export default function EntryForm({ entry, ledger, onClose }: { entry?: Entry; ledger: Ledger; onClose: () => void }) {
   const { year, workspaceId, categories, busy, run } = ledger;
+  // Kept while the form is open: saving again after a lost answer must not add a second entry.
+  const [id] = useState(() => entry?.id ?? crypto.randomUUID());
   const buildings = ledger.buildings.filter((building) => building.active || building.building_id === entry?.buildingRef);
   const [entryType, setEntryType] = useState(entry?.entryType ?? "expense");
   const [categoryCode, setCategoryCode] = useState(entry?.categoryCode ?? "");
@@ -37,7 +39,7 @@ export default function EntryForm({ entry, ledger, onClose }: { entry?: Entry; l
       await requestJson("/api/accounting/entries", entry ? "PATCH" : "POST", {
         workspaceId,
         entry: {
-          id: entry?.id ?? crypto.randomUUID(), taxYear: year, occurredOn: String(data.get("date")), entryType,
+          id, taxYear: year, occurredOn: String(data.get("date")), entryType,
           amountCents, administrativeAmountCents: administrativeCents, internalOnlyCents: amountCents - administrativeCents,
           description: String(data.get("description")).trim(), currency: "EUR", categoryCode: categoryCode || null,
           buildingRef: buildingId, unitRef: unitRef || null, documentRef: entry?.documentRef ?? null,
