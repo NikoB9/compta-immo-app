@@ -5,6 +5,7 @@ import type { FormEvent } from "react";
 import { formatEuroCents, parseEuroToCents } from "../../../packages/domain/src/money.js";
 import { extractInvoiceLocally, extractInvoiceWithLiteLLM } from "./chantiers/invoice-ocr";
 import { ocrPayload } from "./invoice-reader";
+import { frenchDate } from "./ledger-format";
 import { centsInput, requestJson } from "./request-json";
 
 export type EditableInvoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number; documentId: string };
@@ -122,9 +123,9 @@ export function InvoicePayments({ invoiceId, workspaceId, payments, busy, run }:
 }) {
   if (!payments.length) return null;
   return <ul>{payments.map((payment) => <li key={payment.id}>
-    {formatEuroCents(payment.amountCents)} le {payment.paidOn}, par {PAYERS[payment.paidBy]}{" "}
-    {!payment.readOnly && <><button type="button" className="secondary-button" disabled={busy} aria-label={`Annuler le paiement de ${formatEuroCents(payment.amountCents)} du ${payment.paidOn}`} onClick={() => {
-      if (!window.confirm(`Annuler le paiement de ${formatEuroCents(payment.amountCents)} du ${payment.paidOn} ? Son écriture comptable et son mouvement de chantier seront supprimés.`)) return;
+    {formatEuroCents(payment.amountCents)} le {frenchDate(payment.paidOn)}, par {PAYERS[payment.paidBy]}{" "}
+    {!payment.readOnly && <><button type="button" className="secondary-button" disabled={busy} aria-label={`Annuler le paiement de ${formatEuroCents(payment.amountCents)} du ${frenchDate(payment.paidOn)}`} onClick={() => {
+      if (!window.confirm(`Annuler le paiement de ${formatEuroCents(payment.amountCents)} du ${frenchDate(payment.paidOn)} ? Son écriture comptable et son mouvement de chantier seront supprimés.`)) return;
       run(async () => {
         await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoiceId)}/payments`, "DELETE", { workspaceId, paymentId: payment.id });
         return "Paiement annulé, avec son écriture et son mouvement de chantier.";

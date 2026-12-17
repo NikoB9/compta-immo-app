@@ -3,16 +3,20 @@
 import { useEffect, useRef, useState } from "react";
 import { useRefreshOnReturn } from "../use-refresh-on-return";
 import type { ChangeEvent, FormEvent } from "react";
-import { parseAnnualLedgerCsv, serializeAnnualLedgerCsv } from "../../../../packages/domain/src/annual-csv.js";
-import { formatEuroCents, parseEuroToCents } from "../../../../packages/domain/src/money.js";
-import { InvoiceCorrection, InvoicePayments, PayerSelect, InvoiceProjectChange, type InvoicePayment, type RunAction } from "../invoice-actions";
+import { parseAnnualLedgerCsv, serializeAnnualLedgerCsv, serializeReadableLedgerCsv } from "../../../../packages/domain/src/annual-csv.js";
+import { formatEuroCents, parseEuroToCents, parseTaxRate } from "../../../../packages/domain/src/money.js";
+import { InvoiceCorrection, InvoicePayments, PayerSelect, InvoiceProjectChange, PAYERS, type InvoicePayment, type RunAction } from "../invoice-actions";
+import type { DuplicateNotice } from "@/server/ledger/duplicates";
+import DuplicateWarning, { duplicateFrom, isDuplicateConfirmed } from "../duplicate-warning";
+import { frenchDate, localToday, reviewStatusLabel } from "../ledger-format";
+import AnnualTotals from "./annual-totals";
 import { lineAmounts, LinesTotalCheck } from "../invoice-lines";
 import { InvoiceReaderStatus, ocrPayload, useInvoiceReader } from "../invoice-reader";
 import { centsInput, requestJson } from "../request-json";
 
 type Preview = ReturnType<typeof parseAnnualLedgerCsv>;
 type Attachment = { id: string; originalFilename: string; invoiceId?: string | null; projectId?: string | null };
-type Entry = Preview["rows"][number] & { documents?: Attachment[]; categoryLabel?: string | null; linkedInvoicePayment?: boolean; linkedProjectMovement?: boolean; archivedAt?: string | null };
+type Entry = Preview["rows"][number] & { documents?: Attachment[]; categoryLabel?: string | null; linkedInvoicePayment?: boolean; linkedProjectMovement?: boolean; paidBy?: InvoicePayment["paidBy"] | null; archivedAt?: string | null };
 type Category = { code: string; label: string; entryType: "income" | "expense" };
 type TaxProfile = { id: string; rentalType: "unfurnished" | "furnished" | "other"; taxRegime: string; status: "draft" | "needs_review" | "confirmed"; effectiveYear: number; confirmedAt: string | null };
 type AccountingInvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: number | null; source: "native_pdf_text" | "local_ocr" | "litellm" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
@@ -34,10 +38,6 @@ type Session = {
   }>;
 };
 const MAX_CSV_BYTES = 2 * 1024 * 1024;
-function localToday() {
-  const date = new Date();
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
 
 async function fetchLedgerEntries(workspaceId: string, year: string, signal?: AbortSignal, archived = false): Promise<Entry[]> {
   const response = await fetch(`/api/accounting/entries?workspaceId=${encodeURIComponent(workspaceId)}&year=${encodeURIComponent(year)}${archived ? "&archived=true" : ""}`, {
@@ -100,9 +100,9 @@ function ProjectLink({ source, options }: { source: LinkSource; options: LinkOpt
   </details>;
 }
 
-function EntryTable({ rows, edit, remove, restore, attach, categories, assignCategory, review, busy, links }: {
+function EntryTable({ rows, propertyName, edit, remove, restore, attach, categories, assignCategory, review, busy, links }: {
   links?: LinkOptions;
-  rows: Entry[]; edit?: (row: Entry) => void; remove?: (id: string) => void; restore?: (id: string) => void;
+  rows: Entry[]; propertyName: (buildingRef: string | null) => string; edit?: (row: Entry) => void; remove?: (id: string) => void; restore?: (id: string) => void;
   attach?: (row: Entry, file: File) => void; categories?: Category[];
   assignCategory?: (row: Entry, code: string | null) => void;
   review?: (row: Entry, status: "needs_review" | "confirmed" | "excluded") => void;
@@ -112,10 +112,11 @@ function EntryTable({ rows, edit, remove, restore, attach, categories, assignCat
   return (
     <div className="ledger-table" tabIndex={0} role="region" aria-label={hasActions ? "Écritures du registre" : "Écritures à importer"}>
       <table>
-        <thead><tr><th scope="col">Date</th><th scope="col">Libellé</th><th scope="col">Type</th><th scope="col">Catégorie</th><th scope="col">Revue</th><th scope="col">Total payé</th><th scope="col">Part administrative</th><th scope="col">Frais annexes internes</th>{hasActions && <><th scope="col">Fichier(s)</th><th scope="col">Action</th></>}</tr></thead>
+        <thead><tr><th scope="col">Date</th><th scope="col">Libellé</th><th scope="col">Bien</th><th scope="col">Type</th><th scope="col">Catégorie</th><th scope="col">Revue</th><th scope="col">Total payé</th><th scope="col">Part administrative</th><th scope="col">Frais annexes internes</th>{hasActions && <><th scope="col">Fichier(s)</th><th scope="col">Action</th></>}</tr></thead>
         <tbody>{rows.map((row) => (
           <tr key={row.id}>
-            <td>{row.occurredOn}</td><td>{row.description || "Sans libellé"}</td>
+            <td>{frenchDate(row.occurredOn)}</td><td>{row.description || "Sans libellé"}{row.paidBy && <><br /><small>Payé par {PAYERS[row.paidBy as InvoicePayment["paidBy"]]}</small></>}</td>
+            <td>{row.buildingRef ? propertyName(row.buildingRef) : "À préciser"}{row.unitRef ? ` · ${row.unitRef}` : ""}</td>
             <td>{row.entryType === "income" ? "Recette" : "Dépense"}</td>
             <td>{assignCategory && categories ? <select aria-label={`Catégorie de ${row.description || row.id}`} value={row.categoryCode ?? ""} disabled={busy} onChange={(event) => assignCategory(row, event.target.value || null)}>
               <option value="">Non classée</option>
@@ -144,7 +145,7 @@ function EntryTable({ rows, edit, remove, restore, attach, categories, assignCat
                 {row.reviewStatus !== "needs_review" && <button type="button" disabled={busy} aria-label={`Rouvrir la revue : ${row.description || row.id}`} onClick={() => review(row, "needs_review")}>À vérifier</button>}
               </>}
               {!row.archivedAt && !row.linkedInvoicePayment && !row.linkedProjectMovement && remove && <button type="button" disabled={busy} aria-label={`Archiver l’écriture : ${row.description || row.id}`} onClick={() => {
-                if (window.confirm(`Archiver l’écriture du ${row.occurredOn} « ${row.description || "Sans libellé"} » de ${formatEuroCents(row.amountCents!)} ? Elle pourra être restaurée.`)) remove(row.id);
+                if (window.confirm(`Archiver l’écriture du ${frenchDate(row.occurredOn)} « ${row.description || "Sans libellé"} » de ${formatEuroCents(row.amountCents!)} ? Elle pourra être restaurée.`)) remove(row.id);
               }}>Archiver</button>}
             </td>}
           </tr>
@@ -154,8 +155,10 @@ function EntryTable({ rows, edit, remove, restore, attach, categories, assignCat
   );
 }
 
-function reviewStatusLabel(status: string) {
-  return ({ needs_review: "À vérifier", draft: "Brouillon", confirmed: "Revue confirmée", excluded: "Exclue" } as Record<string, string>)[status] ?? status;
+function BuildingSelect({ buildings, value, onChange }: { buildings: Session["buildings"]; value: string; onChange: (buildingId: string) => void }) {
+  return <label>Bien concerné<select value={value} onChange={(event) => onChange(event.target.value)}>
+    {buildings.map((item) => <option key={item.building_id} value={item.building_id}>{item.building_label} — {item.address_line1}, {item.postal_code} {item.locality}</option>)}
+  </select></label>;
 }
 
 export default function AnnualLedger({ initialYear }: { initialYear: number }) {
@@ -174,6 +177,10 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
   const [workspaceId, setWorkspaceId] = useState("");
   const reader = useInvoiceReader(workspaceId);
   const [buildingId, setBuildingId] = useState("");
+  const [propertyFilter, setPropertyFilter] = useState("");
+  const [profileUnitId, setProfileUnitId] = useState("");
+  const [invoiceDuplicate, setInvoiceDuplicate] = useState<DuplicateNotice | null>(null);
+  const [paymentDuplicate, setPaymentDuplicate] = useState<{ invoiceId: string; notice: DuplicateNotice } | null>(null);
   const [unitRef, setUnitRef] = useState("");
   const [loadingEntries, setLoadingEntries] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -198,12 +205,18 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
   const validYear = /^\d{4}$/.test(year) && Number(year) >= 1900 && Number(year) <= 2200;
   const workspaceBuildings = session?.buildings.filter((building) => building.workspace_id === workspaceId && building.active) ?? [];
   const selectedBuilding = workspaceBuildings.find((building) => building.building_id === buildingId);
-  const selectedUnitId = selectedBuilding?.units.find((unit) => unit.active && unit.reference === unitRef)?.id ?? "";
   const deletedInvoices = deletedInvoicesState?.workspaceId === workspaceId ? deletedInvoicesState.invoices : [];
-  const taxProfileKey = `${workspaceId}-${buildingId}-${selectedUnitId || "building"}-${year}`;
+  const taxProfileKey = `${workspaceId}-${buildingId}-${profileUnitId || "building"}-${year}`;
   const currentTaxProfile = taxProfileLoadedKey === taxProfileKey ? taxProfile : null;
   const loadingTaxProfile = Boolean(sessionReady && workspaceId && buildingId && validYear && taxProfileLoadedKey !== taxProfileKey);
-  const rows = entries.filter((row) => row.taxYear === Number(year));
+  const yearRows = entries.filter((row) => row.taxYear === Number(year));
+  const inFilter = (buildingRef: string | null | undefined) => !propertyFilter || buildingRef === propertyFilter;
+  const rows = yearRows.filter((row) => inFilter(row.buildingRef));
+  const shownInvoices = invoices.filter((invoice) => inFilter(invoice.buildingId));
+  const building = (buildingRef: string | null) => session?.buildings.find((item) => item.building_id === buildingRef);
+  const propertyName = (buildingRef: string | null) => building(buildingRef)?.building_label ?? "Bien inconnu";
+  const filterBuildings = session?.buildings.filter((item) => item.workspace_id === workspaceId
+    && (item.active || [...entries.map((row) => row.buildingRef), ...invoices.map((invoice) => invoice.buildingId)].includes(item.building_id))) ?? [];
   const ids = new Set(entries.map((row) => row.id));
   const conflicts = preview?.rows.filter((row) => ids.has(row.id)) ?? [];
   let totalCents = 0;
@@ -299,7 +312,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     if (!sessionReady || !workspaceId || !buildingId || !validYear) return;
     const controller = new AbortController();
     const params = new URLSearchParams({ workspaceId, buildingId, year });
-    if (selectedUnitId) params.set("unitId", selectedUnitId);
+    if (profileUnitId) params.set("unitId", profileUnitId);
     fetch(`/api/accounting/tax-profiles?${params}`, { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         const body = await response.json();
@@ -319,7 +332,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
         }
       });
     return () => controller.abort();
-  }, [sessionReady, workspaceId, buildingId, selectedUnitId, year, validYear, taxProfileKey]);
+  }, [sessionReady, workspaceId, buildingId, profileUnitId, year, validYear, taxProfileKey]);
 
   function selectYear(event: ChangeEvent<HTMLInputElement>) {
     readId.current += 1;
@@ -346,6 +359,8 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     setEntries([]);
     setCategories([]);
     setBuildingId(nextBuildingId);
+    setPropertyFilter("");
+    setProfileUnitId("");
     setUnitRef("");
     setEditing(null);
     setEntryType("expense");
@@ -358,6 +373,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
 
   function selectBuilding(nextBuildingId: string) {
     setBuildingId(nextBuildingId);
+    setProfileUnitId("");
     setUnitRef("");
     if (editing) setEditing({ ...editing, buildingRef: nextBuildingId, unitRef: null });
   }
@@ -470,21 +486,26 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     }
   }
 
-  function download() {
+  function download(filename: string, content: () => string) {
     setError("");
     setMessage("");
     try {
-      const csv = serializeAnnualLedgerCsv(Number(year), rows);
-      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+      const url = URL.createObjectURL(new Blob([content()], { type: "text/csv;charset=utf-8" }));
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = `registre-${year}.csv`;
+      anchor.download = filename;
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch {
-      setError("Export impossible. Vérifiez les champs de texte qui commencent par un signe de formule de tableur.");
-    }
+    } catch (cause) { setError(cause instanceof Error ? `Export impossible. ${cause.message}` : "Export impossible."); }
   }
+
+  const downloadReadable = () => download(`registre-${year}.csv`, () => serializeReadableLedgerCsv(Number(year), rows, {
+    propertyName: (ref) => {
+      const item = building(ref);
+      return item ? `${item.building_label}, ${item.address_line1}, ${item.postal_code} ${item.locality}` : "Bien inconnu";
+    },
+    documentUrl: (id) => new URL(`/api/documents/${encodeURIComponent(id)}`, window.location.origin).href,
+  }));
 
   async function attachDocument(entry: Entry, file: File) {
     if (!workspaceId) return;
@@ -529,7 +550,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     catch { setError("Saisissez un total de facture positif."); return; }
     if (!(file instanceof File) || !file.size) { setError("Choisissez le fichier de la facture."); return; }
     if (reader.busy) { setError("Attendez la fin de la lecture OCR locale."); return; }
-    setInvoiceBusy(true); setError(""); setMessage("");
+    setInvoiceBusy(true); setError(""); setMessage(""); setInvoiceDuplicate(null);
     const invoiceInput = {
       workspaceId, buildingId,
       unitId: String(data.get("unitId") || ""),
@@ -563,10 +584,9 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     payload.set("totalCents", String(totalCents));
     payload.set("idempotencyKey", idempotencyKey);
     payload.set("file", file, file.name);
+    if (isDuplicateConfirmed(event)) payload.set("confirmDuplicate", "true");
     try {
-      const response = await fetch("/api/accounting/invoices", { method: "POST", body: payload, cache: "no-store" });
-      const result = await response.json() as { id: string; documentId: string; filename: string; error?: string };
-      if (!response.ok) throw new Error(result.error || "L’ajout de la facture a échoué.");
+      const result = await requestJson<{ id: string }>("/api/accounting/invoices", "POST", payload);
       if (reader.ocr) {
         await requestJson(`/api/accounting/invoices/${encodeURIComponent(result.id)}/ocr`, "POST", { workspaceId, ...ocrPayload(reader.ocr, invoiceInput) });
       }
@@ -576,7 +596,11 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       form.reset();
       reader.reset();
       setMessage("Facture enregistrée et document indexé. L’écriture comptable sera créée à la saisie du paiement réel.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "L’ajout de la facture a échoué."); }
+    } catch (cause) {
+      const duplicate = duplicateFrom(cause);
+      if (duplicate) setInvoiceDuplicate(duplicate);
+      else setError(cause instanceof Error ? cause.message : "L’ajout de la facture a échoué.");
+    }
     finally { setInvoiceBusy(false); }
   }
 
@@ -596,7 +620,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
         unit: String(data.get("unit")) || null,
         unitPriceCents: euroField("unitPrice"),
         amountBasis: String(data.get("amountBasis")),
-        taxRateBasisPoints: String(data.get("taxRate")) === "" ? null : Math.round(Number(String(data.get("taxRate")).replace(",", ".")) * 100),
+        taxRateBasisPoints: parseTaxRate(String(data.get("taxRate"))),
         taxAmountCents: euroField("taxAmount"),
         lineTotalCents: euroField("lineTotal"),
         reviewStatus: String(data.get("reviewStatus")),
@@ -634,7 +658,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     let amountCents: number;
     try { amountCents = parseEuroToCents(String(data.get("paidAmount"))); if (amountCents <= 0) throw new RangeError(); }
     catch { setError("Saisissez un montant payé positif."); return; }
-    setInvoiceBusy(true); setError(""); setMessage("");
+    setInvoiceBusy(true); setError(""); setMessage(""); setPaymentDuplicate(null);
     const paymentRequest = {
       workspaceId,
       paidOn: String(data.get("paidOn")),
@@ -658,13 +682,18 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/payments`, "POST", {
         ...paymentRequest,
         idempotencyKey,
+        confirmDuplicate: isDuplicateConfirmed(event),
       });
       setEntries(await fetchLedgerEntries(workspaceId, year));
       setInvoices(await fetchAccountingInvoices(workspaceId, year));
       invoicePaymentAttempts.current.delete(invoice.id);
       try { sessionStorage.removeItem(storageKey); } catch { /* Ignore unavailable browser storage. */ }
       setMessage("Paiement enregistré. Une dépense à vérifier a été ajoutée au registre à sa date réelle.");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Le paiement n’a pas été enregistré."); }
+    } catch (cause) {
+      const duplicate = duplicateFrom(cause);
+      if (duplicate) setPaymentDuplicate({ invoiceId: invoice.id, notice: duplicate });
+      else setError(cause instanceof Error ? cause.message : "Le paiement n’a pas été enregistré.");
+    }
     finally { setInvoiceBusy(false); }
   }
 
@@ -720,7 +749,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     setSaving(true); setError(""); setMessage("");
     try {
       const result = await requestJson("/api/accounting/tax-profiles", "PUT", {
-        workspaceId, buildingId, unitId: selectedUnitId || null, year: Number(year),
+        workspaceId, buildingId, unitId: profileUnitId || null, year: Number(year),
         rentalType: String(data.get("rentalType")), taxRegime: String(data.get("taxRegime")), status,
       }) as TaxProfile;
       setTaxProfile(result);
@@ -787,24 +816,33 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
           <label>Espace de travail<select value={workspaceId} disabled={saving || reading} onChange={(event) => selectWorkspace(event.target.value)}>
             {session.workspaces.map((workspace) => <option key={workspace.workspace_id} value={workspace.workspace_id}>{workspace.workspace_name}</option>)}
           </select></label>
-          <label>Adresse<select value={buildingId} disabled={saving || reading || workspaceBuildings.length === 0} onChange={(event) => selectBuilding(event.target.value)}>
-            {workspaceBuildings.map((building) => <option key={building.building_id} value={building.building_id}>{building.building_label} — {building.address_line1}, {building.postal_code} {building.locality}</option>)}
+          <label>Bien affiché<select value={propertyFilter} disabled={saving || reading} onChange={(event) => { setPropertyFilter(event.target.value); if (workspaceBuildings.some((item) => item.building_id === event.target.value)) selectBuilding(event.target.value); }}>
+            <option value="">Tous les biens</option>
+            {filterBuildings.map((building) => <option key={building.building_id} value={building.building_id}>{building.building_label} — {building.address_line1}, {building.postal_code} {building.locality}</option>)}
           </select></label>
         </> : sessionReady ? <p role="alert">Aucun espace de comptabilité n&apos;est associé à ce compte.</p> : <p role="status">Chargement du compte…</p>}
         <label>Année fiscale<input type="number" min="1900" max="2200" step="1" value={year} disabled={saving || reading} onChange={selectYear} /></label>
-        <button type="button" onClick={download} disabled={!rows.length || !validYear}>Télécharger le CSV</button>
+        <button type="button" onClick={downloadReadable} disabled={!rows.length || !validYear}>Télécharger le registre</button>
+        <button type="button" className="secondary-button" onClick={() => download(`sauvegarde-registre-${year}.csv`, () => serializeAnnualLedgerCsv(Number(year), yearRows))} disabled={!yearRows.length || !validYear}>Sauvegarde réimportable</button>
       </div>
       {loadingEntries && <p role="status">Chargement du registre…</p>}
       {!validYear && <p role="alert">Saisissez une année entre 1900 et 2200.</p>}
       {error && <p role="alert" className="ledger-error">{error}</p>}
       {message && <p role="status">{message}</p>}
+      {validYear && !loadingEntries && <AnnualTotals title={`Totaux ${year} · ${propertyFilter ? propertyName(propertyFilter) : "tous les biens"}`} entries={rows} propertyName={propertyFilter ? undefined : propertyName} />}
 
       <section className="ledger-panel" aria-labelledby="tax-profile-title">
         <h2 id="tax-profile-title">Profil fiscal du bien pour {year}</h2>
         {selectedBuilding ? <>
-          <p>{selectedBuilding.building_label}{unitRef ? ` · lot ${unitRef}` : " · adresse entière"}{currentTaxProfile ? ` · ${reviewStatusLabel(currentTaxProfile.status)}` : " · non renseigné"}</p>
+          <div className="ledger-bar">
+            <BuildingSelect buildings={workspaceBuildings} value={buildingId} onChange={selectBuilding} />
+            <label>Appartement concerné<select value={profileUnitId} onChange={(event) => setProfileUnitId(event.target.value)}>
+              <option value="">Adresse entière</option>{selectedBuilding.units.filter((unit) => unit.active).map((unit) => <option key={unit.id} value={unit.id}>{unit.reference}</option>)}
+            </select></label>
+          </div>
+          <p>{selectedBuilding.building_label}{currentTaxProfile ? ` · ${reviewStatusLabel(currentTaxProfile.status)}` : " · non renseigné"}</p>
           <p>Ce profil décrit la situation que vous déclarez pour cette année. Il ne calcule pas la déductibilité des écritures.</p>
-          {loadingTaxProfile ? <p role="status">Chargement du profil fiscal…</p> : <form key={`${workspaceId}-${buildingId}-${selectedUnitId || "building"}-${year}-${currentTaxProfile?.id ?? "new"}`} className="ledger-bar" onSubmit={saveTaxProfile}>
+          {loadingTaxProfile ? <p role="status">Chargement du profil fiscal…</p> : <form key={`${workspaceId}-${buildingId}-${profileUnitId || "building"}-${year}-${currentTaxProfile?.id ?? "new"}`} className="ledger-bar" onSubmit={saveTaxProfile}>
             <label>Type de location<select name="rentalType" defaultValue={currentTaxProfile?.rentalType ?? "unfurnished"}><option value="unfurnished">Location nue</option><option value="furnished">Location meublée</option><option value="other">Autre</option></select></label>
             <label>Régime fiscal déclaré<input name="taxRegime" defaultValue={currentTaxProfile?.taxRegime ?? ""} required maxLength={120} placeholder="Ex. régime réel" /></label>
             <button name="profileAction" value="needs_review" disabled={saving || !validYear}>{saving ? "Enregistrement…" : "Enregistrer à vérifier"}</button>
@@ -835,6 +873,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
           <label>Type<select name="type" value={entryType} onChange={(event) => { const nextType = event.target.value as "income" | "expense"; setEntryType(nextType); if (nextType !== entryType) setEntryCategoryCode(""); }}><option value="expense">Dépense</option><option value="income">Recette</option></select></label>
           <label>Libellé<input name="description" defaultValue={editing?.description} required maxLength={2000} /></label>
           <label>Catégorie (facultatif)<select name="categoryCode" value={entryCategoryCode} onChange={(event) => setEntryCategoryCode(event.target.value)}><option value="">À classer</option>{categories.filter((category) => category.entryType === entryType).map((category) => <option key={category.code} value={category.code}>{category.label}</option>)}</select></label>
+          <BuildingSelect buildings={workspaceBuildings} value={buildingId} onChange={selectBuilding} />
           <label>Appartement (facultatif)<select name="unit" value={unitRef} onChange={(event) => setUnitRef(event.target.value)}><option value="">Toute l&apos;adresse</option>{selectedBuilding?.units.map((unit) => <option key={unit.id} value={unit.reference}>{unit.reference}</option>)}</select></label>
           <label>Total payé (€)<input name="amount" value={amountText} onChange={(event) => {
             setAmountText(event.target.value);
@@ -853,7 +892,8 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
       <section className="ledger-panel" aria-labelledby="accounting-invoices-title">
         <h2 id="accounting-invoices-title">Factures et paiements de {year}</h2>
         <p>Les factures plus anciennes encore à payer restent affichées. Enregistrez la facture et son bien. Chaque paiement réel crée une seule dépense à sa date de paiement et, si la facture est liée à un chantier, alimente aussi son suivi.</p>
-        {selectedBuilding ? <form className="ledger-bar" onSubmit={(event) => void createAccountingInvoice(event)}>
+        {selectedBuilding ? <form className="ledger-bar" onSubmit={(event) => void createAccountingInvoice(event)} onChange={() => setInvoiceDuplicate(null)}>
+          <BuildingSelect buildings={workspaceBuildings} value={buildingId} onChange={selectBuilding} />
           <label>Fournisseur<input name="supplierName" value={reader.fields.supplierName} onChange={(event) => reader.setField("supplierName", event.target.value)} required maxLength={300} /></label>
           <label>Numéro de facture<input name="invoiceNumber" value={reader.fields.invoiceNumber} onChange={(event) => reader.setField("invoiceNumber", event.target.value)} maxLength={120} /></label>
           <label>Date de facture<input name="invoiceDate" type="date" value={reader.fields.invoiceDate} onChange={(event) => reader.setField("invoiceDate", event.target.value)} /></label>
@@ -864,24 +904,25 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
             void reader.read(event.currentTarget.files?.[0] ?? null);
           }} /></label>
           <button disabled={invoiceBusy || reader.busy || saving || !workspaceId}>{invoiceBusy ? "Enregistrement…" : reader.busy ? "Lecture OCR en cours…" : "Ajouter la facture"}</button>
+          {invoiceDuplicate && <DuplicateWarning workspaceId={workspaceId} duplicate={invoiceDuplicate} busy={invoiceBusy} onDismiss={() => setInvoiceDuplicate(null)} />}
         </form> : <p>Sélectionnez une adresse pour ajouter une facture.</p>}
         <InvoiceReaderStatus reader={reader} />
         <details>
           <summary>Factures supprimées ({deletedInvoices.length})</summary>
           {deletedInvoices.length ? <ul>{deletedInvoices.map((invoice) => <li key={invoice.id}>
             {invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""} · {formatEuroCents(invoice.totalCents)} · {invoice.buildingLabel} · supprimée le {new Date(invoice.deletedAt).toLocaleDateString("fr-FR")}
-            {invoice.invoiceDate ? ` · facture du ${invoice.invoiceDate}` : ""} · <a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a>{" "}
+            {invoice.invoiceDate ? ` · facture du ${frenchDate(invoice.invoiceDate)}` : ""} · <a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a>{" "}
             <button type="button" className="secondary-button" disabled={invoiceBusy} onClick={() => void restoreAccountingInvoice(invoice.id)}>Rétablir</button>
           </li>)}</ul> : <p>Aucune facture supprimée.</p>}
         </details>
         {invoiceBusy && <p role="status">Enregistrement en cours…</p>}
-        {invoices.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="accounting-invoices-title"><table><thead><tr><th>Facture</th><th>Bien / chantier</th><th>Total</th><th>Payé / reste</th><th>OCR / revue</th><th>Paiement à enregistrer</th></tr></thead><tbody>{invoices.map((invoice) => {
+        {shownInvoices.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="accounting-invoices-title"><table><thead><tr><th>Facture</th><th>Bien / chantier</th><th>Total</th><th>Payé / reste</th><th>OCR / revue</th><th>Paiement à enregistrer</th></tr></thead><tbody>{shownInvoices.map((invoice) => {
           const remaining = Math.max(0, invoice.totalCents - invoice.paidCents);
           return <tr key={invoice.id}>
-            <td>{invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""}<br />{invoice.invoiceDate || "Date à préciser"} · {reviewStatusLabel(invoice.reviewStatus)}<br /><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a><br /><button type="button" className="secondary-button" disabled={invoiceBusy} onClick={() => void deleteAccountingInvoice(invoice)}>Supprimer la facture</button>
+            <td>{invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""}<br />{invoice.invoiceDate ? frenchDate(invoice.invoiceDate) : "Date à préciser"} · {reviewStatusLabel(invoice.reviewStatus)}<br /><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a><br /><button type="button" className="secondary-button" disabled={invoiceBusy} onClick={() => void deleteAccountingInvoice(invoice)}>Supprimer la facture</button>
               <InvoiceCorrection invoice={invoice} lines={invoice.ocrLines} workspaceId={workspaceId} aiAvailable={reader.ai.available} busy={invoiceBusy} run={run} />
             </td>
-            <td>{session?.buildings.find((building) => building.building_id === invoice.buildingId)?.building_label ?? "Bien"}{invoice.unitRef ? ` · lot ${invoice.unitRef}` : ""}
+            <td>{propertyName(invoice.buildingId)}{invoice.unitRef ? ` · lot ${invoice.unitRef}` : ""}
               <ProjectLink options={links} source={{ documentId: invoice.documentId, buildingId: invoice.buildingId, invoiceId: invoice.id, projectId: invoice.projectId }} />
             </td>
             <td>{formatEuroCents(invoice.totalCents)}</td>
@@ -908,12 +949,13 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
                 </form>
               </details>)}
             </details> : <span>Aucune extraction OCR</span>}</td>
-            <td>{remaining > 0 ? <form className="ledger-bar" onSubmit={(event) => void recordInvoicePayment(event, invoice)}>
+            <td>{remaining > 0 ? <form className="ledger-bar" onSubmit={(event) => void recordInvoicePayment(event, invoice)} onChange={() => setPaymentDuplicate(null)}>
               <label>Date de paiement<input name="paidOn" type="date" defaultValue={localToday()} required /></label>
               <label>Montant payé (€)<input name="paidAmount" inputMode="decimal" defaultValue={formatEuroCents(remaining)} required /></label>
               <PayerSelect />
               <label>Catégorie à classer<select name="categoryCode" defaultValue=""><option value="">À choisir ensuite</option>{categories.filter((category) => category.entryType === "expense").map((category) => <option key={category.code} value={category.code}>{category.label}</option>)}</select></label>
               <button disabled={invoiceBusy || saving}>{invoiceBusy ? "Enregistrement…" : "Enregistrer le paiement"}</button>
+              {paymentDuplicate?.invoiceId === invoice.id && <DuplicateWarning workspaceId={workspaceId} duplicate={paymentDuplicate.notice} busy={invoiceBusy} onDismiss={() => setPaymentDuplicate(null)} />}
             </form> : <span>Soldée</span>}</td>
           </tr>;
         })}</tbody></table></div> : <p>Aucune facture de cette année ni facture plus ancienne à payer.</p>}
@@ -921,6 +963,8 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
 
       <section className="ledger-panel" aria-labelledby="import-title">
         <h2 id="import-title">Importer un registre CSV</h2>
+        <p>Choisissez une « Sauvegarde réimportable ». Les lignes sans bien iront dans le bien choisi ici.</p>
+        <BuildingSelect buildings={workspaceBuildings} value={buildingId} onChange={selectBuilding} />
         <label>Fichier CSV au format Compta Immo<input type="file" accept=".csv,text/csv" onChange={loadCsv} disabled={!validYear || !workspaceId || !buildingId || saving || reading} /></label>
         {reading && <p role="status">Lecture du fichier…</p>}
         {preview && (
@@ -929,7 +973,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
             {!preview.canImport && <p>Corrigez les erreurs dans le fichier puis importez-le à nouveau.</p>}
             {preview.errors.length > 0 && <ul className="ledger-error">{preview.errors.slice(0, 20).map((item, index) => <li key={index}>Enregistrement {item.row} · {item.field} · {item.message}</li>)}</ul>}
             {conflicts.length > 0 && <p role="alert" className="ledger-error">{conflicts.length} identifiant(s) existent déjà dans le registre. Retirez les lignes en double du fichier avant de le réimporter.</p>}
-            {preview.rows.length > 0 && <EntryTable rows={preview.rows.slice(0, 20)} categories={categories} />}
+            {preview.rows.length > 0 && <EntryTable propertyName={propertyName} rows={preview.rows.slice(0, 20)} categories={categories} />}
             {preview.rows.length > 20 && <p>Aperçu des 20 premières lignes valides.</p>}
             <div className="ledger-bar">
               <button type="button" onClick={acceptPreview} disabled={!preview.canImport || !preview.rows.length || conflicts.length > 0 || saving || reading}>Confirmer l&apos;import</button>
@@ -941,7 +985,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
 
       <section className="ledger-panel" aria-labelledby="entries-title">
         <h2 id="entries-title">Écritures de l&apos;année</h2>
-        {rows.length ? <EntryTable rows={rows} links={links} busy={saving || uploading} categories={categories} assignCategory={assignCategory} review={(row, status) => { void updateReview(row, status); }} attach={(row, file) => { void attachDocument(row, file); }} edit={(row) => {
+        {rows.length ? <EntryTable propertyName={propertyName} rows={rows} links={links} busy={saving || uploading} categories={categories} assignCategory={assignCategory} review={(row, status) => { void updateReview(row, status); }} attach={(row, file) => { void attachDocument(row, file); }} edit={(row) => {
           setEditing(row);
           setEntryType(row.entryType);
           setEntryCategoryCode(row.categoryCode ?? "");
@@ -957,7 +1001,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
         <button type="button" disabled={saving || !workspaceId} onClick={() => { void loadArchivedEntries(); }}>{showArchived ? "Masquer les écritures archivées" : "Afficher les écritures archivées"}</button>
         {showArchived && <>
           <h3>Écritures archivées</h3>
-          {archivedEntries.filter((row) => row.taxYear === Number(year)).length ? <EntryTable rows={archivedEntries.filter((row) => row.taxYear === Number(year))} busy={saving || uploading} restore={(id) => { void restoreEntry(id); }} /> : <p>Aucune écriture archivée pour cette année.</p>}
+          {archivedEntries.filter((row) => row.taxYear === Number(year) && inFilter(row.buildingRef)).length ? <EntryTable propertyName={propertyName} rows={archivedEntries.filter((row) => row.taxYear === Number(year) && inFilter(row.buildingRef))} busy={saving || uploading} restore={(id) => { void restoreEntry(id); }} /> : <p>Aucune écriture archivée pour cette année.</p>}
         </>}
         {uploading && <p role="status">Ajout et vérification du document.</p>}
       </section>

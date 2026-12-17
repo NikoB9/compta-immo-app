@@ -71,13 +71,13 @@ export default function DashboardOverview() {
             <p className="dashboard-label">Factures avec un solde</p>
             <strong>{summary.pendingInvoices}</strong>
             <p>{euro.format(summary.pendingInvoiceCents / 100)} restant dû</p>
-            <Link href="/comptabilite">Voir les factures →</Link>
+            <Link href="/comptabilite?onglet=factures">Voir les factures →</Link>
           </article>
           <article className="dashboard-card">
             <p className="dashboard-label">OCR à vérifier</p>
             <strong>{summary.ocrToReview}</strong>
             <p>Factures ou lignes en attente de revue</p>
-            <Link href="/comptabilite">Ouvrir la comptabilité →</Link>
+            <Link href="/comptabilite?onglet=factures">Ouvrir la comptabilité →</Link>
           </article>
           <article className="dashboard-card">
             <p className="dashboard-label">Mandats à signer</p>
