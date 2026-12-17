@@ -3,7 +3,7 @@ import test from "node:test";
 import { distinctPath, freePath, pathKey, storageName } from "../src/storage-names.js";
 
 test("a name keeps its accents and loses what OneDrive refuses", () => {
-  assert.equal(storageName("Électricité & Fils / n° 12: \"été\" #1 100%", "x"), "Électricité & Fils - n° 12- -été- -1 100");
+  assert.equal(storageName("Électricité & Fils / n° 12: \"été\" #1 100%", "x"), "Électricité & Fils - n° 12- 'été' -1 100");
   assert.equal(storageName("  ~$brouillon.  ", "x"), "brouillon");
   assert.equal(storageName("a_vti_b", "x"), "avtib");
   for (const name of ["CON", "lpt1", "desktop.ini", "Forms"]) assert.equal(storageName(name, "x"), `${name}_`);

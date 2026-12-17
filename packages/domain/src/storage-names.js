@@ -10,7 +10,8 @@ const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d|desktop\.ini|forms)$/i;
  */
 export function storageName(text, fallback, maxLength = 80) {
   const clean = text.normalize("NFC")
-    .replace(/[\u0000-\u001f\u007f"*:<>?/\\|#%]+/gu, "-")
+    .replaceAll('"', "'")
+    .replace(/[\u0000-\u001f\u007f*:<>?/\\|#%]+/gu, "-")
     .replace(/_vti_/giu, "vti")
     .replace(/\s+/gu, " ");
   const name = trimEdges([...trimEdges(clean)].slice(0, maxLength).join(""));
