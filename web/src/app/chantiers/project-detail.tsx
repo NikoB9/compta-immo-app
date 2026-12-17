@@ -354,7 +354,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
       invoiceId: String(data.get("invoiceId") ?? "") || null,
       ...(type === "supplier_refund" ? { receivedBy: String(data.get("receivedBy")) } : type === "supplier_payment" ? { paidBy: String(data.get("paidBy")) } : {}),
       paidInCash,
-      note: String(data.get("note")),
+      note: String(data.get("note") ?? ""),
     };
     const proofFingerprint = file instanceof File && file.size
       ? { name: file.name, size: file.size, lastModified: file.lastModified, type: file.type }
@@ -390,8 +390,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
       projectMovementAttempt.current = null;
       try { sessionStorage.removeItem(storageKey); } catch { /* Ignore unavailable browser storage. */ }
       form.reset();
-      setMovementType("advance");
-      setMovementInvoiceId("");
+      if (form.dataset.source !== "pot") { setMovementType("advance"); setMovementInvoiceId(""); }
       report("success", "Mouvement enregistré. La situation du pot est à jour.");
     } catch (cause) { report("error", cause instanceof Error ? cause.message : "Enregistrement impossible."); }
     finally { setSaving(false); }
@@ -863,7 +862,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
             <p>Document d’origine : {mandate.originalFilename ?? "PDF du mandat"}. Il est conservé comme document importé, sans validation automatique de son contenu ou de ses signatures.</p>
             {mandate.amountLimitCents && <p><strong>Plafond TTC :</strong> {formatEuroCents(mandate.amountLimitCents)} · {mandate.amountLimitReviewStatus === "confirmed" ? "vérifié manuellement" : "proposition OCR à vérifier"}</p>}
             {mandate.amountLimitEvidence && <p><strong>Extrait source OCR :</strong> {mandate.amountLimitEvidence}</p>}
-            {mandate.amountLimitReviewStatus === "needs_review" && selectedProject.can_edit && !mandate.archivedAt && <form className="ledger-bar" onSubmit={(event) => { event.preventDefault(); try { const amount = parseMandateAmountEdit(String(new FormData(event.currentTarget).get("reviewedAmount") ?? "")); if (!amount) throw new Error(); void updateMandate(mandate, "review_amount", amount); } catch { setMandateFeedback({ key: mandate.id, kind: "error", text: "Saisissez un plafond positif avant validation." }); } }}>
+            {mandate.amountLimitReviewStatus !== "confirmed" && selectedProject.can_edit && !mandate.archivedAt && <form className="ledger-bar" onSubmit={(event) => { event.preventDefault(); try { const amount = parseMandateAmountEdit(String(new FormData(event.currentTarget).get("reviewedAmount") ?? "")); if (!amount) throw new Error(); void updateMandate(mandate, "review_amount", amount); } catch { setMandateFeedback({ key: mandate.id, kind: "error", text: "Saisissez un plafond positif avant validation." }); } }}>
               <label>Vérifier / corriger le plafond (€)<input name="reviewedAmount" inputMode="decimal" defaultValue={centsInput(mandate.amountLimitCents ?? null)} required /></label>
               <button disabled={mandateBusyKeys.has(mandate.id)}>{mandateBusyKeys.has(mandate.id) ? "Validation…" : "Confirmer le montant vérifié"}</button>
             </form>}

@@ -184,7 +184,7 @@ export async function GET(request: Request, { params }: RouteContext) {
         advances: amounts(rows, "advance"),
         reimbursements: amounts(rows, "reimbursement"),
         supplierRefunds: rows.filter((row) => row.movementType === "supplier_refund")
-          .map(({ amountCents, receivedBy }) => ({ amountCents, receivedBy: receivedBy ?? "mandatary" })),
+          .map(({ amountCents, receivedBy, invoiceId }) => ({ amountCents, receivedBy: receivedBy ?? "mandatary", invoiceId })),
         returns: amounts(rows, "return"),
         invoices: [...invoiceMap.values()],
         supplierPayments: rows.filter((row) => row.movementType === "supplier_payment")

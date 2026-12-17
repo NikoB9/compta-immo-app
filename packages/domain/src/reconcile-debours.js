@@ -8,7 +8,7 @@
  * @param {{
  *   advances: AmountRecord[],
  *   reimbursements: AmountRecord[],
- *   supplierRefunds: (AmountRecord & { receivedBy?: "owner" | "mandatary" | "other" })[],
+ *   supplierRefunds: (AmountRecord & { receivedBy?: "owner" | "mandatary" | "other", invoiceId?: string | null })[],
  *   returns: AmountRecord[],
  *   invoices: { id: string, totalCents: number }[],
  *   supplierPayments: (AmountRecord & { invoiceId: string | null, paidBy?: "owner" | "mandatary" | "other" })[],
@@ -41,6 +41,18 @@ export function reconcileDebours(ledger) {
   const supplierRefundsReceivedByMandataryCents = sumAmounts(
     supplierRefunds.filter(({ receivedBy }) => receivedBy === "mandatary"),
   );
+  // A refund only lowers the spending of the mandatary on the invoice it belongs to.
+  // A refund of an invoice paid by someone else is money held for that person.
+  /** @type {Map<string | null, number>} */
+  const spentByInvoice = new Map();
+  for (const { invoiceId, paidBy, amountCents } of supplierPayments) {
+    if (paidBy === "mandatary") spentByInvoice.set(invoiceId, (spentByInvoice.get(invoiceId) ?? 0) + amountCents);
+  }
+  for (const { invoiceId, receivedBy, amountCents } of supplierRefunds) {
+    const spent = invoiceId && receivedBy === "mandatary" ? spentByInvoice.get(invoiceId) : undefined;
+    if (invoiceId && spent !== undefined) spentByInvoice.set(invoiceId, Math.max(0, spent - amountCents));
+  }
+  const mandatarySpendingCents = [...spentByInvoice.values()].reduce((total, cents) => total + cents, 0);
   const returnedToOwnerCents = sumAmounts(returns);
   const invoiceSupportedPaymentsCents = supplierPayments
     .filter(({ invoiceId, paidBy }) => invoiceId !== null && paidBy === "mandatary")
@@ -67,6 +79,7 @@ export function reconcileDebours(ledger) {
     advancesAndReimbursementsCents,
     supplierPaymentsCents,
     supplierPaymentsFromMandataryCents,
+    mandatarySpendingCents,
     supplierPaymentsFromOwnerCents,
     supplierPaymentsFromOtherCents,
     supplierRefundsCents,
@@ -81,7 +94,7 @@ export function reconcileDebours(ledger) {
   };
 }
 
-/** @param {(AmountRecord & { receivedBy?: "owner" | "mandatary" | "other" })[]} records */
+/** @param {(AmountRecord & { receivedBy?: "owner" | "mandatary" | "other", invoiceId?: string | null })[]} records */
 function validateRefunds(records) {
   const refunds = validateAmounts(records, "supplier refunds");
   for (const refund of refunds) {

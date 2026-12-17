@@ -138,11 +138,14 @@ test("the pinned project opens first and its pot follows each movement", async (
   await expect(pot).toContainText("Utilisé : 150,00 €. Reste disponible : 350,00 €");
   await expect(pot.getByRole("img", { name: /Dépenses du chantier/ })).toHaveAccessibleName(/propriétaire, hors débours 20,00\s€, Payé par le mandataire, en débours 150,00\s€.*restant à payer 30,00\s€/);
 
+  await form.getByLabel("Type").selectOption("supplier_payment");
   await pot.getByText("Le mandataire a été remboursé").click();
   await pot.getByRole("button", { name: "Enregistrer le remboursement" }).click();
   await expect(pot).toContainText("Personne ne doit d’argent");
   await expect(pot.getByRole("status")).toContainText("Mouvement enregistré");
-  expect(movements.at(-1)).toMatchObject({ movementType: "reimbursement", amountCents: 5_000 });
+  expect(movements.at(-1)).toMatchObject({ movementType: "reimbursement", amountCents: 5_000, note: "" });
+  // Recording it from the pot leaves the draft of the other form alone.
+  await expect(form.getByLabel("Type")).toHaveValue("supplier_payment");
 });
 
 test("a payment wrongly given to the mandatary is corrected from the pot", async ({ page }) => {

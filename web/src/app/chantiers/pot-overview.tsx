@@ -9,7 +9,7 @@ import type { Mandate, Movement } from "./project-detail";
 
 export type PotSummary = ReturnType<typeof reconcileDebours>;
 /** The color belongs to the meaning, so a part keeps its color when another one is missing. */
-type Part = { label: string; cents: number; tone: "mandatary" | "due" | "owner" | "other" | "rest" };
+type Part = { label: string; cents: number; tone: "mandatary" | "due" | "owner" | "other" | "rest" | "blocked" };
 
 /** A bar for the proportions, above a list that carries every name and amount. */
 function SplitBar({ title, parts }: { title: string; parts: Part[] }) {
@@ -33,8 +33,8 @@ export default function PotOverview({ projectId, projectName, summary, mandates,
   canEdit: boolean; canAdd: boolean; busy: boolean; today: string; feedback: { kind: "success" | "error"; text: string } | null;
   onMovement: (event: FormEvent<HTMLFormElement>) => void; onPaidByOwner: (invoiceId: string, paymentId: string) => void;
 }) {
-  const { validated, pending } = mandateCeilings(mandates ?? []);
-  const pot = describePot(summary, validated);
+  const { validated, pending } = mandateCeilings(mandates ?? [], today);
+  const pot = describePot(summary, validated, payments);
   const mandataryPayments = payments.filter((payment) => payment.paidBy === "mandatary");
   const owed = summary.ownerOwesMandataryCents;
   const held = summary.mandataryOwesOwnerCents;
@@ -78,19 +78,20 @@ export default function PotOverview({ projectId, projectName, summary, mandates,
     </div>}
 
     <h3>Ce que le mandat autorise</h3>
-    {pot.ceilingCents === null || pot.availableCents === null
+    {!pot.ceiling
       ? <p>{mandates ? "Aucun mandat validé." : "Le plafond s’affiche après le chargement des mandats."} Dépensé par le mandataire : <strong>{formatEuroCents(pot.usedCents)}</strong>.</p>
       : <>
-        <p>Plafond validé : <strong>{formatEuroCents(pot.ceilingCents)}</strong>. Utilisé : <strong>{formatEuroCents(pot.usedCents)}</strong>. Reste disponible : <strong>{formatEuroCents(pot.availableCents)}</strong>.</p>
-        {pot.exceededCents > 0 && <p role="alert" className="ledger-error">Le plafond est dépassé de {formatEuroCents(pot.exceededCents)}.</p>}
+        <p>Plafond validé : <strong>{formatEuroCents(pot.ceiling.totalCents)}</strong>. Utilisé : <strong>{formatEuroCents(pot.usedCents)}</strong>. Reste disponible : <strong>{formatEuroCents(pot.ceiling.availableCents)}</strong>.</p>
+        {pot.ceiling.exceededCents > 0 && <p role="alert" className="ledger-error">Le plafond est dépassé de {formatEuroCents(pot.ceiling.exceededCents)}.</p>}
         <SplitBar title="Utilisation du mandat" parts={[
           { label: "Dépensé et déjà remboursé ou avancé", cents: pot.settledCents, tone: "mandatary" },
           { label: "Dépensé et à rembourser", cents: pot.toReimburseCents, tone: "due" },
-          { label: "Disponible", cents: pot.availableCents, tone: "rest" },
+          { label: "Disponible", cents: pot.ceiling.availableCents, tone: "rest" },
+          ...(pot.ceiling.notInForceCents > 0 ? [{ label: "Non utilisable, mandat expiré ou pas encore en vigueur", cents: pot.ceiling.notInForceCents, tone: "blocked" } as const] : []),
         ]} />
       </>}
-    {validated.length > 0 && <ul>{validated.map(({ mandate, ceilingCents }) => <li key={mandate.id}>
-      <a href={`/api/projects/${encodeURIComponent(projectId)}/mandates/${encodeURIComponent(mandate.id)}/pdf?inline=1`} target="_blank" rel="noreferrer">{mandate.title}</a> : {formatEuroCents(ceilingCents ?? 0)}, {mandate.status === "signed" ? "signé par les deux parties" : "montant validé"}
+    {validated.length > 0 && <ul>{validated.map(({ mandate, ceilingCents, inForce, effectiveOn, expiresOn }) => <li key={mandate.id}>
+      <a href={`/api/projects/${encodeURIComponent(projectId)}/mandates/${encodeURIComponent(mandate.id)}/pdf?inline=1`} target="_blank" rel="noreferrer">{mandate.title}</a> : {formatEuroCents(ceilingCents ?? 0)}, {mandate.status === "signed" ? "signé par les deux parties" : "montant validé"}{!inForce && (effectiveOn > today ? `, en vigueur à partir du ${effectiveOn}` : `, expiré le ${expiresOn}`)}
     </li>)}</ul>}
     {pending.length > 0 && <p>{pending.length === 1 ? "1 mandat n’est pas compté" : `${pending.length} mandats ne sont pas comptés`}, car le montant ou les signatures restent à valider. <a href="#project-mandates-title">Voir les mandats</a></p>}
 

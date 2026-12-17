@@ -43,6 +43,7 @@ test("reconcileDebours reports an unused advance awaiting supporting invoices", 
 
   assert.deepEqual(result, {
     advancedCents: 50000,
+    mandatarySpendingCents: 0,
     reimbursedCents: 0,
     supplierPaymentsFromOwnerCents: 0,
     supplierPaymentsFromOtherCents: 0,
