@@ -4,6 +4,8 @@ import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth
 import { mandateDataSha256, renderMandatePdf, type MandatePdfData } from "@/server/mandate-pdf";
 import { detectDocumentMediaType, PrivateDocumentError, readPrivateDocument } from "@/server/documents/private-store";
 import { MAX_SIGNATURE_IMAGE_BYTES, type SignatureImageMediaType } from "@/server/mandate-signature-image";
+import { contentDisposition } from "@/server/http/content-disposition";
+import { logFailure } from "@/server/http/log-failure";
 import { isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -72,7 +74,7 @@ export async function GET(request: Request, { params }: RouteContext) {
     return new Response(new Uint8Array(pdf), {
       headers: {
         "Cache-Control": "private, no-store",
-        "Content-Disposition": `${disposition}; filename="${filename.replace(/["\\\\]/g, "_")}"`,
+        "Content-Disposition": contentDisposition(disposition, filename),
         "Content-Length": String(pdf.byteLength),
         "Content-Type": "application/pdf",
         "X-Content-Type-Options": "nosniff",
@@ -81,7 +83,7 @@ export async function GET(request: Request, { params }: RouteContext) {
   } catch (error) {
     if (error instanceof LedgerRequestError || error instanceof RequestAuthorizationError || error instanceof PrivateDocumentError) return json({ error: error.message }, error.status);
     if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
-    console.error("Mandate PDF generation failed.");
+    logFailure("Mandate PDF generation failed.", error);
     return json({ error: "Le PDF du mandat est indisponible." }, 503);
   }
 }

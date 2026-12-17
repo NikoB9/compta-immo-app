@@ -5,6 +5,8 @@ import {
   withAuthenticatedActor,
 } from "@/server/auth/authenticated-actor";
 import { PrivateDocumentError, readPrivateDocument } from "@/server/documents/private-store";
+import { contentDisposition } from "@/server/http/content-disposition";
+import { logFailure } from "@/server/http/log-failure";
 
 export const runtime = "nodejs";
 
@@ -46,14 +48,10 @@ export async function GET(request: Request, { params }: RouteContext) {
       return { document, bytes };
     });
 
-    const dispositionName = encodeURIComponent(result.document.original_filename)
-      .replaceAll("'", "%27")
-      .replaceAll("(", "%28")
-      .replaceAll(")", "%29");
     return new Response(new Uint8Array(result.bytes), {
       headers: {
         "Cache-Control": "private, no-store",
-        "Content-Disposition": `inline; filename*=UTF-8''${dispositionName}`,
+        "Content-Disposition": contentDisposition("inline", result.document.original_filename),
         "Content-Length": String(result.bytes.byteLength),
         "Content-Security-Policy": "default-src 'none'; sandbox; style-src 'unsafe-inline'; frame-ancestors 'self'",
         "Content-Type": result.document.media_type,
@@ -67,7 +65,7 @@ export async function GET(request: Request, { params }: RouteContext) {
     if (error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
     if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
 
-    console.error("Private document preview failed.");
+    logFailure("Private document preview failed.", error);
     return json({ error: "Le document est indisponible." }, 503);
   }
 }
