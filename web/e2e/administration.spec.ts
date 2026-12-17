@@ -18,7 +18,7 @@ const guest = { id: "guest", email: "guest@example.invalid", displayName: "Invit
 const invitation = { id: "invitation", projectId: "bath", projectName: "Salle de bain fictive", email: "new@example.invalid", userId: null, status: "opened", createdAt: date, expiresAt: "2027-01-01T10:00:00.000Z", openedAt: date, acceptedAt: null };
 const unconfigured = { enabled: true, mode: "manual", baseUrl: null, model: null, instructions: null, hasOwnKey: false, canStoreKey: true, server: null, available: false, reason: "Aucun agent IA n’est configuré.", effective: null };
 
-async function openAdministration(page: Page) {
+async function openAdministration(page: Page, incomplete: unknown[] = []) {
   const sent: unknown[] = [];
   let active = true;
   await page.route("**/api/**", (route) => route.fulfill({ status: 404, json: {} }));
@@ -37,6 +37,7 @@ async function openAdministration(page: Page) {
       ? route.fulfill({ status: 424, json: { error: "L’agent IA refuse la clé." } })
       : route.fulfill({ json: { models: [{ id: "text-test", vision: false }, { id: "vision-test", vision: true }] } });
   });
+  await page.route("**/api/admin/incomplete-documents?*", (route) => route.fulfill({ json: incomplete }));
   await page.route("**/api/admin/ai-reading?*", (route) => route.fulfill({ json: unconfigured }));
   await page.route("**/api/admin/ai-reading", (route) => {
     const body = route.request().postDataJSON() as { baseUrl: string; model: string; mode: string };
@@ -55,6 +56,21 @@ test("administration shows the enrolment step and suspends an account", async ({
   await page.getByRole("button", { name: "Suspendre le compte" }).click();
   await expect(page.getByRole("button", { name: "Réactiver le compte" })).toBeVisible();
   expect(sent).toEqual([expect.objectContaining({ workspaceId: "workspace-test", active: false })]);
+});
+
+test("files that were cut are listed for the owner, and nothing shows without them", async ({ page }) => {
+  await openAdministration(page);
+  await expect(page.getByText("guest@example.invalid")).toBeVisible();
+  await expect(page.getByRole("heading", { name: /probablement incomplètes/ })).toHaveCount(0);
+
+  await page.unrouteAll();
+  await page.setViewportSize({ width: 320, height: 740 });
+  await openAdministration(page, [{ id: "cut-document", filename: "facture-fictive-tres-longue-numerisee-en-haute-definition.pdf", createdAt: date }]);
+  const notice = page.getByRole("region", { name: "Pièces probablement incomplètes, à renvoyer (1)" });
+  await expect(notice.getByRole("listitem")).toContainText("ajoutée le 01/12/2026");
+  await expect(notice.getByRole("link", { name: /facture-fictive/ })).toHaveAttribute("href", "/api/documents/cut-document");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
 
 test("the AI agent is configured from the interface and its key is not shown again", async ({ page }) => {

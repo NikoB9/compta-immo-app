@@ -6,6 +6,7 @@ import InvitationLink, { type CreatedInvitation } from "../invitation-link";
 import { requestJson } from "../request-json";
 import { useRefreshOnReturn } from "../use-refresh-on-return";
 import AiReadingSettings from "./ai-reading-settings";
+import IncompleteDocuments from "./incomplete-documents";
 import type { Account, Invitation } from "@/server/ledger/people";
 import UserSheet from "./user-sheet";
 
@@ -96,6 +97,7 @@ export default function AdministrationWorkspace() {
     </div>}
     {error && <p role="alert" className="ledger-error">{error}</p>}
     {message && <p role="status">{message}</p>}
+    <IncompleteDocuments key={`incomplete-${workspaceId}`} workspaceId={workspaceId} />
 
     <section className="ledger-panel" aria-labelledby="invite-title">
       <h2 id="invite-title">Inviter une personne</h2>
