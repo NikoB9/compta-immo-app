@@ -1,5 +1,6 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { logFailure } from "@/server/http/log-failure";
 import { RequestBodyError, readUtf8Body } from "@/server/http/request-body";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
@@ -77,6 +78,6 @@ function errorResponse(error: unknown) {
   if (error instanceof RequestBodyError || error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
   if ((error as { code?: string } | null)?.code === "23505") return json({ error: "Ce lot existe déjà pour ce bien." }, 409);
-  console.error("Property unit update failed.");
+  logFailure("Property unit update failed.", error);
   return json({ error: "Le lot n’a pas pu être modifié." }, 503);
 }

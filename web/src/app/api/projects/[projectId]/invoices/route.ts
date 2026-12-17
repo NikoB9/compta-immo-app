@@ -1,6 +1,7 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { createHash } from "node:crypto";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { logFailure } from "@/server/http/log-failure";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireActiveProject } from "@/server/ledger/repository";
 
@@ -125,6 +126,6 @@ function errorResponse(error: unknown) {
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
   if ((error as { code?: string } | null)?.code === "23505") return json({ error: "Cette facture a déjà été enregistrée." }, 409);
   if ((error as { code?: string } | null)?.code === "23503") return json({ error: "Les références de facture sont invalides." }, 422);
-  console.error("Project invoice request failed.");
+  logFailure("Project invoice request failed.", error);
   return json({ error: "La facture n'a pas pu être enregistrée." }, 503);
 }

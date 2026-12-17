@@ -1,5 +1,6 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { logFailure } from "@/server/http/log-failure";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -28,7 +29,7 @@ export async function DELETE(request: Request, { params }: RouteContext) {
     if (error instanceof LedgerRequestError) return Response.json({ error: error.message }, { status: error.status });
     if (error instanceof RequestAuthorizationError) return Response.json({ error: error.message }, { status: error.status });
     if (error instanceof AccessConfigurationError) return Response.json({ error: "Authentication is not configured." }, { status: 503 });
-    console.error("Project invitation revocation failed.");
+    logFailure("Project invitation revocation failed.", error);
     return Response.json({ error: "L'invitation n'a pas pu être révoquée." }, { status: 503 });
   }
 }

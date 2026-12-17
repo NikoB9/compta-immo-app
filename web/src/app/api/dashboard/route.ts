@@ -1,5 +1,6 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { logFailure } from "@/server/http/log-failure";
 import { isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 import { reconcileDebours } from "../../../../../packages/domain/src/reconcile-debours.js";
 
@@ -134,7 +135,7 @@ export async function GET(request: Request) {
     if (error instanceof LedgerRequestError) return jsonError(error.message, error.status);
     if (error instanceof RequestAuthorizationError) return jsonError(error.message, error.status);
     if (error instanceof AccessConfigurationError) return jsonError("L’authentification n’est pas configurée.", 503);
-    console.error("Dashboard summary request failed.");
+    logFailure("Dashboard summary request failed.", error);
     return jsonError("Le tableau de bord est temporairement indisponible.", 503);
   }
 }

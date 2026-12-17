@@ -2,6 +2,7 @@ import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { validateMandateData } from "@/server/mandate-data";
 import { mandateDataSha256 } from "@/server/mandate-pdf";
+import { logFailure } from "@/server/http/log-failure";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
@@ -98,6 +99,6 @@ async function readBody(request: Request) {
 function errorResponse(error: unknown) {
   if (error instanceof RequestBodyError || error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return Response.json({ error: error.message }, { status: error.status });
   if (error instanceof AccessConfigurationError) return Response.json({ error: "Authentication is not configured." }, { status: 503 });
-  console.error("Mandate update failed.");
+  logFailure("Mandate update failed.", error);
   return Response.json({ error: "Le mandat n’a pas pu être modifié." }, { status: 503 });
 }

@@ -2,6 +2,7 @@ import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { mandateDataSha256 } from "@/server/mandate-pdf";
 import { validateMandateData } from "@/server/mandate-data";
+import { logFailure } from "@/server/http/log-failure";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireActiveProject, requireOwnedWorkspace } from "@/server/ledger/repository";
 import { safeIntegerCents } from "../../../../../../../packages/domain/src/money.js";
@@ -86,6 +87,6 @@ function json(value: unknown, status = 200) { return Response.json(value, { stat
 function errorResponse(error: unknown) {
   if (error instanceof RequestBodyError || error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
-  console.error("Mandate request failed.");
+  logFailure("Mandate request failed.", error);
   return json({ error: "Les mandats sont indisponibles." }, 503);
 }

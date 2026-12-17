@@ -2,6 +2,7 @@ import { randomBytes, createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { logFailure } from "@/server/http/log-failure";
 import { RequestBodyError, readUtf8Body } from "@/server/http/request-body";
 import { INVITATION_STATUS, type InvitationStatus } from "@/server/ledger/people";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
@@ -122,6 +123,6 @@ function errorResponse(error: unknown) {
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
   if (error instanceof InvitationLinkConfigurationError) return json({ error: "La configuration de l'adresse publique du site est incomplète." }, 503);
   if ((error as { code?: string } | null)?.code === "23505") return json({ error: "Une invitation active existe déjà pour cette adresse." }, 409);
-  console.error("Project invitation request failed.");
+  logFailure("Project invitation request failed.", error);
   return json({ error: "La gestion des invitations a échoué." }, 503);
 }

@@ -1,5 +1,6 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { logFailure } from "@/server/http/log-failure";
 import { invoiceBalance, refundEntryLabel } from "@/server/ledger/corrections";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
@@ -113,7 +114,7 @@ export async function POST(request: Request, { params }: RouteContext) {
     if (error instanceof LedgerRequestError) return jsonError(error.message, error.status);
     if (error instanceof RequestAuthorizationError) return jsonError(error.message, error.status);
     if (error instanceof AccessConfigurationError) return jsonError("L’authentification n’est pas configurée.", 503);
-    console.error("Historical supplier refund reconciliation failed.");
+    logFailure("Historical supplier refund reconciliation failed.", error);
     return jsonError("Le rapprochement du remboursement est temporairement indisponible.", 503);
   }
 }

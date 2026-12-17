@@ -4,6 +4,7 @@ import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { reconcileDebours } from "../../../../../../../packages/domain/src/reconcile-debours.js";
 import { parseEuroToCents } from "../../../../../../../packages/domain/src/money.js";
+import { logFailure } from "@/server/http/log-failure";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
 import { cancelProjectMovement, paymentEntryLabel, refundEntryLabel, syncPaymentProof, invoiceBalance } from "@/server/ledger/corrections";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireActiveProject, requireOwnedWorkspace } from "@/server/ledger/repository";
@@ -570,6 +571,6 @@ function errorResponse(error: unknown) {
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
   if ((error as { code?: string } | null)?.code === "23505") return json({ error: "Cette opération a déjà été enregistrée ou sa clé de reprise a déjà été utilisée." }, 409);
   if ((error as { code?: string } | null)?.code === "23503") return json({ error: "Les références du mouvement sont invalides." }, 422);
-  console.error("Project debours request failed.");
+  logFailure("Project debours request failed.", error);
   return json({ error: "Le suivi des débours est indisponible." }, 503);
 }

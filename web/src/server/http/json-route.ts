@@ -1,5 +1,6 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError } from "@/server/auth/authenticated-actor";
+import { logFailure } from "@/server/http/log-failure";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
 import { LedgerRequestError } from "@/server/ledger/repository";
 
@@ -24,7 +25,7 @@ export function errorResponse(error: unknown, fallback: string, byCode: Record<s
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
   const known = byCode[(error as { code?: string } | null)?.code ?? ""];
   if (known) return json({ error: known[0] }, known[1]);
-  console.error(fallback);
+  logFailure(fallback, error);
   return json({ error: fallback }, 503);
 }
 

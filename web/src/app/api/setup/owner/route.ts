@@ -1,6 +1,7 @@
 import { AccessConfigurationError, verifyCloudflareAccessToken } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError } from "@/server/auth/authenticated-actor";
 import { getDatabasePool } from "@/server/db/pool";
+import { logFailure } from "@/server/http/log-failure";
 import { RequestBodyError, readUtf8Body } from "@/server/http/request-body";
 
 export const runtime = "nodejs";
@@ -116,6 +117,6 @@ function errorResponse(error: unknown) {
   if (error instanceof SetupInputError) return json({ error: error.message }, error.status);
   if (error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
-  console.error("Initial owner setup request failed.");
+  logFailure("Initial owner setup request failed.", error);
   return json({ error: "La configuration initiale est indisponible." }, 503);
 }

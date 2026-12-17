@@ -3,6 +3,7 @@ import {
   RequestAuthorizationError,
   withAuthenticatedActor,
 } from "@/server/auth/authenticated-actor";
+import { logFailure } from "@/server/http/log-failure";
 
 export const runtime = "nodejs";
 
@@ -122,7 +123,7 @@ export async function GET(request: Request) {
       });
     }
 
-    console.error("Authenticated session lookup failed.");
+    logFailure("Authenticated session lookup failed.", error);
     return Response.json({ error: "The account service is unavailable." }, {
       status: 503,
       headers: { "Cache-Control": "private, no-store" },

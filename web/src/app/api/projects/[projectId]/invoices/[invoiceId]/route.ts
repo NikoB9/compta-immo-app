@@ -1,5 +1,6 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { logFailure } from "@/server/http/log-failure";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
@@ -53,7 +54,7 @@ export async function PATCH(request: Request, { params }: Context) {
     if (error instanceof RequestBodyError) return json({ error: error.message }, error.status);
     if (error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
     if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
-    console.error("Invoice review confirmation failed.");
+    logFailure("Invoice review confirmation failed.", error);
     return json({ error: "La vérification de la facture n’a pas pu être enregistrée." }, 503);
   }
 }

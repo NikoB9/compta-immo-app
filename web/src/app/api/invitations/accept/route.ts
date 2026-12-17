@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { AccessConfigurationError, verifyCloudflareAccessToken } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError } from "@/server/auth/authenticated-actor";
 import { getDatabasePool } from "@/server/db/pool";
+import { logFailure } from "@/server/http/log-failure";
 import { RequestBodyError, readUtf8Body } from "@/server/http/request-body";
 import { LedgerRequestError } from "@/server/ledger/repository";
 
@@ -44,7 +45,7 @@ export async function POST(request: Request) {
     if (error instanceof LedgerRequestError) return json({ error: error.message }, error.status);
     if (error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
     if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
-    console.error("Project invitation acceptance failed.");
+    logFailure("Project invitation acceptance failed.", error);
     return json({ error: "L'invitation n'a pas pu être acceptée." }, 503);
   }
 }
