@@ -1,9 +1,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
-import {
-  RequestAuthorizationError,
-  withAuthenticatedActor,
-} from "@/server/auth/authenticated-actor";
+import { RequestAuthorizationError } from "@/server/auth/authenticated-actor";
+import { logFailure } from "@/server/http/log-failure";
 import { RequestBodyError, readBytesBody } from "@/server/http/request-body";
 import {
   appendAuditEvent,
@@ -11,23 +9,18 @@ import {
   LedgerRequestError,
   requireOwnedWorkspace,
 } from "@/server/ledger/repository";
+import { withDocumentWriter } from "@/server/documents/document-writer";
 import {
   detectDocumentMediaType,
   makeDocumentObjectKey,
   MAX_DOCUMENT_BYTES,
   PrivateDocumentError,
-  removePrivateDocument,
   sanitizeDocumentFilename,
-  writePrivateDocument,
 } from "@/server/documents/private-store";
 
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
-  let objectKey: string | undefined;
-  let fileWritten = false;
-  let databaseCommitted = false;
-
   try {
     const workspaceId = request.headers.get("x-workspace-id");
     const entryReference = request.headers.get("x-entry-reference");
@@ -52,13 +45,13 @@ export async function POST(request: Request) {
       }
     }
     const originalFilename = sanitizeDocumentFilename(requestedFilename);
-    const bytes = await readBytesBody(request, MAX_DOCUMENT_BYTES);
+    const bytes = await readBytesBody(request, MAX_DOCUMENT_BYTES, "Le fichier dépasse la limite de 25 Mio.");
     if (bytes.byteLength === 0) throw new PrivateDocumentError("Le fichier est vide.", 400);
     const mediaType = detectDocumentMediaType(bytes);
     const documentId = randomUUID();
-    objectKey = makeDocumentObjectKey(workspaceId, documentId);
+    const objectKey = makeDocumentObjectKey(workspaceId, documentId);
 
-    const result = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
+    const result = await withDocumentWriter(request, async (client, _identity, actorId, writeDocument) => {
       const ownerWorkspaceId = await requireOwnedWorkspace(client, workspaceId);
       let entryId: string | null = null;
       let projectWorkspaceId: string | null = null;
@@ -79,8 +72,7 @@ export async function POST(request: Request) {
         if (projectWorkspaceId !== ownerWorkspaceId) throw new LedgerRequestError("Le chantier n'appartient pas à cet espace.", 404);
       }
 
-      await writePrivateDocument(objectKey!, bytes);
-      fileWritten = true;
+      await writeDocument(objectKey, bytes);
       const sha256 = createHash("sha256").update(bytes).digest("hex");
       await client.query(
         `INSERT INTO app.stored_document (
@@ -108,19 +100,11 @@ export async function POST(request: Request) {
       return { id: documentId, originalFilename, mediaType, byteSize: bytes.byteLength };
     });
 
-    databaseCommitted = true;
     return Response.json(result, {
       status: 201,
       headers: { "Cache-Control": "private, no-store" },
     });
   } catch (error) {
-    if (objectKey && fileWritten && !databaseCommitted) {
-      try {
-        await removePrivateDocument(objectKey);
-      } catch {
-        console.error("Unable to remove an unlinked private document file.");
-      }
-    }
     return errorResponse(error);
   }
 }
@@ -133,7 +117,7 @@ function errorResponse(error: unknown) {
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
   if ((error as { code?: string } | null)?.code === "23503") return json({ error: "L'écriture de rattachement est invalide." }, 422);
 
-  console.error("Private document upload failed.");
+  logFailure("Private document upload failed.", error);
   return json({ error: "Le stockage privé des documents est indisponible." }, 503);
 }
 

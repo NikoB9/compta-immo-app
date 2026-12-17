@@ -1,6 +1,6 @@
 import "server-only";
 
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { access, constants, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, parse, resolve, sep } from "node:path";
 import { assertDocumentIsClean, DocumentScanError } from "./clamav-scanner";
 
@@ -24,6 +24,10 @@ export function getPrivateDocumentRoot() {
     throw new PrivateDocumentError("Le stockage priv\u00e9 ne peut pas utiliser la racine du syst\u00e8me.", 503);
   }
   return root;
+}
+
+export function assertPrivateStorageIsUsable() {
+  return access(getPrivateDocumentRoot(), constants.R_OK | constants.W_OK | constants.X_OK);
 }
 
 export function makeDocumentObjectKey(workspaceId: string, documentId: string) {
@@ -65,19 +69,29 @@ export function sanitizeDocumentFilename(value: string | null) {
   return filename;
 }
 
-export async function writePrivateDocument(objectKey: string, bytes: Uint8Array) {
+/** Bytes the antivirus accepted. Only `scan` makes one, so no file is written without a clean verdict. */
+export class ScannedDocument {
+  private constructor(readonly bytes: Uint8Array) {}
+
+  static async scan(bytes: Uint8Array) {
+    try {
+      await assertDocumentIsClean(bytes);
+    } catch (error) {
+      if (error instanceof DocumentScanError) throw new PrivateDocumentError(error.message, error.status);
+      throw error;
+    }
+    return new ScannedDocument(bytes);
+  }
+}
+
+/** Use withDocumentWriter in a route: it scans before the transaction that records the file. */
+export async function writePrivateDocument(objectKey: string, document: ScannedDocument) {
   const filePath = resolveObjectPath(objectKey);
   const root = getPrivateDocumentRoot();
-  try {
-    await assertDocumentIsClean(bytes);
-  } catch (error) {
-    if (error instanceof DocumentScanError) throw new PrivateDocumentError(error.message, error.status);
-    throw error;
-  }
   await mkdir(root, { recursive: true, mode: 0o700 });
   const segments = validateObjectKey(objectKey);
   await mkdir(resolve(root, ...segments.slice(0, -1)), { recursive: true, mode: 0o700 });
-  await writeFile(filePath, bytes, { flag: "wx", mode: 0o600 });
+  await writeFile(filePath, document.bytes, { flag: "wx", mode: 0o600 });
   return filePath;
 }
 

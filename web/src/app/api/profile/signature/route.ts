@@ -2,14 +2,15 @@ import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
-import { detectDocumentMediaType, makeProfileSignatureObjectKey, PrivateDocumentError, readPrivateDocument, removePrivateDocument, writePrivateDocument } from "@/server/documents/private-store";
+import { withDocumentWriter } from "@/server/documents/document-writer";
+import { detectDocumentMediaType, makeProfileSignatureObjectKey, PrivateDocumentError, readPrivateDocument, removePrivateDocument } from "@/server/documents/private-store";
 import { validateSignatureImage } from "@/server/mandate-signature-image";
-import { readBytesBody, RequestBodyError } from "@/server/http/request-body";
+import { logFailure } from "@/server/http/log-failure";
+import { readFormBody, RequestBodyError } from "@/server/http/request-body";
 import { LedgerRequestError } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
 const MAX_SIGNATURE_IMAGE_BYTES = 5 * 1024 * 1024;
-const MAX_MULTIPART_BODY_BYTES = MAX_SIGNATURE_IMAGE_BYTES + 32 * 1024;
 
 export async function GET(request: Request) {
   try {
@@ -45,21 +46,17 @@ export async function GET(request: Request) {
 }
 
 export async function PUT(request: Request) {
-  let objectKey: string | undefined;
-  let fileWritten = false;
-  let databaseCommitted = false;
   try {
     const file = await readSignatureFile(request);
     const signatureId = randomUUID();
     const sha256 = createHash("sha256").update(file.bytes).digest("hex");
-    const result = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
+    const result = await withDocumentWriter(request, async (client, _identity, actorId, writeDocument) => {
       await lockSignatureAsset(client, actorId);
       const previous = await client.query<{ object_key: string }>(
         "SELECT object_key FROM app.user_signature_asset WHERE user_id = $1 FOR UPDATE", [actorId],
       );
-      objectKey = makeProfileSignatureObjectKey(actorId, signatureId);
-      await writePrivateDocument(objectKey, file.bytes);
-      fileWritten = true;
+      const objectKey = makeProfileSignatureObjectKey(actorId, signatureId);
+      await writeDocument(objectKey, file.bytes);
       const saved = await client.query<{ updated_at: string }>(
         `INSERT INTO app.user_signature_asset (user_id, object_key, media_type, byte_size, sha256, updated_at)
          VALUES ($1, $2, $3, $4, $5, now())
@@ -71,17 +68,12 @@ export async function PUT(request: Request) {
       );
       return { available: true, updatedAt: saved.rows[0].updated_at, previousObjectKey: previous.rows[0]?.object_key ?? null };
     });
-    databaseCommitted = true;
     if (result.previousObjectKey) {
       try { await removePrivateDocument(result.previousObjectKey); }
-      catch { console.error("Unable to remove the replaced profile signature image."); }
+      catch (error) { logFailure("Unable to remove the replaced profile signature image.", error); }
     }
     return json({ available: result.available, updatedAt: result.updatedAt });
   } catch (error) {
-    if (objectKey && fileWritten && !databaseCommitted) {
-      try { await removePrivateDocument(objectKey); }
-      catch { console.error("Unable to remove an unlinked profile signature image."); }
-    }
     return errorResponse(error);
   }
 }
@@ -98,7 +90,7 @@ export async function DELETE(request: Request) {
     });
     if (result.objectKey) {
       try { await removePrivateDocument(result.objectKey); }
-      catch { console.error("Unable to remove a deleted profile signature image."); }
+      catch (error) { logFailure("Unable to remove a deleted profile signature image.", error); }
     }
     return json({ available: false });
   } catch (error) { return errorResponse(error); }
@@ -109,17 +101,7 @@ async function readSignatureFile(request: Request) {
   if (!contentType.toLowerCase().startsWith("multipart/form-data")) {
     throw new PrivateDocumentError("Envoyez une image de signature.", 415);
   }
-  const contentLength = Number(request.headers.get("content-length"));
-  if (Number.isFinite(contentLength) && contentLength > MAX_MULTIPART_BODY_BYTES) {
-    throw new PrivateDocumentError("L’image de signature dépasse la limite de 5 Mio.", 413);
-  }
-  const multipartBytes = await readBytesBody(request, MAX_MULTIPART_BODY_BYTES);
-  const body = new ArrayBuffer(multipartBytes.byteLength);
-  new Uint8Array(body).set(multipartBytes);
-  let form: FormData;
-  try {
-    form = await new Request(request.url, { method: "PUT", headers: { "Content-Type": contentType }, body }).formData();
-  } catch { throw new LedgerRequestError("Formulaire de signature invalide.", 400); }
+  const form = await readFormBody(request, MAX_SIGNATURE_IMAGE_BYTES);
   const file = form.get("signatureImage");
   if (!(file instanceof File) || file.size <= 0 || file.size > MAX_SIGNATURE_IMAGE_BYTES) {
     throw new PrivateDocumentError("Choisissez une image de signature de 5 Mio maximum.", file instanceof File && file.size > MAX_SIGNATURE_IMAGE_BYTES ? 413 : 400);
@@ -143,7 +125,7 @@ function errorResponse(error: unknown) {
   }
   if (error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
-  console.error("Profile signature request failed.");
+  logFailure("Profile signature request failed.", error);
   return json({ error: "La signature du profil n’a pas pu être enregistrée." }, 503);
 }
 

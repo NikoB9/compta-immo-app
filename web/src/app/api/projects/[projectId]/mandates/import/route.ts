@@ -1,20 +1,20 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
-import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { RequestAuthorizationError } from "@/server/auth/authenticated-actor";
+import { withDocumentWriter } from "@/server/documents/document-writer";
+import { logFailure } from "@/server/http/log-failure";
+import { readFormBody, RequestBodyError } from "@/server/http/request-body";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireActiveProject } from "@/server/ledger/repository";
-import { detectDocumentMediaType, makeDocumentObjectKey, MAX_DOCUMENT_BYTES, PrivateDocumentError, removePrivateDocument, sanitizeDocumentFilename, writePrivateDocument } from "@/server/documents/private-store";
+import { detectDocumentMediaType, makeDocumentObjectKey, MAX_DOCUMENT_BYTES, PrivateDocumentError, sanitizeDocumentFilename } from "@/server/documents/private-store";
 
 export const runtime = "nodejs";
 type Context = { params: Promise<{ projectId: string }> };
 
 export async function POST(request: Request, { params }: Context) {
-  let objectKey: string | undefined;
-  let fileWritten = false;
-  let committed = false;
   try {
     const { projectId } = await params;
     if (!isUuid(projectId)) throw new LedgerRequestError("Chantier introuvable.", 404);
-    const form = await request.formData();
+    const form = await readFormBody(request, MAX_DOCUMENT_BYTES);
     const file = form.get("file");
     const title = form.get("title");
     if (!(file instanceof File) || typeof title !== "string" || !title.trim() || title.trim().length > 200) {
@@ -35,12 +35,10 @@ export async function POST(request: Request, { params }: Context) {
     const amountLimitEvidence = typeof rawEvidence === "string" ? rawEvidence.trim().slice(0, 1000) : "";
     const filename = sanitizeDocumentFilename(file.name);
     const documentId = randomUUID();
-    const result = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
+    const result = await withDocumentWriter(request, async (client, _identity, actorId, writeDocument) => {
       const { workspaceId } = await requireActiveProject(client, projectId);
       const key = makeDocumentObjectKey(workspaceId, documentId);
-      objectKey = key;
-      await writePrivateDocument(key, bytes);
-      fileWritten = true;
+      await writeDocument(key, bytes);
       const sha256 = createHash("sha256").update(bytes).digest("hex");
       await client.query(`INSERT INTO app.stored_document (id, workspace_id, object_key, original_filename, media_type, byte_size, sha256, uploaded_by)
         VALUES ($1,$2,$3,$4,'application/pdf',$5,$6,$7)`, [documentId, workspaceId, key, filename, bytes.byteLength, sha256, actorId]);
@@ -59,13 +57,11 @@ export async function POST(request: Request, { params }: Context) {
         { documentId, sha256, byteSize: bytes.byteLength }, "project_mandate");
       return { ...inserted.rows[0], documentId, originalFilename: filename, sha256, imported: true };
     });
-    committed = true;
     return Response.json(result, { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
-    if (objectKey && fileWritten && !committed) await removePrivateDocument(objectKey).catch(() => undefined);
-    if (error instanceof LedgerRequestError || error instanceof RequestAuthorizationError || error instanceof PrivateDocumentError) return json({ error: error.message }, error.status);
+    if (error instanceof RequestBodyError || error instanceof LedgerRequestError || error instanceof RequestAuthorizationError || error instanceof PrivateDocumentError) return json({ error: error.message }, error.status);
     if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
-    console.error("Mandate PDF import failed.");
+    logFailure("Mandate PDF import failed.", error);
     return json({ error: "L’import du PDF du mandat a échoué." }, 503);
   }
 }

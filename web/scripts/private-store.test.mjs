@@ -24,8 +24,9 @@ async function loadStore(dir) {
 test("private storage requires a clean verdict", { timeout: 15000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "compta-scan-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const { writePrivateDocument, readPrivateDocument, removePrivateDocument, makeProfileSignatureObjectKey } = await loadStore(dir);
+  const { ScannedDocument, writePrivateDocument, readPrivateDocument, removePrivateDocument, makeProfileSignatureObjectKey } = await loadStore(dir);
   const root = join(dir, "documents");
+  const store = async (key, bytes) => writePrivateDocument(key, await ScannedDocument.scan(bytes));
   process.env.PRIVATE_DOCUMENTS_DIR = root;
   process.env.NODE_ENV = "production";
   process.env.DOCUMENT_SCANNER_BYPASS_LOCAL = "true";
@@ -33,7 +34,7 @@ test("private storage requires a clean verdict", { timeout: 15000 }, async (t) =
   const bytes = Buffer.alloc(65537, 65);
   const key = randomUUID() + "/" + randomUUID();
   const refused = async (status) => {
-    await assert.rejects(writePrivateDocument(key, bytes), { name: "PrivateDocumentError", status });
+    await assert.rejects(store(key, bytes), { name: "PrivateDocumentError", status });
     await assert.rejects(readdir(root), { code: "ENOENT" });
   };
   await refused(503);
@@ -65,7 +66,7 @@ test("private storage requires a clean verdict", { timeout: 15000 }, async (t) =
   }
 
   reply = "stream: OK\0";
-  await writePrivateDocument(key, bytes);
+  await store(key, bytes);
   assert.deepEqual(received, Buffer.concat([
     Buffer.from("zINSTREAM\0"), Buffer.from([0, 1, 0, 0]), bytes.subarray(0, 65536),
     Buffer.from([0, 0, 0, 1]), bytes.subarray(65536), Buffer.alloc(4),
@@ -75,7 +76,7 @@ test("private storage requires a clean verdict", { timeout: 15000 }, async (t) =
   await assert.rejects(readPrivateDocument(key), { code: "ENOENT" });
 
   const profileKey = makeProfileSignatureObjectKey(randomUUID(), randomUUID());
-  await writePrivateDocument(profileKey, bytes);
+  await store(profileKey, bytes);
   assert.deepEqual(await readPrivateDocument(profileKey), bytes);
   await removePrivateDocument(profileKey);
   await assert.rejects(readPrivateDocument(profileKey), { code: "ENOENT" });

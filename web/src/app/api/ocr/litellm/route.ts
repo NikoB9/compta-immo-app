@@ -1,6 +1,7 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { errorResponse, isIsoDate, json } from "@/server/http/json-route";
+import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
 import { AGENT_FAILURE, resolveAiReader, type AiReader } from "@/server/ocr/ai-reading";
 import { readLineDetails } from "../../../../../../packages/domain/src/invoice-lines.js";
 import { isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
@@ -35,9 +36,9 @@ export async function POST(request: Request) {
   try {
     const length = Number(request.headers.get("content-length") ?? 0);
     if (length > MAX_BODY_BYTES) throw new LiteLlmRequestError("Les pages converties dépassent la limite autorisée.", 413);
-    const rawBody = await readBoundedBody(request, MAX_BODY_BYTES);
+    const rawBody = await readUtf8Body(request, MAX_BODY_BYTES);
     let body: { workspaceId?: unknown; pages?: unknown };
-    try { body = JSON.parse(new TextDecoder().decode(rawBody)) as { workspaceId?: unknown; pages?: unknown }; }
+    try { body = JSON.parse(rawBody) as { workspaceId?: unknown; pages?: unknown }; }
     catch { throw new LedgerRequestError("Corps de requête JSON invalide.", 400); }
     if (!isUuid(body.workspaceId)) throw new LedgerRequestError("Espace de travail invalide.", 422);
     if (!Array.isArray(body.pages) || body.pages.length < 1 || body.pages.length > MAX_PAGES) {
@@ -50,7 +51,7 @@ export async function POST(request: Request) {
     return Response.json(result, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof LiteLlmRequestError) return jsonError(error.message, error.status);
-    if (error instanceof LedgerRequestError) return jsonError(error.message, error.status);
+    if (error instanceof RequestBodyError || error instanceof LedgerRequestError) return jsonError(error.message, error.status);
     if (error instanceof RequestAuthorizationError) return jsonError(error.message, error.status);
     if (error instanceof AccessConfigurationError) return jsonError("Authentication is not configured.", 503);
     return jsonError("La lecture par l’agent IA a échoué. Vérifiez la configuration ou réessayez.", AGENT_FAILURE);
@@ -71,29 +72,6 @@ function validatePages(values: unknown[]) {
     if (total > MAX_IMAGE_BYTES) throw new LiteLlmRequestError("Les images dépassent la limite de 8 Mio.", 413);
     return Boolean(value);
   });
-}
-
-async function readBoundedBody(request: Request, limit: number) {
-  if (!request.body) throw new LedgerRequestError("Corps de requête manquant.", 400);
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit) {
-        await reader.cancel();
-        throw new LiteLlmRequestError("Les pages converties dépassent la limite autorisée.", 413);
-      }
-      chunks.push(value);
-    }
-  } finally { reader.releaseLock(); }
-  const result = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.byteLength; }
-  return result;
 }
 
 async function callLiteLlm(config: AiReader, pages: string[]) {

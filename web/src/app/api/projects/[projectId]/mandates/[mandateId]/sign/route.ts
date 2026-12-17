@@ -1,22 +1,20 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
-import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
-import { detectDocumentMediaType, makeDocumentObjectKey, PrivateDocumentError, readPrivateDocument, removePrivateDocument, sanitizeDocumentFilename, writePrivateDocument } from "@/server/documents/private-store";
-import { readBytesBody, readUtf8Body, RequestBodyError } from "@/server/http/request-body";
+import { RequestAuthorizationError } from "@/server/auth/authenticated-actor";
+import { withDocumentWriter } from "@/server/documents/document-writer";
+import { detectDocumentMediaType, makeDocumentObjectKey, PrivateDocumentError, readPrivateDocument, sanitizeDocumentFilename } from "@/server/documents/private-store";
+import { logFailure } from "@/server/http/log-failure";
+import { readFormBody, readUtf8Body, RequestBodyError } from "@/server/http/request-body";
 import { appendAuditEvent, isUuid, LedgerRequestError } from "@/server/ledger/repository";
 import { validateSignatureImage } from "@/server/mandate-signature-image";
 
 export const runtime = "nodejs";
 const MAX_BODY_BYTES = 8 * 1024;
 const MAX_SIGNATURE_IMAGE_BYTES = 5 * 1024 * 1024;
-const MAX_MULTIPART_BODY_BYTES = MAX_SIGNATURE_IMAGE_BYTES + 32 * 1024;
 const CONSENT = "Je confirme avoir lu ce mandat, en accepter les conditions et le signer électroniquement.";
 type RouteContext = { params: Promise<{ projectId: string; mandateId: string }> };
 
 export async function POST(request: Request, { params }: RouteContext) {
-  let objectKey: string | undefined;
-  let fileWritten = false;
-  let databaseCommitted = false;
   try {
     const { projectId, mandateId } = await params;
     if (!isUuid(projectId) || !isUuid(mandateId)) throw new LedgerRequestError("Mandat introuvable.", 404);
@@ -33,7 +31,7 @@ export async function POST(request: Request, { params }: RouteContext) {
     const partyRole = body.partyRole as "mandant" | "mandataire";
     const signerName = (body.signerName as string).trim();
     const signatureImageDocumentId = typeof body.signatureImageDocumentId === "string" ? body.signatureImageDocumentId : null;
-    const result = await withAuthenticatedActor(request, async (client, identity, actorId) => {
+    const result = await withDocumentWriter(request, async (client, identity, actorId, writeDocument) => {
       const query = await client.query<{
         id: string; workspace_id: string; project_id: string; title: string; content_sha256: string;
         mandate_data: { parties?: Record<string, { email?: string; name?: string }>; effectiveOn?: string; expiresOn?: string };
@@ -78,9 +76,8 @@ export async function POST(request: Request, { params }: RouteContext) {
       }
       if (imageToAttach) {
         attachedImageId = randomUUID();
-        objectKey = makeDocumentObjectKey(mandate.workspace_id, attachedImageId);
-        await writePrivateDocument(objectKey, imageToAttach.bytes);
-        fileWritten = true;
+        const objectKey = makeDocumentObjectKey(mandate.workspace_id, attachedImageId);
+        await writeDocument(objectKey, imageToAttach.bytes);
         const sha256 = createHash("sha256").update(imageToAttach.bytes).digest("hex");
         await client.query(
           `INSERT INTO app.stored_document (
@@ -114,13 +111,8 @@ export async function POST(request: Request, { params }: RouteContext) {
       }, "project_mandate");
       return inserted.rows[0];
     });
-    databaseCommitted = true;
     return json(result, 201);
   } catch (error) {
-    if (objectKey && fileWritten && !databaseCommitted) {
-      try { await removePrivateDocument(objectKey); }
-      catch { console.error("Unable to remove an unlinked mandate signature image."); }
-    }
     return errorResponse(error);
   }
 }
@@ -128,22 +120,7 @@ export async function POST(request: Request, { params }: RouteContext) {
 async function readSignRequest(request: Request) {
   const contentType = request.headers.get("content-type") ?? "";
   if (contentType.toLowerCase().startsWith("multipart/form-data")) {
-    const contentLength = Number(request.headers.get("content-length"));
-    if (Number.isFinite(contentLength) && contentLength > MAX_MULTIPART_BODY_BYTES) {
-      throw new PrivateDocumentError("L’image de signature dépasse la limite de 5 Mio.", 413);
-    }
-    const multipartBytes = await readBytesBody(request, MAX_MULTIPART_BODY_BYTES);
-    const formBody = new ArrayBuffer(multipartBytes.byteLength);
-    new Uint8Array(formBody).set(multipartBytes);
-    let form: FormData;
-    try {
-      form = await new Request(request.url, {
-        method: "POST",
-        headers: { "Content-Type": contentType },
-        body: formBody,
-      }).formData();
-    }
-    catch { throw new LedgerRequestError("Formulaire de signature invalide.", 400); }
+    const form = await readFormBody(request, MAX_SIGNATURE_IMAGE_BYTES);
     const body: Record<string, unknown> = {
       partyRole: form.get("partyRole"),
       signerName: form.get("signerName"),
@@ -180,6 +157,6 @@ function errorResponse(error: unknown) {
   if (error instanceof RequestBodyError || error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
   if (error instanceof PrivateDocumentError) return json({ error: error.message }, error.status);
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
-  console.error("Mandate signature request failed.");
+  logFailure("Mandate signature request failed.", error);
   return json({ error: "La signature du mandat n’a pas pu être enregistrée. Vérifiez que la partie n’a pas déjà signé." }, 503);
 }

@@ -1,14 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { logFailure } from "@/server/http/log-failure";
+import { readFormBody, RequestBodyError } from "@/server/http/request-body";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
+import { withDocumentWriter } from "@/server/documents/document-writer";
 import {
-  detectDocumentMediaType, makeDocumentObjectKey, MAX_DOCUMENT_BYTES, PrivateDocumentError,
-  removePrivateDocument, sanitizeDocumentFilename, writePrivateDocument,
+  detectDocumentMediaType, makeDocumentObjectKey, MAX_DOCUMENT_BYTES, PrivateDocumentError, sanitizeDocumentFilename,
 } from "@/server/documents/private-store";
 
 export const runtime = "nodejs";
-const MAX_MULTIPART_BYTES = MAX_DOCUMENT_BYTES + 128 * 1024;
 
 export async function GET(request: Request) {
   try {
@@ -98,13 +99,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  let objectKey: string | undefined;
-  let fileWritten = false;
-  let databaseCommitted = false;
   try {
-    const length = Number(request.headers.get("content-length") ?? 0);
-    if (length > MAX_MULTIPART_BYTES) throw new PrivateDocumentError("Le fichier dépasse la limite de 25 Mio.", 413);
-    const form = await request.formData();
+    const form = await readFormBody(request, MAX_DOCUMENT_BYTES);
     const workspaceId = text(form, "workspaceId", 64);
     const idempotencyKey = text(form, "idempotencyKey", 64);
     const buildingId = text(form, "buildingId", 64);
@@ -133,9 +129,9 @@ export async function POST(request: Request) {
     })).digest("hex");
     const documentId = randomUUID();
     const invoiceId = randomUUID();
-    objectKey = makeDocumentObjectKey(workspaceId, documentId);
+    const objectKey = makeDocumentObjectKey(workspaceId, documentId);
 
-    const result = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
+    const result = await withDocumentWriter(request, async (client, _identity, actorId, writeDocument) => {
       const ownerWorkspaceId = await requireOwnedWorkspace(client, workspaceId);
       const previousInvoice = await client.query<{
         id: string; invoice_document_id: string; original_filename: string; created_by: string | null; idempotency_request_hash: string;
@@ -166,8 +162,7 @@ export async function POST(request: Request) {
         );
         if (!project.rows[0] || project.rows[0].building_id !== buildingId) throw new LedgerRequestError("Le chantier ne correspond pas à cette adresse.", 422);
       }
-      await writePrivateDocument(objectKey!, bytes);
-      fileWritten = true;
+      await writeDocument(objectKey, bytes);
       await client.query(
         `INSERT INTO app.stored_document (id, workspace_id, object_key, original_filename, media_type, byte_size, sha256, uploaded_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
@@ -192,12 +187,8 @@ export async function POST(request: Request) {
         { totalCents, buildingId, projectId }, "supplier_invoice");
       return { id: invoiceId, documentId, filename: originalFilename, replayed: false };
     });
-    databaseCommitted = true;
     return json(result, 201);
   } catch (error) {
-    if (objectKey && fileWritten && !databaseCommitted) {
-      try { await removePrivateDocument(objectKey); } catch { console.error("Unable to remove an unlinked private document file."); }
-    }
     return errorResponse(error);
   }
 }
@@ -225,10 +216,10 @@ function safeCents(value: string) {
 }
 function json(value: unknown, status = 200) { return Response.json(value, { status, headers: { "Cache-Control": "private, no-store" } }); }
 function errorResponse(error: unknown) {
-  if (error instanceof PrivateDocumentError || error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
+  if (error instanceof RequestBodyError || error instanceof PrivateDocumentError || error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
   if ((error as { code?: string } | null)?.code === "23503") return json({ error: "Adresse, lot ou chantier invalide." }, 422);
   if ((error as { code?: string } | null)?.code === "23505") return json({ error: "Cette facture est déjà enregistrée." }, 409);
-  console.error("Accounting invoice request failed.");
+  logFailure("Accounting invoice request failed.", error);
   return json({ error: "La facture n'a pas pu être enregistrée." }, 503);
 }

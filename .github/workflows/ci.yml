@@ -98,8 +98,8 @@ jobs:
       - name: Test domain rules
         run: npm test
 
-      - name: Test private storage with a simulated scanner
-        run: node --test scripts/private-store.test.mjs
+      - name: Test private storage with a simulated scanner, and request bodies
+        run: node --test "scripts/*.test.mjs"
 
       - name: Lint
         run: npm run lint
