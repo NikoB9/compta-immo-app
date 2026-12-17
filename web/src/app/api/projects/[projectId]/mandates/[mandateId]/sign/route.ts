@@ -32,13 +32,13 @@ export async function POST(request: Request, { params }: RouteContext) {
     const signerName = (body.signerName as string).trim();
     const signatureImageDocumentId = typeof body.signatureImageDocumentId === "string" ? body.signatureImageDocumentId : null;
     const result = await withDocumentWriter(request, async (client, identity, actorId, writeDocument) => {
+      // No row lock here: row security gives it to the owner only, and the insert trigger locks and rechecks the mandate.
       const query = await client.query<{
         id: string; workspace_id: string; project_id: string; title: string; content_sha256: string;
         mandate_data: { parties?: Record<string, { email?: string; name?: string }>; effectiveOn?: string; expiresOn?: string };
       }>(
         `SELECT id, workspace_id, project_id, title, content_sha256, mandate_data
-         FROM app.project_mandate WHERE id = $1 AND project_id = $2 AND archived_at IS NULL
-         FOR UPDATE`, [mandateId, projectId],
+         FROM app.project_mandate WHERE id = $1 AND project_id = $2 AND archived_at IS NULL`, [mandateId, projectId],
       );
       const mandate = query.rows[0];
       if (!mandate) throw new LedgerRequestError("Mandat introuvable.", 404);
@@ -157,6 +157,9 @@ function errorResponse(error: unknown) {
   if (error instanceof RequestBodyError || error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
   if (error instanceof PrivateDocumentError) return json({ error: error.message }, error.status);
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
+  const code = (error as { code?: string } | null)?.code;
+  if (code === "23505") return json({ error: "Cette partie a déjà signé le mandat." }, 409);
+  if (code === "42501") return json({ error: "Le mandat a changé pendant la signature. Actualisez la page." }, 409);
   logFailure("Mandate signature request failed.", error);
-  return json({ error: "La signature du mandat n’a pas pu être enregistrée. Vérifiez que la partie n’a pas déjà signé." }, 503);
+  return json({ error: "La signature du mandat n’a pas pu être enregistrée." }, 503);
 }
