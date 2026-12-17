@@ -1,11 +1,14 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { parseEuroToCents } from "../../../../../packages/domain/src/money.js";
+import { parseSearchQuery, searchExcerpt } from "../../../../../packages/domain/src/search.js";
+import { foldSql, termsSql } from "@/server/ledger/search-sql";
 import { isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
 const MAX_QUERY_LENGTH = 120;
 const MAX_RESULTS = 50;
+const MAX_EXCERPT_SOURCE = 100_000;
 
 export async function GET(request: Request) {
   try {
@@ -13,13 +16,15 @@ export async function GET(request: Request) {
     const query = params.get("q")?.trim() ?? "";
     const workspaceParam = params.get("workspaceId");
     const projectParam = params.get("projectId");
-    if (query.length < 2 || query.length > MAX_QUERY_LENGTH || query.includes("\0")) {
-      throw new LedgerRequestError("Saisissez entre 2 et 120 caractères pour rechercher.", 422);
-    }
+    if (query.length > MAX_QUERY_LENGTH || query.includes("\0")) throw new LedgerRequestError("La recherche accepte 120 caractères au maximum.", 422);
+    const terms = parseSearchQuery(query);
     if (!isUuid(workspaceParam) && !isUuid(projectParam)) throw new LedgerRequestError("Choisissez un espace ou un chantier accessible.", 422);
     const minCents = parseOptionalAmount(params.get("min"), "Montant minimum");
     const maxCents = parseOptionalAmount(params.get("max"), "Montant maximum");
     if (minCents !== null && maxCents !== null && minCents > maxCents) throw new LedgerRequestError("Le montant minimum dépasse le montant maximum.", 422);
+    if (query.length < 2 ? minCents === null && maxCents === null : terms.length === 0) {
+      throw new LedgerRequestError("Saisissez au moins deux lettres ou chiffres, ou un montant.", 422);
+    }
     const dateFrom = optionalDate(params.get("dateFrom"));
     const dateTo = optionalDate(params.get("dateTo"));
     if (dateFrom && dateTo && dateFrom > dateTo) throw new LedgerRequestError("La date de début dépasse la date de fin.", 422);
@@ -49,29 +54,21 @@ export async function GET(request: Request) {
         projectId = project.rows[0].id;
       }
 
+      const invoiceParams: unknown[] = [workspaceId, projectId, minCents, maxCents, dateFrom, dateTo];
       const invoices = await client.query(
         `WITH latest_ocr AS (
            SELECT DISTINCT ON (workspace_id, invoice_id) workspace_id, invoice_id, recognized_text, status
            FROM app.invoice_extraction_run
            WHERE workspace_id = $1 AND status IN ('completed', 'needs_review')
            ORDER BY workspace_id, invoice_id, created_at DESC, id DESC
-         ), search AS (SELECT plainto_tsquery('french', $2) AS query)
+         )
          SELECT i.id AS "invoiceId", i.supplier_name AS "supplierName", i.invoice_number AS "invoiceNumber",
                 i.invoice_date::text AS "invoiceDate", i.invoice_total_cents::text AS "amountCents",
+                extract(year FROM COALESCE(i.invoice_date, i.created_at::date))::int AS year,
                 i.invoice_document_id AS "documentId", sd.original_filename AS "filename",
                 b.label AS "buildingLabel", b.address_line1 AS "addressLine1", b.postal_code AS "postalCode", b.locality,
                 u.unit_ref AS "unitRef", p.id AS "projectId", p.name AS "projectName", o.status AS "ocrStatus",
-                CASE WHEN o.recognized_text IS NOT NULL
-                       AND to_tsvector('french', o.recognized_text) @@ search.query
-                     THEN ts_headline('french', o.recognized_text, search.query,
-                       'StartSel=⟦,StopSel=⟧,MaxFragments=2,MinWords=12,MaxWords=28,FragmentDelimiter= … ')
-                     ELSE COALESCE((
-                       SELECT li.description FROM app.invoice_line_item li
-                       WHERE li.workspace_id = i.workspace_id AND li.invoice_id = i.id
-                         AND to_tsvector('french', li.description) @@ search.query
-                       ORDER BY li.line_number LIMIT 1
-                     ), concat_ws(' · ', i.supplier_name, i.invoice_number, b.label, u.unit_ref))
-                END AS excerpt
+                left(o.recognized_text, ${MAX_EXCERPT_SOURCE}) AS "ocrText", COALESCE(lines.descriptions, '{}') AS "lineDescriptions"
          FROM app.supplier_invoice i
          JOIN app.stored_document sd ON sd.workspace_id = i.workspace_id AND sd.id = i.invoice_document_id
          LEFT JOIN app.building_address b ON b.workspace_id = i.workspace_id AND b.id = i.building_id
@@ -83,61 +80,70 @@ export async function GET(request: Request) {
            ORDER BY pd.created_at, pd.project_id LIMIT 1
          ) p ON true
          LEFT JOIN latest_ocr o ON o.workspace_id = i.workspace_id AND o.invoice_id = i.id
-         CROSS JOIN search
+         LEFT JOIN LATERAL (
+           SELECT array_agg(li.description ORDER BY li.line_number) AS descriptions, array_agg(li.line_total_cents) AS totals
+           FROM app.invoice_line_item li WHERE li.workspace_id = i.workspace_id AND li.invoice_id = i.id
+         ) lines ON true
+         -- OFFSET 0 keeps the folded text from being computed again for each word.
+         CROSS JOIN LATERAL (SELECT ${foldSql(`concat_ws(' ', i.supplier_name, i.invoice_number, b.label, b.address_line1, b.postal_code, b.locality,
+           u.unit_ref, p.name, sd.original_filename, array_to_string(lines.descriptions, ' '), o.recognized_text)`)} AS folded OFFSET 0) text
          WHERE i.workspace_id = $1 AND i.deleted_at IS NULL
-           AND ($3::uuid IS NULL OR EXISTS (
+           AND ($2::uuid IS NULL OR EXISTS (
              SELECT 1 FROM app.project_document pd WHERE pd.workspace_id = i.workspace_id
-               AND pd.document_id = i.invoice_document_id AND pd.project_id = $3
+               AND pd.document_id = i.invoice_document_id AND pd.project_id = $2
            ))
-           AND i.invoice_total_cents >= COALESCE($4::bigint, 0)
-           AND i.invoice_total_cents <= COALESCE($5::bigint, 9223372036854775807)
-           AND (i.invoice_date IS NULL OR ($6::date IS NULL OR i.invoice_date >= $6::date))
-           AND (i.invoice_date IS NULL OR ($7::date IS NULL OR i.invoice_date <= $7::date))
-           AND (
-             to_tsvector('french', concat_ws(' ', i.supplier_name, i.invoice_number, b.label, b.address_line1, b.postal_code, b.locality, u.unit_ref, p.name)) @@ search.query
-             OR (o.recognized_text IS NOT NULL AND to_tsvector('french', o.recognized_text) @@ search.query)
-             OR EXISTS (SELECT 1 FROM app.invoice_line_item li WHERE li.workspace_id = i.workspace_id AND li.invoice_id = i.id
-               AND to_tsvector('french', li.description) @@ search.query)
-             OR to_tsvector('simple', sd.original_filename) @@ plainto_tsquery('simple', $2)
-           )
+           AND i.invoice_total_cents >= COALESCE($3::bigint, 0)
+           AND i.invoice_total_cents <= COALESCE($4::bigint, 9223372036854775807)
+           AND (i.invoice_date IS NULL OR ($5::date IS NULL OR i.invoice_date >= $5::date))
+           AND (i.invoice_date IS NULL OR ($6::date IS NULL OR i.invoice_date <= $6::date))
+           AND ${termsSql(terms, invoiceParams, "text.folded", (amount) => `i.invoice_total_cents = ${amount} OR ${amount} = ANY (lines.totals)`)}
          ORDER BY i.invoice_date DESC NULLS LAST, i.created_at DESC, i.id
          LIMIT ${MAX_RESULTS}`,
-        [workspaceId, query, projectId, minCents, maxCents, dateFrom, dateTo],
+        invoiceParams,
       );
 
       let entries: Array<Record<string, unknown>> = [];
-      if (ownerAccess && !projectId) {
+      if (ownerAccess) {
+        const entryParams: unknown[] = [workspaceId, projectId, minCents, maxCents, dateFrom, dateTo];
         const matches = await client.query(
-          `WITH search AS (SELECT plainto_tsquery('french', $2) AS query)
-           SELECT e.id AS "entryId", e.external_reference AS "entryReference", e.occurred_on::text AS "occurredOn",
+          `SELECT e.id AS "entryId", e.external_reference AS "entryReference", e.tax_year::int AS year, e.occurred_on::text AS "occurredOn",
                   e.entry_type AS "entryType", e.description, e.amount_cents::text AS "amountCents",
                   e.review_status AS "reviewStatus", b.label AS "buildingLabel", b.address_line1 AS "addressLine1",
-                  u.unit_ref AS "unitRef", i.id AS "invoiceId", d.id AS "documentId", d.original_filename AS "filename"
+                  u.unit_ref AS "unitRef", i.id AS "invoiceId", docs.ids[1] AS "documentId", docs.names[1] AS "filename"
            FROM app.financial_entry e
            JOIN app.building_address b ON b.workspace_id = e.workspace_id AND b.id = e.building_id
            LEFT JOIN app.unit u ON u.workspace_id = e.workspace_id AND u.id = e.unit_id
+           LEFT JOIN app.category c ON c.workspace_id = e.workspace_id AND c.code = e.category_code_snapshot AND c.entry_type = e.entry_type AND c.active
            LEFT JOIN app.invoice_payment ip ON ip.workspace_id = e.workspace_id AND ip.financial_entry_id = e.id
            LEFT JOIN app.supplier_invoice i ON i.workspace_id = ip.workspace_id AND i.id = ip.invoice_id
            LEFT JOIN LATERAL (
-             SELECT sd.id, sd.original_filename FROM app.entry_document ed
+             SELECT array_agg(sd.id ORDER BY sd.created_at) AS ids, array_agg(sd.original_filename ORDER BY sd.created_at) AS names
+             FROM app.entry_document ed
              JOIN app.stored_document sd ON sd.workspace_id = ed.workspace_id AND sd.id = ed.document_id
-             WHERE ed.workspace_id = e.workspace_id AND ed.entry_id = e.id ORDER BY sd.created_at LIMIT 1
-           ) d ON true
-           CROSS JOIN search
+             WHERE ed.workspace_id = e.workspace_id AND ed.entry_id = e.id
+           ) docs ON true
+           CROSS JOIN LATERAL (SELECT ${foldSql(`concat_ws(' ', e.description, e.category_code_snapshot, c.label, b.label, b.address_line1,
+             b.postal_code, b.locality, u.unit_ref, i.supplier_name, i.invoice_number, array_to_string(docs.names, ' '))`)} AS folded OFFSET 0) text
            WHERE e.workspace_id = $1 AND e.archived_at IS NULL
+             AND ($2::uuid IS NULL
+               OR EXISTS (SELECT 1 FROM app.project_movement m WHERE m.workspace_id = e.workspace_id AND m.project_id = $2
+                 AND (m.financial_entry_id = e.id OR m.invoice_payment_id = ip.id))
+               OR EXISTS (SELECT 1 FROM app.project_document pd WHERE pd.workspace_id = e.workspace_id AND pd.project_id = $2
+                 AND pd.document_id = ANY (docs.ids)))
              AND e.amount_cents >= COALESCE($3::bigint, 0) AND e.amount_cents <= COALESCE($4::bigint, 9223372036854775807)
              AND ($5::date IS NULL OR e.occurred_on >= $5::date) AND ($6::date IS NULL OR e.occurred_on <= $6::date)
-             AND (to_tsvector('french', concat_ws(' ', e.description, e.category_code_snapshot, b.label, b.address_line1, b.postal_code, b.locality, u.unit_ref)) @@ search.query
-               OR to_tsvector('simple', COALESCE(d.original_filename, '')) @@ plainto_tsquery('simple', $2)
-               OR (i.id IS NOT NULL AND to_tsvector('french', concat_ws(' ', i.supplier_name, i.invoice_number)) @@ search.query))
+             AND ${termsSql(terms, entryParams, "text.folded", (amount) => `e.amount_cents = ${amount}`)}
            ORDER BY e.occurred_on DESC, e.created_at DESC LIMIT ${MAX_RESULTS}`,
-          [workspaceId, query, minCents, maxCents, dateFrom, dateTo],
+          entryParams,
         );
         entries = matches.rows.map((row) => ({ type: "entry", ...row, amountCents: safeCents(String(row.amountCents)) }));
       }
 
       return {
-        invoices: invoices.rows.map((row) => ({ ...row, type: "invoice", amountCents: safeCents(String(row.amountCents)) })),
+        invoices: invoices.rows.map(({ ocrText, lineDescriptions, ...row }) => ({
+          ...row, type: "invoice", amountCents: safeCents(String(row.amountCents)),
+          excerpt: [...lineDescriptions as string[], ocrText as string | null ?? ""].map((text) => searchExcerpt(text, terms)).find(Boolean) ?? null,
+        })),
         entries,
       };
     });
