@@ -9,7 +9,21 @@ $deploy = .\scripts\deploy.ps1 deploy
 $deploy
 ```
 
-Le lancement rend immédiatement la main avec un `runId`. La tâche distante n'est exécutée qu'après un commit publié sur `main`. Le worker SSH vérifie que le checkout distant est propre et sur `main`, le met à jour avec `git pull --ff-only`, puis appelle `scripts/deploy-host.sh` sur `compta-immo.elf-achernar.ts.net`. Ce dernier reconfirme les préconditions, construit l'image, applique les migrations, redémarre l'application et contrôle l'état `healthy` ainsi que le HTTP `401` local sans identité Access. Il ne supprime ni conteneur de données, ni volume.
+Le lancement rend immédiatement la main avec un `runId`. La tâche distante n'est exécutée qu'après un commit publié sur `main`. Le worker SSH vérifie que le checkout distant est propre et sur `main`, le met à jour avec `git pull --ff-only`, puis appelle `scripts/deploy-host.sh` sur `compta-immo.elf-achernar.ts.net`. Ce dernier reconfirme les préconditions, puis :
+
+1. garde l'image en service sous l'étiquette `previous` ;
+2. arrête l'antivirus pendant la construction de l'image, faute de mémoire pour les deux, et le relance même si elle échoue. Les envois de fichiers sont refusés pendant ce temps ;
+3. sauvegarde la base et les pièces dans `backups/deploy/`. L'application est arrêtée pendant la copie. Les cinq dernières sauvegardes de ce dossier sont gardées, les autres dossiers ne sont pas touchés ;
+4. applique les migrations et démarre la nouvelle version ;
+5. attend l'état `healthy`, puis vérifie HTTP `200` sur `/api/health` et `401` sur `/` sans identité Access.
+
+Si l'étape 4 ou 5 échoue, le script affiche les derniers journaux de la version en échec, remet l'image précédente, vérifie qu'elle répond et se termine en erreur. Le message final dit si le site fonctionne. Le premier déploiement n'a ni sauvegarde ni version précédente.
+
+La base n'est jamais ramenée en arrière automatiquement : le script affiche le chemin de la sauvegarde à utiliser si nécessaire. L'image précédente doit donc fonctionner avec la base migrée. Pour cela, une migration ajoute des tables, des colonnes ou des droits, sans renommer ni supprimer ce que la version en service utilise.
+
+Chaque sauvegarde contient toutes les pièces : prévoir cinq fois leur taille sur le disque du serveur. Elles restent sur la même machine et ne remplacent pas une copie externe. Le script ne supprime ni conteneur de données, ni volume.
+
+`bash scripts/test-deploy.sh` rejoue ces cas sur un projet Docker jetable, sans toucher au site. La CI le lance à chaque envoi.
 
 Consulte une seule fois l'état et le journal après un délai raisonnable :
 
