@@ -90,7 +90,7 @@ a { color: inherit; text-decoration: none; }
   .ledger .records .record-linked { background: #faf5ec; }
   .ledger .records .record-detail > td { padding: .5rem .75rem .75rem; }
 }
-@media (max-width: 700px) { .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ledger .ledger-tabs button { flex: 1 1 0; padding-inline: .25rem; } }
 .button-row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .ledger-panel h3 { margin: 1.5rem 0 .5rem; font-size: 1rem; }
 .pot-verdict { margin: 0 0 .75rem; font-size: 1.15rem; }
