@@ -20,6 +20,14 @@ jobs:
       - uses: actions/checkout@v7
       - run: bash infra/deploy/test-restore.sh
 
+  deployment:
+    name: Deployment and automatic rollback
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/test-deploy.sh
+
   database:
     name: PostgreSQL migration and access checks
     runs-on: ubuntu-latest

@@ -37,16 +37,20 @@ if ! command -v tar >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; t
   exit 1
 fi
 
-# Require a running app so this script never unexpectedly starts a stopped service.
-if ! compose exec -T app node -e 'process.exit(0)' >/dev/null 2>&1; then
-  printf 'The app service must be running before a consistent backup can start.\n' >&2
+app_container=$(compose ps -q --all app)
+if [ -z "$app_container" ]; then
+  printf 'Could not locate the app container for the document snapshot.\n' >&2
   exit 1
 fi
+# A stopped app is saved too, but this script never starts it.
+case $(docker inspect --format '{{.State.Status}}' "$app_container") in
+  running|restarting|paused) app_may_need_restart=true ;;
+  *) app_may_need_restart=false ;;
+esac
 
 timestamp=$(date -u +%Y%m%dT%H%M%SZ)
 final_dir="$backup_root/compta-immo-$timestamp-$$"
 temporary_dir=$(mktemp -d "$backup_root/.compta-immo-backup.XXXXXX")
-app_may_need_restart=true
 backup_complete=false
 
 cleanup() {
@@ -68,18 +72,13 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-compose stop app >/dev/null
+if [ "$app_may_need_restart" = true ]; then compose stop app >/dev/null; fi
 
 # The application is paused while both the relational state and private files are copied.
 database_name=$(compose exec -T database sh -ec 'printf "%s" "$POSTGRES_DB"')
 compose exec -T database sh -ec \
   'pg_dump --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" --format=custom' \
   > "$temporary_dir/database.dump"
-app_container=$(compose ps -q --all app)
-if [ -z "$app_container" ]; then
-  printf 'Could not locate the app container for the document snapshot.\n' >&2
-  exit 1
-fi
 mkdir "$temporary_dir/documents"
 docker cp "$app_container:/var/lib/compta-immo/documents/." "$temporary_dir/documents/"
 tar -C "$temporary_dir/documents" -cpf "$temporary_dir/documents.tar" .
@@ -105,6 +104,8 @@ fi
 mv "$temporary_dir" "$final_dir"
 backup_complete=true
 temporary_dir=''
-compose start app >/dev/null
-app_may_need_restart=false
+if [ "$app_may_need_restart" = true ]; then
+  compose start app >/dev/null
+  app_may_need_restart=false
+fi
 printf 'Backup created: %s\n' "$final_dir"
