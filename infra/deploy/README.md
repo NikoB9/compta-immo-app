@@ -20,6 +20,8 @@ L’OCR reste local par défaut. Pour proposer en option une seconde lecture par
 
 L’agent se règle aussi dans la page **Administration** du site : activation, modèle, consignes, fournisseur et test. Pour y enregistrer une autre adresse avec sa propre clé, `SETTINGS_ENCRYPTION_KEY` est nécessaire. `scripts/deploy-host.sh` la génère au déploiement si elle manque et ne remplace jamais une valeur existante. Pour une installation manuelle, utilisez `openssl rand -base64 32`. Si la passerelle est sur Tailscale, la politique d’accès du réseau doit autoriser ce serveur à la joindre en HTTPS (port 443). La clé de l’agent est chiffrée en AES-256-GCM dans PostgreSQL et n’est jamais renvoyée au navigateur. Conservez cette valeur avec les autres secrets : sans elle, la clé enregistrée est illisible et doit être saisie à nouveau. La clé du serveur n’est jamais envoyée à une adresse saisie dans le site.
 
+La copie de la comptabilité vers OneDrive se règle dans **Administration** par le propriétaire. Elle utilise aussi `SETTINGS_ENCRYPTION_KEY` et aucune autre variable. Le conteneur doit pouvoir joindre en HTTPS `login.microsoftonline.com`, `graph.microsoft.com` et les adresses d’envoi que Microsoft indique pour chaque fichier, qui changent selon le compte. Si la clé change, il faut reconnecter OneDrive. Une base restaurée avec la même clé contient aussi la connexion : ne démarrez pas l’application de vérification avec cette clé, sinon elle lancerait ses propres copies quotidiennes. Cette copie ne remplace pas la sauvegarde : elle ne contient ni la base ni les réglages.
+
 L’administrateur peut choisir le mode automatique. Les pages d’une facture mal lue partent alors chez le fournisseur sans clic. Ce mode est désactivé par défaut.
 
 ## Initialiser la base
