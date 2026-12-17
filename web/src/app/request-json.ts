@@ -1,3 +1,11 @@
+/** An answer that the endpoint refused, with everything it said about it. */
+export class RequestError extends Error {
+  constructor(message: string, readonly body: Record<string, unknown>) {
+    super(message);
+    this.name = "RequestError";
+  }
+}
+
 /** Calls a JSON endpoint and turns its `error` message into an exception. */
 export async function requestJson<T>(url: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
   const multipart = body instanceof FormData;
@@ -11,7 +19,7 @@ export async function requestJson<T>(url: string, method = "GET", body?: unknown
   const result = await response.json().catch(() => {
     throw new Error(`Le site a renvoyé une page au lieu d’une réponse (code ${response.status}). Rechargez la page, puis réessayez.`);
   });
-  if (!response.ok) throw new Error(result.error || "La requête n’a pas abouti.");
+  if (!response.ok) throw new RequestError(result.error || "La requête n’a pas abouti.", result);
   return result as T;
 }
 

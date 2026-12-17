@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { lockInvoiceCreation, refuseDuplicateInvoice } from "@/server/ledger/duplicates";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 import {
   detectDocumentMediaType, makeDocumentObjectKey, MAX_DOCUMENT_BYTES, PrivateDocumentError,
@@ -68,10 +69,10 @@ export async function GET(request: Request) {
            AND ((i.invoice_date IS NOT NULL AND extract(year FROM i.invoice_date) = $2)
              OR (i.invoice_date IS NULL AND extract(year FROM i.created_at) = $2)
              OR EXISTS (SELECT 1 FROM app.invoice_payment py WHERE py.workspace_id = i.workspace_id AND py.invoice_id = i.id AND extract(year FROM py.paid_on) = $2)
-             OR i.invoice_total_cents > (
+             OR (extract(year FROM COALESCE(i.invoice_date, i.created_at::date)) < $2 AND i.invoice_total_cents > (
                COALESCE((SELECT sum(py.amount_cents) FROM app.invoice_payment py WHERE py.workspace_id = i.workspace_id AND py.invoice_id = i.id), 0)
                + COALESCE((SELECT sum(m.amount_cents) FROM app.project_movement m WHERE m.workspace_id = i.workspace_id AND m.invoice_id = i.id
-                 AND m.movement_type = 'supplier_payment' AND m.invoice_payment_id IS NULL), 0)))
+                 AND m.movement_type = 'supplier_payment' AND m.invoice_payment_id IS NULL), 0))))
          ORDER BY i.invoice_date DESC NULLS LAST, i.created_at DESC, i.id`,
         [ownerWorkspaceId, Number(year)],
       );
@@ -137,6 +138,7 @@ export async function POST(request: Request) {
 
     const result = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
       const ownerWorkspaceId = await requireOwnedWorkspace(client, workspaceId);
+      await lockInvoiceCreation(client, ownerWorkspaceId);
       const previousInvoice = await client.query<{
         id: string; invoice_document_id: string; original_filename: string; created_by: string | null; idempotency_request_hash: string;
       }>(
@@ -165,6 +167,9 @@ export async function POST(request: Request) {
           "SELECT building_id FROM app.construction_project WHERE workspace_id = $1 AND id = $2 AND status = 'active'", [ownerWorkspaceId, projectId],
         );
         if (!project.rows[0] || project.rows[0].building_id !== buildingId) throw new LedgerRequestError("Le chantier ne correspond pas à cette adresse.", 422);
+      }
+      if (form.get("confirmDuplicate") !== "true") {
+        await refuseDuplicateInvoice(client, ownerWorkspaceId, { supplierName, invoiceNumber, totalCents, sha256: documentSha256 });
       }
       await writePrivateDocument(objectKey!, bytes);
       fileWritten = true;
@@ -225,7 +230,8 @@ function safeCents(value: string) {
 }
 function json(value: unknown, status = 200) { return Response.json(value, { status, headers: { "Cache-Control": "private, no-store" } }); }
 function errorResponse(error: unknown) {
-  if (error instanceof PrivateDocumentError || error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
+  if (error instanceof LedgerRequestError) return json({ error: error.message, ...error.details }, error.status);
+  if (error instanceof PrivateDocumentError || error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
   if ((error as { code?: string } | null)?.code === "23503") return json({ error: "Adresse, lot ou chantier invalide." }, 422);
   if ((error as { code?: string } | null)?.code === "23505") return json({ error: "Cette facture est déjà enregistrée." }, 409);

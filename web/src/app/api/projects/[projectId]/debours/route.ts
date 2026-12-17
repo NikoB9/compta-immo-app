@@ -6,6 +6,7 @@ import { reconcileDebours } from "../../../../../../../packages/domain/src/recon
 import { parseEuroToCents } from "../../../../../../../packages/domain/src/money.js";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
 import { cancelProjectMovement, paymentEntryLabel, refundEntryLabel, syncPaymentProof, invoiceBalance } from "@/server/ledger/corrections";
+import { refuseMatchingExpense } from "@/server/ledger/duplicates";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireActiveProject, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -293,6 +294,9 @@ export async function POST(request: Request, { params }: RouteContext) {
         );
         const details = invoice.rows[0];
         if (!details?.building_id) throw new LedgerRequestError("Rattachez cette facture à un bien avant d'enregistrer le paiement.", 409);
+        if (body.confirmDuplicate !== true) {
+          await refuseMatchingExpense(client, workspaceId, details.building_id, { paidOn: movement.occurredOn, amountCents: movement.amountCents });
+        }
         const payment = await client.query<{ id: string }>(
           `INSERT INTO app.invoice_payment (
             workspace_id, invoice_id, paid_on, amount_cents, paid_by, proof_document_id, created_by,
@@ -565,7 +569,7 @@ function json(value: unknown, status = 200) {
 
 function errorResponse(error: unknown) {
   if (error instanceof RequestBodyError) return json({ error: error.message }, error.status);
-  if (error instanceof LedgerRequestError) return json({ error: error.message }, error.status);
+  if (error instanceof LedgerRequestError) return json({ error: error.message, ...error.details }, error.status);
   if (error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
   if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
   if ((error as { code?: string } | null)?.code === "23505") return json({ error: "Cette opération a déjà été enregistrée ou sa clé de reprise a déjà été utilisée." }, 409);
