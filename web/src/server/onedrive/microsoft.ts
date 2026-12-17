@@ -6,8 +6,8 @@ const LOGIN = "https://login.microsoftonline.com";
 const GRAPH = "https://graph.microsoft.com/v1.0";
 /** The app sees only its own folder. `offline_access` gives the refresh token. */
 const SCOPE = "offline_access Files.ReadWrite.AppFolder";
-/** Microsoft asks for a multiple of 320 KiB and recommends 5 to 10 MiB. */
-const CHUNK_BYTES = 16 * 320 * 1024;
+/** Microsoft asks for a multiple of 320 KiB. Its advice of 5 to 10 MiB suits a fast line; this one passes in time at 100 kbit/s. */
+const CHUNK_BYTES = 4 * 320 * 1024;
 const REQUEST_TIMEOUT_MS = 120_000;
 export const COPY_ATTEMPTS = 5;
 /** A longer wait asked by Microsoft pauses the copy instead of holding it. */
@@ -156,9 +156,9 @@ export function openDrive(accessToken: string, renew: () => Promise<string>, pat
     return { id: folder.id, accountLabel: label?.slice(0, 320) ?? null };
   }
 
-  async function find(address: string) {
+  async function find(address: string, absent: number[]) {
     const response = await graph(`${address}?$select=id,size`);
-    if (response.status === 404) { await response.body?.cancel(); return null; }
+    if (absent.includes(response.status)) { await response.body?.cancel(); return null; }
     const item = await readObject(response);
     if (!response.ok || typeof item.id !== "string") throw refusal(response, item);
     return { id: item.id, size: Number(item.size) };
@@ -183,8 +183,9 @@ export function openDrive(accessToken: string, renew: () => Promise<string>, pat
 
   return {
     appFolder, upload,
-    findById: (id: string) => find(`items/${encodeURIComponent(id)}`),
-    findByPath: (path: string) => find(byPath(path)),
+    /** A file moved out of the app folder may be refused rather than not found. */
+    findById: (id: string) => find(`items/${encodeURIComponent(id)}`, [403, 404]),
+    findByPath: (path: string) => find(byPath(path), [404]),
   };
 }
 

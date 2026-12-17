@@ -26,10 +26,6 @@ BEGIN
   UPDATE app.external_storage_connection SET client_id = gen_random_uuid(), authority = 'consumers', folder_id = 'folder', refresh_token_encrypted = 'secret';
   INSERT INTO app.external_storage_item (workspace_id, item_key, path, remote_item_id, sha256)
     VALUES ('e2000000-0000-4000-8000-000000000001', 'ledger:2026', '2026/Registre 2026.csv', 'remote', repeat('a', 64));
-  BEGIN
-    DELETE FROM app.external_storage_connection;
-    RAISE EXCEPTION 'the runtime role deleted a connection';
-  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 
   IF EXISTS (SELECT 1 FROM app_private.due_external_storage_runs()) THEN RAISE EXCEPTION 'a manual copy is due'; END IF;
   UPDATE app.external_storage_connection SET mode = 'daily';

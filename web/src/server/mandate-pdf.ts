@@ -53,7 +53,7 @@ export async function renderMandatePdf(mandate: MandatePdfData, signatureVisuals
     throw new Error("Le PDF ne peut pas intégrer toutes les signatures visuelles du mandat.");
   }
   if (!signatureVisuals.length) return new Uint8Array(withSlots.pdf);
-  const pdf = await PDFDocument.load(withSlots.pdf);
+  const pdf = await PDFDocument.load(withSlots.pdf, { updateMetadata: false });
   for (const slot of withSlots.slots) {
     const visual = imagesByRole.get(slot.partyRole);
     if (!visual) continue;

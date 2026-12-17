@@ -5,7 +5,7 @@ import type { PoolClient } from "pg";
 import { withActor } from "@/server/db/actor-transaction";
 import { appendAuditEvent, LedgerRequestError } from "@/server/ledger/repository";
 import { decryptSecret, encryptSecret, settingsKey } from "@/server/ocr/settings-key";
-import { OneDriveError, openDrive, redeemSignIn, requestSignIn, type MicrosoftApp, type SignIn } from "./microsoft";
+import { OneDriveError, openDrive, redeemSignIn, refreshTokens, requestSignIn, type MicrosoftApp, type SignIn } from "./microsoft";
 
 export type CopyMode = "manual" | "daily";
 export type Outcome = "completed" | "partial" | "failed" | "reconnect";
@@ -14,6 +14,9 @@ export type Run = { workspaceId: string; actorId: string; runId: string; folderI
 
 /** Longer than one request and the longest wait before it, see `microsoft.ts`. */
 const LEASE = "interval '4 minutes'";
+/** Longer than one request. A check cut short by a restart is done again after it. */
+const CHECK_MS = 130_000;
+const ACCEPTED_MS = 60 * 60 * 1000;
 
 type Row = {
   client_id: string | null; authority: MicrosoftApp["authority"] | null; account_label: string | null; folder_id: string | null;
@@ -21,7 +24,8 @@ type Row = {
   run_id: string | null; running: boolean | null; run_started_at: Date | null; run_finished_at: Date | null;
   run_outcome: Outcome | null; run_message: string | null; files_planned: number; files_sent: number; files_failed: number;
 };
-type PendingSignIn = SignIn & { app: MicrosoftApp };
+/** `refreshToken`: the owner has accepted, and only the folder is still to be found. */
+type PendingSignIn = SignIn & { app: MicrosoftApp; checkingUntil?: number; refreshToken?: string };
 
 const secretContext = (workspaceId: string) => `onedrive:${workspaceId}`;
 
@@ -70,7 +74,7 @@ export async function describeConnection(client: PoolClient, workspaceId: string
     connected: Boolean(row?.refresh_token_encrypted),
     clientId: row?.client_id ?? null, authority: row?.authority ?? null, accountLabel: row?.account_label ?? null,
     mode: row?.mode ?? "manual",
-    signIn: signIn ? { userCode: signIn.userCode, url: signIn.url, interval: signIn.interval, expiresAt: signIn.expiresAt } : null,
+    signIn: signIn ? { userCode: signIn.userCode, url: signIn.url, interval: signIn.interval, expiresAt: signIn.expiresAt, accepted: Boolean(signIn.refreshToken) } : null,
     copiedFiles: copied.rows[0].count,
     run: row?.run_started_at ? {
       state: row.run_id ? (row.running ? "running" as const : "interrupted" as const) : "finished" as const,
@@ -92,37 +96,61 @@ export async function beginSignIn(actorId: string, workspaceId: string, app: Mic
   ));
 }
 
-/** Asks Microsoft once whether the owner has finished. Does nothing while they have not. */
+/**
+ * Asks Microsoft once whether the owner has finished. Does nothing while they have not.
+ * The code works only once, so one check at a time uses it and its refresh token is kept before anything else can fail.
+ */
 export async function checkSignIn(actorId: string, workspaceId: string) {
   const row = await withActor(actorId, (client) => readRow(client, workspaceId));
   const signIn = readSignIn(row, workspaceId);
-  if (!row || !signIn) return;
-  const forget = (client: PoolClient) => client.query(
-    "UPDATE app.external_storage_connection SET sign_in_encrypted = NULL WHERE workspace_id = $1 AND sign_in_encrypted = $2 RETURNING workspace_id",
-    [workspaceId, row.sign_in_encrypted],
-  );
+  if (!row || !signIn || (signIn.checkingUntil ?? 0) > Date.now()) return;
+
+  let stored = row.sign_in_encrypted;
+  /** Fails when a new code or a disconnection got there first. */
+  async function keep(next: PendingSignIn | null) {
+    const sealed = next && seal(JSON.stringify(next), workspaceId);
+    const kept = await withActor(actorId, (client) => replaceSignIn(client, workspaceId, stored, sealed));
+    if (kept) stored = sealed;
+    return kept;
+  }
+
+  let pending = signIn;
+  if (!await keep({ ...pending, checkingUntil: Date.now() + CHECK_MS })) return;
   try {
-    const tokens = await redeemSignIn(signIn.app, signIn.deviceCode);
-    if (!tokens) return;
-    const drive = openDrive(tokens.accessToken, async () => { throw new OneDriveError("OneDrive refuse l’accès au dossier de l’application.", "stop"); }, { attempts: 3 });
+    const tokens = pending.refreshToken
+      ? await refreshTokens(pending.app, pending.refreshToken, { attempts: 1 })
+      : await redeemSignIn(pending.app, pending.deviceCode);
+    if (!tokens) {
+      await keep(pending);
+      return;
+    }
+    pending = { ...pending, refreshToken: tokens.refreshToken, expiresAt: new Date(Date.now() + ACCEPTED_MS).toISOString() };
+    if (!await keep({ ...pending, checkingUntil: Date.now() + CHECK_MS })) return;
+    const drive = openDrive(tokens.accessToken, async () => { throw new OneDriveError("OneDrive refuse l’accès au dossier de l’application.", "stop"); }, { attempts: 1 });
     const folder = await drive.appFolder();
     await withActor(actorId, async (client) => {
-      // Another tab, a new code or a disconnection got there first.
-      if (!(await forget(client)).rowCount) return;
+      if (!await replaceSignIn(client, workspaceId, stored, null)) return;
       if (folder.id !== row.folder_id) await client.query("DELETE FROM app.external_storage_item WHERE workspace_id = $1", [workspaceId]);
       await client.query(
         `UPDATE app.external_storage_connection SET client_id = $2, authority = $3, account_label = $4, folder_id = $5, refresh_token_encrypted = $6,
            run_id = NULL, run_lease_until = NULL, run_outcome = NULL, run_message = NULL, run_started_at = NULL, run_finished_at = NULL
          WHERE workspace_id = $1`,
-        [workspaceId, signIn.app.clientId, signIn.app.authority, folder.accountLabel, folder.id, seal(tokens.refreshToken, workspaceId)],
+        [workspaceId, pending.app.clientId, pending.app.authority, folder.accountLabel, folder.id, seal(tokens.refreshToken, workspaceId)],
       );
-      await appendAuditEvent(client, workspaceId, actorId, "onedrive_connected", workspaceId, { authority: signIn.app.authority, newFolder: folder.id !== row.folder_id }, "workspace");
+      await appendAuditEvent(client, workspaceId, actorId, "onedrive_connected", workspaceId, { authority: pending.app.authority, newFolder: folder.id !== row.folder_id }, "workspace");
     });
   } catch (error) {
-    if (error instanceof OneDriveError && error.kind === "wait") return;
-    const stillPending = await withActor(actorId, forget);
-    if (stillPending.rowCount) throw error;
+    if (error instanceof OneDriveError && error.kind === "wait") {
+      await keep(pending);
+      return;
+    }
+    if (await keep(null)) throw error;
   }
+}
+
+async function replaceSignIn(client: PoolClient, workspaceId: string, before: string | null, after: string | null) {
+  const replaced = await client.query("UPDATE app.external_storage_connection SET sign_in_encrypted = $3 WHERE workspace_id = $1 AND sign_in_encrypted = $2", [workspaceId, before, after]);
+  return replaced.rowCount === 1;
 }
 
 export async function saveMode(client: PoolClient, workspaceId: string, actorId: string, mode: CopyMode) {

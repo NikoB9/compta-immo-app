@@ -8,7 +8,7 @@ const session = (role: "owner" | "administrator") => ({
 const CLIENT_ID = "11111111-2222-4333-8444-555555555555";
 const date = "2026-12-01T10:00:00.000Z";
 const empty = { canConnect: true, connected: false, clientId: null, authority: null, accountLabel: null, mode: "manual", signIn: null, copiedFiles: 0, run: null };
-const waiting = { ...empty, signIn: { userCode: "FAUX-1234", url: "https://www.microsoft.com/link", interval: 0, expiresAt: "2099-01-01T10:15:00.000Z" } };
+const waiting = { ...empty, signIn: { userCode: "FAUX-1234", url: "https://www.microsoft.com/link", interval: 0, expiresAt: "2099-01-01T10:15:00.000Z", accepted: false } };
 const connected = { ...empty, connected: true, clientId: CLIENT_ID, authority: "consumers", accountLabel: "Compte fictif" };
 const copying = { state: "running", startedAt: date, finishedAt: null, outcome: null, message: null, planned: 3, sent: 1, failed: 0 };
 const partial = { ...copying, state: "finished", finishedAt: date, outcome: "partial", sent: 2, failed: 1, message: "2026/Bien fictif/Facture.pdf : Le fichier est abîmé sur le serveur." };

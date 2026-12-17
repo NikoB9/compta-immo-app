@@ -77,6 +77,7 @@ export default function OneDriveSettings({ workspaceId }: { workspaceId: string 
     {message && <p role="status">{message}</p>}
     {!connection ? !error && <p role="status">Chargement de l’état de la copie.</p>
       : !connection.canConnect ? <p className="ledger-error">Le serveur ne peut pas encore chiffrer la connexion. Ajoutez SETTINGS_ENCRYPTION_KEY à sa configuration, puis redémarrez-le.</p>
+      : signIn?.accepted ? <p role="status"><span className="status-badge">En attente</span> Microsoft a accepté l’accès. OneDrive tarde à répondre. Cette page réessaie seule.</p>
       : signIn ? <>
         <p><span className="status-badge">En attente</span> Ouvrez la page de Microsoft, saisissez ce code, puis acceptez l’accès.</p>
         <p><strong className="sign-in-code">{signIn.userCode}</strong></p>
