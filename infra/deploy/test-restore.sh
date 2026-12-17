@@ -17,7 +17,7 @@ services:
       interval: 2s
       retries: 30
   app:
-    image: node:24-bookworm-slim
+    image: postgres:18
     command: ["sleep", "infinity"]
     volumes:
       - source:/var/lib/compta-immo/documents
@@ -38,20 +38,36 @@ sql < infra/postgres/ops/grant_runtime_session_access.sql
 sql < infra/postgres/ops/grant_runtime_ledger_access.sql
 sql -c "INSERT INTO app.workspace(id,name) VALUES ('20000000-0000-4000-8000-000000000001','snapshot')"
 key=20000000-0000-4000-8000-000000000001/40000000-0000-4000-8000-000000000001
+signature_key=profiles/10000000-0000-4000-8000-000000000001/50000000-0000-4000-8000-000000000001
 docker compose exec -T app sh -ec '
   cd /var/lib/compta-immo/documents
   umask 077
-  mkdir "$(dirname "$1")"
+  mkdir -p "$(dirname "$1")" "$(dirname "$2")"
   printf proof > "$1"
+  printf signature > "$2"
   chown -R 1001:1001 .
-' sh "$key"
+' sh "$key" "$signature_key"
 sh infra/deploy/backup.sh
-docker compose exec -T app node -e 'process.exit(0)'
+docker compose exec -T app true
 sql -c "UPDATE app.workspace SET name='live'"
 backup=("$BACKUP_DIR"/compta-immo-*)
 cp -r "${backup[0]}" "$work/broken"
 printf bad >> "$work/broken/documents.tar"
 if sh infra/deploy/restore-staging.sh "$work/broken"; then exit 1; fi
+
+# A valid checksum must not be enough: every path of the archive is checked too.
+for path in notes.txt "profiles/$key/extra" "other/$key" "profiles/not-an-identifier"; do
+  rm -rf "$work/unexpected"
+  cp -r "${backup[0]}" "$work/unexpected"
+  mkdir -p "$work/files/$(dirname "$path")"
+  printf bad > "$work/files/$path"
+  tar -C "$work/files" -cf "$work/unexpected/documents.tar" .
+  rm -rf "$work/files"
+  (cd "$work/unexpected" && sha256sum database.dump documents.tar > SHA256SUMS)
+  if sh infra/deploy/restore-staging.sh "$work/unexpected" 2> "$work/refusal"; then exit 1; fi
+  grep -q 'Document archive contains an unexpected path' "$work/refusal"
+done
+
 sh infra/deploy/restore-staging.sh "${backup[0]}" | tee "$work/result"
 db=$(sed -n 's/^Staging restore created. Database: //p' "$work/result")
 volume=$(sed -n 's/^Document volume: //p' "$work/result")
@@ -65,4 +81,7 @@ docker run --rm --user 1001:1001 -v "$volume:/docs" --entrypoint sh postgres:18 
   test "$(stat -c %a "$1")" = 600
   test "$(stat -c %a .)" = 700
   test -w "$1"
-' sh "$key"
+  test "$(cat "$2")" = signature
+  test "$(stat -c %a "$2")" = 600
+  test "$(stat -c %a "$(dirname "$2")")" = 700
+' sh "$key" "$signature_key"

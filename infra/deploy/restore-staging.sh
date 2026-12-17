@@ -74,10 +74,12 @@ awk 'substr($0, 1, 1) !~ /^[d-]$/ { exit 1 }' "$temporary_types" || {
   printf 'Document archive may contain only regular files and directories.\n' >&2
   exit 1
 }
+# Older awk versions do not support {8} in a pattern, so each digit is written out.
 awk '
+  function hex(count,  digits) { while (count-- > 0) digits = digits "[0-9a-fA-F]"; return digits }
   BEGIN {
-    uuid = "[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12}"
-    object_path = "^" uuid "(/" uuid ")?$"
+    uuid = hex(8) "-" hex(4) "-[1-8]" hex(3) "-[89aAbB]" hex(3) "-" hex(12)
+    object_path = "^(profiles|(profiles/)?" uuid "(/" uuid ")?)$"
   }
   {
     path = $0
