@@ -6,7 +6,7 @@ import { formatEuroCents, parseEuroToCents } from "../../../packages/domain/src/
 import { extractInvoiceLocally, extractInvoiceWithLiteLLM } from "./chantiers/invoice-ocr";
 import { ocrPayload } from "./invoice-reader";
 import { frenchDate } from "./ledger-format";
-import { centsInput, requestJson } from "./request-json";
+import { centsInput, RequestError, requestJson } from "./request-json";
 
 export type EditableInvoice = { id: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number; documentId: string };
 /** Runs a change, shows its message, then reloads what the page displays. */
@@ -75,25 +75,55 @@ export function InvoiceCorrection({ invoice, lines, workspaceId, aiAvailable, bu
   </details>;
 }
 
-/** Moves an invoice that already belongs to a project, or takes it out of the project. */
-export function InvoiceProjectChange({ invoiceId, workspaceId, projectId, projects, busy, run }: {
-  invoiceId: string; workspaceId: string; projectId: string; projects: Array<{ id: string; name: string }>; busy: boolean; run: RunAction;
+type LinkedReimbursements = { count: number; totalCents: number };
+const REIMBURSEMENT_CHOICES = [
+  { value: "unlink", label: "Garder les remboursements dans ce chantier, sans lien" },
+  { value: "delete", label: "Supprimer les remboursements liés" },
+  { value: "move", label: "Déplacer les remboursements avec la facture" },
+] as const;
+
+/**
+ * Moves an invoice that already belongs to a project, or takes it out of the project.
+ * Reimbursements to the mandatary linked to it are never changed silently: the person picks what they become.
+ * The page may not know them, so the refusal of the server also brings the question.
+ */
+export function InvoiceProjectChange({ invoiceId, workspaceId, projectId, projects, linkedReimbursements = null, busy, run }: {
+  invoiceId: string; workspaceId: string; projectId: string; projects: Array<{ id: string; name: string }>;
+  linkedReimbursements?: LinkedReimbursements | null; busy: boolean; run: RunAction;
 }) {
   const targets = projects.filter((project) => project.id !== projectId);
+  const [target, setTarget] = useState(targets[0]?.id ?? "");
+  const [refused, setRefused] = useState<LinkedReimbursements | null>(null);
+  const linked = refused ?? (linkedReimbursements?.count ? linkedReimbursements : null);
   return <details>
     <summary>Changer de chantier</summary>
     <form className="ledger-bar" onSubmit={(event) => {
       event.preventDefault();
-      const target = String(new FormData(event.currentTarget).get("projectId")) || null;
+      const choice = new FormData(event.currentTarget).get("linkedReimbursements");
       run(async () => {
-        await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoiceId)}/project`, "PUT", { workspaceId, projectId: target });
+        try {
+          await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoiceId)}/project`, "PUT", {
+            workspaceId, projectId: target || null, ...(choice ? { linkedReimbursements: String(choice) } : {}),
+          });
+        } catch (cause) {
+          const asked = cause instanceof RequestError ? cause.body.linkedReimbursements as LinkedReimbursements | undefined : undefined;
+          if (!asked) throw cause;
+          setRefused(asked);
+          return "Rien n’a été déplacé. Choisissez ce que deviennent les remboursements liés, puis confirmez à nouveau.";
+        }
         return target ? "Facture déplacée avec ses paiements et leurs preuves." : "Facture détachée du chantier. Ses paiements restent en comptabilité.";
       });
     }}>
-      <label>Nouveau chantier<select name="projectId" defaultValue={targets[0]?.id ?? ""}>
+      <label>Nouveau chantier<select name="projectId" value={target} onChange={(event) => setTarget(event.target.value)}>
         {targets.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
         <option value="">Aucun chantier (détacher)</option>
       </select></label>
+      {linked && <fieldset className="invoice-payment-fields">
+        <legend>{linked.count === 1 ? "1 remboursement au mandataire est lié" : `${linked.count} remboursements au mandataire sont liés`} à cette facture ({formatEuroCents(linked.totalCents)})</legend>
+        {REIMBURSEMENT_CHOICES.filter((option) => target || option.value !== "move").map((option) => <label key={option.value} className="checkbox-label">
+          <input type="radio" name="linkedReimbursements" value={option.value} required /> {option.label}
+        </label>)}
+      </fieldset>}
       <p>Les membres du nouveau chantier verront la facture et ses paiements. Ceux de l’ancien ne les verront plus. Détacher la facture efface la note et la mention « liquide » de ses mouvements.</p>
       <button disabled={busy}>Confirmer le changement</button>
     </form>

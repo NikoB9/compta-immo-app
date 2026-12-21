@@ -1,11 +1,12 @@
 "use client";
 
-import type { FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { formatEuroCents } from "../../../../packages/domain/src/money.js";
 import { describePot, mandateCeilings } from "../../../../packages/domain/src/pot-overview.js";
 import type { reconcileDebours } from "../../../../packages/domain/src/reconcile-debours.js";
 import { frenchDate } from "../ledger-format";
 import { centsInput } from "../request-json";
+import InvoiceAllocations, { allocationTotal, checkAll, type AllocationChoice } from "./invoice-allocations";
 import type { Mandate, Movement } from "./project-detail";
 
 export type PotSummary = ReturnType<typeof reconcileDebours>;
@@ -29,8 +30,29 @@ function SplitBar({ title, parts }: { title: string; parts: Part[] }) {
   </>;
 }
 
-export default function PotOverview({ projectId, projectName, summary, mandates, payments, unpaidCents, canEdit, canAdd, busy, today, feedback, onMovement, onPaidByOwner }: {
-  projectId: string; projectName: string; summary: PotSummary; mandates: Mandate[] | null; payments: Movement[]; unpaidCents: number;
+/**
+ * Every invoice still to reimburse is checked, so the reimbursement is linked to the payments it settles.
+ * When they add up to more than is owed, an advance or an older reimbursement already covers part of them, and the person picks.
+ */
+function ReimbursementForm({ owed, choices, today, busy, onSubmit }: {
+  owed: number; choices: AllocationChoice[]; today: string; busy: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  const [allocations, setAllocations] = useState(() => choices.reduce((sum, choice) => sum + choice.suggestedCents, 0) <= owed ? checkAll(choices) : {});
+  const total = allocationTotal(allocations);
+  const linked = Object.keys(allocations).length > 0;
+  return <form className="ledger-bar" data-source="pot" onSubmit={onSubmit}>
+    <input type="hidden" name="type" value="reimbursement" />
+    <label>Date du remboursement<input name="occurredOn" type="date" defaultValue={today} required /></label>
+    {choices.length > 0 && <InvoiceAllocations legend="Factures remboursées" suggestion="à rembourser" choices={choices} value={allocations} onChange={setAllocations} />}
+    {!linked && <label>Montant remboursé (€)<input name="amount" inputMode="decimal" defaultValue={centsInput(owed)} required /></label>}
+    {linked && total !== null && total > owed && <p role="note">Le total coché dépasse les {formatEuroCents(owed)} encore dus : une avance ou un remboursement plus ancien n’a pas été relié à ces factures. Vérifiez les montants avant d’enregistrer.</p>}
+    <label>Preuve du remboursement<input name="proof" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" /></label>
+    <button disabled={busy}>Enregistrer le remboursement</button>
+  </form>;
+}
+
+export default function PotOverview({ projectId, projectName, summary, mandates, payments, unpaidCents, reimbursable, canEdit, canAdd, busy, today, feedback, onMovement, onPaidByOwner }: {
+  projectId: string; projectName: string; summary: PotSummary; mandates: Mandate[] | null; payments: Movement[]; unpaidCents: number; reimbursable: AllocationChoice[];
   canEdit: boolean; canAdd: boolean; busy: boolean; today: string; feedback: { kind: "success" | "error"; text: string } | null;
   onMovement: (event: FormEvent<HTMLFormElement>) => void; onPaidByOwner: (invoiceId: string, paymentId: string) => void;
 }) {
@@ -68,13 +90,8 @@ export default function PotOverview({ projectId, projectName, summary, mandates,
       </li>)}</ul>
       {canAdd && <details>
         <summary>Le mandataire a été remboursé</summary>
-        <form className="ledger-bar" data-source="pot" key={owed} onSubmit={onMovement}>
-          <input type="hidden" name="type" value="reimbursement" />
-          <label>Date du remboursement<input name="occurredOn" type="date" defaultValue={today} required /></label>
-          <label>Montant remboursé (€)<input name="amount" inputMode="decimal" defaultValue={centsInput(owed)} required /></label>
-          <label>Preuve du remboursement<input name="proof" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" /></label>
-          <button disabled={busy}>Enregistrer le remboursement</button>
-        </form>
+        <ReimbursementForm key={`${owed}:${reimbursable.map((choice) => `${choice.id}=${choice.suggestedCents}`).join()}`}
+          owed={owed} choices={reimbursable} today={today} busy={busy} onSubmit={onMovement} />
       </details>}
     </div>}
 
