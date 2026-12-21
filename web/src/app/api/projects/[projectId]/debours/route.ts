@@ -274,7 +274,7 @@ export async function POST(request: Request, { params }: RouteContext) {
         if (!document.rows[0]) throw new LedgerRequestError("Justificatif introuvable dans cet espace.", 404);
       }
       // One movement per invoice, so each one keeps its own payment, ledger entry and cancellation.
-      const rows = movement.allocations.length ? movement.allocations : [{ invoiceId: null, amountCents: movement.amountCents }];
+      const rows: Array<{ invoiceId: string | null; amountCents: number }> = movement.allocations.length ? movement.allocations : [{ invoiceId: null, amountCents: movement.amountCents }];
       const ids: string[] = [];
       for (const [index, row] of rows.entries()) {
         const id = await insertMovement(client, { workspaceId, projectId, actorId, requestHash, key: rowKey(idempotencyKey, index) },
