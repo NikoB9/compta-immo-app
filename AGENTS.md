@@ -5,6 +5,12 @@
 - Pour un changement multi-étape, utiliser pstack (`$poteto-mode`) comme orchestrateur unique; ne pas lancer en parallèle un workflow ECC ou Superpowers.
 - Pour Arena, préférer un juge d’un autre fournisseur s’il est disponible. Sinon, un modèle distinct peut faire la revue croisée; l’indiquer comme revue entre modèles du même fournisseur, sans la présenter comme indépendante.
 
+## Réutilisation du code
+
+- À chaque fonctionnalité, chercher d’abord ce qui existe déjà (composants, fonctions serveur, calculs du domaine) et l’appeler plutôt que d’en écrire une variante.
+- Un motif répété devient un composant ou une fonction générique, et toutes les copies l’appellent, y compris celles qui existaient avant la modification. Une évolution ne doit demander qu’une seule mise à jour.
+- Quand la mutualisation change un écran déjà en place, vérifier que son rendu reste celui attendu (Playwright, puis vérification navigateur si besoin).
+
 ## Vérification de l’interface
 
 - Pour démarrer le serveur de développement ou lancer les vérifications web, utiliser `scripts/web.ps1` et suivre `scripts/README.md`; ne pas recomposer les commandes PowerShell de lancement à la main.
