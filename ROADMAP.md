@@ -21,6 +21,7 @@ Le [plan d’évolution](docs/superpowers/plans/2026-11-26-next-product-evolutio
 - Socle Next.js auto-hébergé, registre annuel et import/export CSV.
 - Factures privées, extraction OCR locale, lignes de produits modifiables et recherche par texte/montant.
 - Chantiers, rapprochement des débours, justificatifs, invitations invité/propriétaire et export ZIP.
+- Paiement saisi avec la facture, facture acquittée comptée comme preuve, mouvements couvrant plusieurs factures et remboursements au mandataire reliés aux factures qu’ils règlent. Déplacer une facture demande ce que deviennent ses remboursements liés (migration `0037`).
 - Mandats, PDF versionnés, signature applicative par partie et image visuelle facultative par signataire.
 - Schéma PostgreSQL, migrations, politiques RLS et workflow CI ; configuration Docker Compose et procédure de déploiement générique.
 - Sauvegarde cohérente de la base et des justificatifs, restauration dans une base/volume de staging séparés et analyse ClamAV de chaque pièce avant enregistrement. La sauvegarde et la restauration sont testées sur Docker avec des données fictives. La recette sur le CT 106 reste à faire.
