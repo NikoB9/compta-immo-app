@@ -15,6 +15,7 @@ export function refundEntryLabel(supplierName: string, invoiceNumber: string | n
 /** Removes a payment with everything it created: project movement, ledger entry and document links. */
 export async function cancelInvoicePayment(client: PoolClient, workspaceId: string, actorId: string, invoiceId: string, paymentId: string) {
   await lockInvoice(client, workspaceId, invoiceId);
+  const reimbursable = await reimbursableCents(client, workspaceId, invoiceId);
   const found = await client.query<{ amount_cents: string; paid_on: string; paid_by: string; financial_entry_id: string | null; project_id: string | null }>(
     `SELECT p.amount_cents::text, p.paid_on::text, p.paid_by, p.financial_entry_id, m.project_id
      FROM app.invoice_payment p
@@ -26,7 +27,7 @@ export async function cancelInvoicePayment(client: PoolClient, workspaceId: stri
   await requirePaidAboveRefunds(client, workspaceId, invoiceId, payment.amount_cents);
   await client.query("DELETE FROM app.project_movement WHERE workspace_id = $1 AND invoice_payment_id = $2", [workspaceId, paymentId]);
   await client.query("DELETE FROM app.invoice_payment WHERE workspace_id = $1 AND id = $2", [workspaceId, paymentId]);
-  await requireLinkedReimbursementsCovered(client, workspaceId, invoiceId);
+  await requireLinkedReimbursementsCovered(client, workspaceId, invoiceId, reimbursable);
   await removeGeneratedEntry(client, workspaceId, payment.financial_entry_id);
   await appendAuditEvent(client, workspaceId, actorId, "invoice_payment_cancelled", paymentId, {
     invoiceId, projectId: payment.project_id, amountCents: payment.amount_cents, paidOn: payment.paid_on,
@@ -37,13 +38,14 @@ export async function cancelInvoicePayment(client: PoolClient, workspaceId: stri
 /** Changes who paid, so the balance of the project follows. The amount and the ledger entry stay the same. */
 export async function changePaymentPayer(client: PoolClient, workspaceId: string, actorId: string, invoiceId: string, paymentId: string, paidBy: "owner" | "mandatary" | "other") {
   await lockInvoice(client, workspaceId, invoiceId);
+  const reimbursable = await reimbursableCents(client, workspaceId, invoiceId);
   const found = await client.query<{ paid_by: string }>(
     "SELECT paid_by FROM app.invoice_payment WHERE workspace_id = $1 AND invoice_id = $2 AND id = $3 FOR UPDATE", [workspaceId, invoiceId, paymentId],
   );
   if (!found.rows[0]) throw new LedgerRequestError("Paiement introuvable pour cette facture.", 404);
   if (found.rows[0].paid_by === paidBy) return;
   await client.query("UPDATE app.invoice_payment SET paid_by = $3 WHERE workspace_id = $1 AND id = $2", [workspaceId, paymentId, paidBy]);
-  await requireLinkedReimbursementsCovered(client, workspaceId, invoiceId);
+  await requireLinkedReimbursementsCovered(client, workspaceId, invoiceId, reimbursable);
   await appendAuditEvent(client, workspaceId, actorId, "invoice_payment_payer_changed", paymentId, {
     invoiceId, previousPaidBy: found.rows[0].paid_by, paidBy,
   }, "invoice_payment");
@@ -60,8 +62,10 @@ export async function cancelProjectMovement(client: PoolClient, workspaceId: str
   if (movement.invoice_payment_id && movement.invoice_id) {
     return cancelInvoicePayment(client, workspaceId, actorId, movement.invoice_id, movement.invoice_payment_id);
   }
+  let reimbursable: Awaited<ReturnType<typeof reimbursableCents>> | null = null;
   if (movement.invoice_id) {
     await lockInvoice(client, workspaceId, movement.invoice_id);
+    reimbursable = await reimbursableCents(client, workspaceId, movement.invoice_id);
     if (movement.movement_type === "supplier_payment") {
       await requirePaidAboveRefunds(client, workspaceId, movement.invoice_id, movement.amount_cents);
     }
@@ -70,7 +74,7 @@ export async function cancelProjectMovement(client: PoolClient, workspaceId: str
     "DELETE FROM app.project_movement WHERE workspace_id = $1 AND project_id = $2 AND id = $3", [workspaceId, projectId, movementId],
   );
   if (!removed.rowCount) throw new LedgerRequestError("Ce mouvement a déjà été annulé.", 409);
-  if (movement.invoice_id) await requireLinkedReimbursementsCovered(client, workspaceId, movement.invoice_id);
+  if (movement.invoice_id && reimbursable) await requireLinkedReimbursementsCovered(client, workspaceId, movement.invoice_id, reimbursable);
   await removeGeneratedEntry(client, workspaceId, movement.financial_entry_id);
   await appendAuditEvent(client, workspaceId, actorId, "project_movement_cancelled", movementId, {
     projectId, movementType: movement.movement_type, amountCents: movement.amount_cents, occurredOn: movement.occurred_on,
@@ -284,11 +288,14 @@ async function settleLinkedReimbursements(
   }
 }
 
-/** Runs after the change, inside its transaction: the reimbursements linked to an invoice never exceed what the mandatary paid for it. */
-async function requireLinkedReimbursementsCovered(client: PoolClient, workspaceId: string, invoiceId: string) {
-  // Without linked reimbursements a negative figure only means a supplier refund the mandatary kept, which is not this check.
+/**
+ * Runs after the change, inside its transaction, with the figure read before it: a change may not take the mandatary below
+ * the reimbursements linked to the invoice. Only a drop caused by this change counts. A supplier refund he received after
+ * being reimbursed legitimately leaves him owing money, and that must not block unrelated corrections.
+ */
+async function requireLinkedReimbursementsCovered(client: PoolClient, workspaceId: string, invoiceId: string, before: { cents: bigint }) {
   const { cents, linked } = await reimbursableCents(client, workspaceId, invoiceId);
-  if (linked && cents < BigInt(0)) {
+  if (linked && cents < BigInt(0) && cents < before.cents) {
     throw new LedgerRequestError("Un remboursement au mandataire est lié à ce paiement. Annulez ce remboursement d’abord, puis recommencez.", 409);
   }
 }
