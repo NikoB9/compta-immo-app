@@ -163,7 +163,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
   // The date follows the first checked invoice until the person types one.
   const [movementDateEdited, setMovementDateEdited] = useState(false);
   const [movementFormKey, setMovementFormKey] = useState(0);
-  const [invoicePayer, setInvoicePayer] = useState("");
+  const [invoicePayer, setInvoicePayer] = useState<Movement["paidBy"] | "">("");
   // Null while the payment date follows the invoice date.
   const [invoicePaymentDate, setInvoicePaymentDate] = useState<string | null>(null);
   const [invoiceDuplicate, setInvoiceDuplicate] = useState<DuplicateNotice | null>(null);
@@ -800,10 +800,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
             <label>Total de la facture<input name="total" inputMode="decimal" value={reader.fields.total} onChange={(event) => reader.setField("total", event.target.value)} required /></label>
             <fieldset className="invoice-payment-fields">
               <legend>Paiement</legend>
-              <label>Payée par<select name="invoicePaidBy" value={invoicePayer} onChange={(event) => setInvoicePayer(event.target.value)}>
-                <option value="">Pas encore payée</option>
-                <option value="owner">Propriétaire</option><option value="mandatary">Mandataire</option><option value="other">Autre</option>
-              </select></label>
+              <PayerSelect label="Payée par" name="invoicePaidBy" empty={{ label: "Pas encore payée", selectable: true }} value={invoicePayer} onChange={setInvoicePayer} />
               {invoicePayer && <>
                 <label>Date du paiement<input name="paymentDate" type="date" value={invoicePaymentDate ?? (reader.fields.invoiceDate || localToday())} onChange={(event) => setInvoicePaymentDate(event.target.value)} required /></label>
                 <label className="checkbox-label"><input name="paymentInCash" type="checkbox" /> Paiement en liquide</label>
@@ -879,7 +876,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
                 if (checked && movementType === "supplier_payment" && !movementDateEdited && Object.keys(next).length === 1 && toggled.invoiceDate) setMovementDate(toggled.invoiceDate);
               }} />}
             <p>{MOVEMENT_TYPES.find((item) => item.value === movementType)?.effect}</p>
-            {movementType === "supplier_refund" ? <label>Remboursement reçu par<select name="receivedBy" defaultValue="mandatary"><option value="mandatary">Mandataire</option><option value="owner">Propriétaire</option><option value="other">Autre</option></select></label> : movementType === "supplier_payment" && <PayerSelect />}
+            {movementType === "supplier_refund" ? <PayerSelect label="Remboursement reçu par" name="receivedBy" current="mandatary" /> : movementType === "supplier_payment" && <PayerSelect />}
             <label>{movementType === "supplier_refund" ? "Justificatif du remboursement reçu" : movementType === "supplier_payment" ? "Preuve de virement ou justificatif (inutile si la facture est acquittée)" : "Preuve de virement ou justificatif"}<input name="proof" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required={movementType === "supplier_refund"} /></label>
             <label className="checkbox-label"><input name="paidInCash" type="checkbox" /> {movementType === "supplier_refund" ? "Remboursement reçu en espèces" : "Paiement en liquide"}</label>
             <label>Note<input name="note" maxLength={1000} /></label>

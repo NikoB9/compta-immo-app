@@ -133,11 +133,22 @@ export function InvoiceProjectChange({ invoiceId, workspaceId, projectId, projec
 export const PAYERS = { owner: "le propriétaire", mandatary: "le mandataire", other: "un tiers" } as const;
 export type InvoicePayment = { id: string; paidOn: string; amountCents: number; paidBy: keyof typeof PAYERS; readOnly?: boolean };
 
-/** No payer is selected in advance: a wrong guess creates a debt that does not exist. */
-export function PayerSelect({ label = "Payé par", current }: { label?: string; current?: InvoicePayment["paidBy"] }) {
-  return <label>{label}<select name="paidBy" defaultValue={current ?? ""} required>
-    {!current && <option value="" disabled>Choisir qui a payé</option>}
-    <option value="owner">Propriétaire</option><option value="mandatary">Mandataire</option><option value="other">Autre</option>
+const PARTY_OPTIONS = [["owner", "Propriétaire"], ["mandatary", "Mandataire"], ["other", "Autre"]] as const;
+type Party = InvoicePayment["paidBy"];
+
+/**
+ * Who paid, or who received money. No party is selected in advance: a wrong guess creates a debt that does not exist.
+ * `empty` names the blank choice: an answer to pick (required) or a real answer such as "not paid yet" (optional).
+ * With `value` and `onChange` the parent follows the choice; otherwise the form reads it on submit.
+ */
+export function PayerSelect({ label = "Payé par", name = "paidBy", current, empty = { label: "Choisir qui a payé", selectable: false }, value, onChange }: {
+  label?: string; name?: string; current?: Party; empty?: { label: string; selectable: boolean };
+  value?: Party | ""; onChange?: (party: Party | "") => void;
+}) {
+  const choice = onChange ? { value: value ?? "", onChange: (event: { target: { value: string } }) => onChange(event.target.value as Party | "") } : { defaultValue: current ?? "" };
+  return <label>{label}<select name={name} {...choice} required={!empty.selectable}>
+    {(!current || empty.selectable) && <option value="" disabled={!empty.selectable}>{empty.label}</option>}
+    {PARTY_OPTIONS.map(([party, text]) => <option key={party} value={party}>{text}</option>)}
   </select></label>;
 }
 
