@@ -6,7 +6,7 @@ import { reconcileDebours } from "../../../../../../../packages/domain/src/recon
 import { parseEuroToCents } from "../../../../../../../packages/domain/src/money.js";
 import { logFailure } from "@/server/http/log-failure";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
-import { cancelProjectMovement, paymentEntryLabel, refundEntryLabel, syncPaymentProof, invoiceBalance, reimbursableCents } from "@/server/ledger/corrections";
+import { cancelProjectMovement, paymentEntryLabel, refundEntryLabel, syncPaymentProof, invoiceBalance, reimbursableCents, insertInvoiceLedgerEntry } from "@/server/ledger/corrections";
 import { refuseMatchingExpense } from "@/server/ledger/duplicates";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireActiveProject, requireOwnedWorkspace } from "@/server/ledger/repository";
 
@@ -360,8 +360,8 @@ async function insertMovement(
         movement.evidenceDocumentId, actorId, key, requestHash],
     );
     invoicePaymentId = payment.rows[0].id;
-    const entryId = await insertLedgerEntry(client, workspaceId, actorId, invoice, movement, amountCents, "expense",
-      `invoice-payment-${invoicePaymentId}`, paymentEntryLabel(invoice.supplier_name, invoice.invoice_number));
+    const entryId = await insertInvoiceLedgerEntry(client, { ...ledgerEntryBase(workspaceId, actorId, invoice, movement, amountCents),
+      entryType: "expense", externalReference: `invoice-payment-${invoicePaymentId}`, description: paymentEntryLabel(invoice.supplier_name, invoice.invoice_number) });
     await client.query("UPDATE app.invoice_payment SET financial_entry_id = $1 WHERE workspace_id = $2 AND id = $3", [entryId, workspaceId, invoicePaymentId]);
     await appendAuditEvent(client, workspaceId, actorId, "invoice_payment_created", invoicePaymentId,
       { invoiceId: invoice.id, amountCents, paidOn: movement.occurredOn, paidBy: movement.paidBy }, "invoice_payment");
@@ -381,8 +381,8 @@ async function insertMovement(
   const movementId = inserted.rows[0]?.id;
   if (!movementId) return null;
   if (movement.type === "supplier_refund" && invoice) {
-    const entryId = await insertLedgerEntry(client, workspaceId, actorId, invoice, movement, amountCents, "income",
-      `invoice-refund-${movementId}`, refundEntryLabel(invoice.supplier_name, invoice.invoice_number));
+    const entryId = await insertInvoiceLedgerEntry(client, { ...ledgerEntryBase(workspaceId, actorId, invoice, movement, amountCents),
+      entryType: "income", externalReference: `invoice-refund-${movementId}`, description: refundEntryLabel(invoice.supplier_name, invoice.invoice_number) });
     await client.query(
       "UPDATE app.project_movement SET financial_entry_id = $1 WHERE workspace_id = $2 AND id = $3",
       [entryId, workspaceId, movementId],
@@ -401,26 +401,11 @@ async function insertMovement(
   return movementId;
 }
 
-async function insertLedgerEntry(
-  client: PoolClient, workspaceId: string, actorId: string, invoice: LockedInvoice, movement: ParsedMovement,
-  amountCents: number, entryType: "expense" | "income", externalReference: string, description: string,
-) {
-  const entry = await client.query<{ id: string }>(
-    `INSERT INTO app.financial_entry (
-      workspace_id, building_id, unit_id, external_reference, document_reference_snapshot,
-      tax_year, occurred_on, entry_type, description, amount_cents,
-      administrative_amount_cents, internal_only_cents, currency, review_status, created_by
-    ) VALUES ($1, $2, $3, $4, $5, extract(year FROM $6::date)::smallint, $6, $7, $8,
-      $9, $9, 0, 'EUR', 'needs_review', $10) RETURNING id`,
-    [workspaceId, invoice.building_id, invoice.unit_id, externalReference, invoice.id,
-      movement.occurredOn, entryType, description, amountCents, actorId],
-  );
-  await client.query(
-    `INSERT INTO app.entry_document (workspace_id, entry_id, document_id)
-     SELECT $1, $2, document_id FROM unnest($3::uuid[]) AS document_id ON CONFLICT DO NOTHING`,
-    [workspaceId, entry.rows[0].id, [...new Set([invoice.invoice_document_id, movement.evidenceDocumentId].filter(Boolean))]],
-  );
-  return entry.rows[0].id;
+function ledgerEntryBase(workspaceId: string, actorId: string, invoice: LockedInvoice, movement: ParsedMovement, amountCents: number) {
+  return {
+    workspaceId, actorId, invoiceId: invoice.id, buildingId: invoice.building_id, unitId: invoice.unit_id,
+    occurredOn: movement.occurredOn, amountCents, documentIds: [invoice.invoice_document_id, movement.evidenceDocumentId],
+  };
 }
 
 function invoiceLabel(invoice: { supplier_name: string; invoice_number: string | null }) {

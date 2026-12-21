@@ -1,7 +1,7 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { logFailure } from "@/server/http/log-failure";
-import { invoiceBalance, refundEntryLabel } from "@/server/ledger/corrections";
+import { insertInvoiceLedgerEntry, invoiceBalance, linkEntryDocuments, refundEntryLabel } from "@/server/ledger/corrections";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
@@ -78,28 +78,16 @@ export async function POST(request: Request, { params }: RouteContext) {
       );
       let financialEntryId = priorEntry.rows[0]?.id;
       if (!financialEntryId) {
-        const inserted = await client.query<{ id: string }>(
-          `INSERT INTO app.financial_entry (
-            workspace_id, building_id, unit_id, external_reference, document_reference_snapshot,
-            tax_year, occurred_on, entry_type, description, amount_cents,
-            administrative_amount_cents, internal_only_cents, currency, review_status, created_by
-          ) VALUES ($1, $2, $3, $4, $5, extract(year FROM $6::date)::smallint, $6, 'income', $7,
-            $8, $8, 0, 'EUR', 'needs_review', $9) RETURNING id`,
-          [workspaceId, details.building_id, details.unit_id, externalReference, invoiceId,
-            refund.occurred_on, refundEntryLabel(details.supplier_name, details.invoice_number),
-            refund.amount_cents, actorId],
-        );
-        financialEntryId = inserted.rows[0].id;
+        financialEntryId = await insertInvoiceLedgerEntry(client, {
+          workspaceId, actorId, invoiceId, buildingId: details.building_id, unitId: details.unit_id,
+          entryType: "income", externalReference, description: refundEntryLabel(details.supplier_name, details.invoice_number),
+          occurredOn: refund.occurred_on, amountCents: refund.amount_cents, documentIds: [],
+        });
         await appendAuditEvent(client, workspaceId, actorId, "supplier_refund_accounting_entry_created", financialEntryId,
           { projectId, movementId, invoiceId, amountCents: refund.amount_cents, receivedBy: refund.received_by }, "financial_entry");
       }
 
-      await client.query(
-        `INSERT INTO app.entry_document (workspace_id, entry_id, document_id)
-         SELECT $1, $2, document_id FROM unnest($3::uuid[]) AS docs(document_id)
-         ON CONFLICT DO NOTHING`,
-        [workspaceId, financialEntryId, [...new Set([details.invoice_document_id, refund.evidence_document_id].filter((id): id is string => id !== null))]],
-      );
+      await linkEntryDocuments(client, workspaceId, financialEntryId, [details.invoice_document_id, refund.evidence_document_id]);
       await client.query(
         "UPDATE app.project_movement SET invoice_id = $1, financial_entry_id = $2 WHERE workspace_id = $3 AND id = $4",
         [invoiceId, financialEntryId, workspaceId, movementId],

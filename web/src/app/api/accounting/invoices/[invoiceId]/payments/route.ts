@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { errorResponse, isIsoDate, json, readJsonObject } from "@/server/http/json-route";
-import { cancelInvoicePayment, changePaymentPayer, paymentEntryLabel } from "@/server/ledger/corrections";
+import { cancelInvoicePayment, changePaymentPayer, insertInvoiceLedgerEntry, paymentEntryLabel } from "@/server/ledger/corrections";
 import { refuseMatchingExpense } from "@/server/ledger/duplicates";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
@@ -124,21 +124,12 @@ export async function POST(request: Request, { params }: RouteContext) {
         return { id: previous.id, financialEntryId: previous.financial_entry_id, replayed: true };
       }
       const label = paymentEntryLabel(invoice.supplier_name, invoice.invoice_number);
-      const entry = await client.query<{ id: string }>(
-        `INSERT INTO app.financial_entry (
-          workspace_id, building_id, unit_id, category_id, external_reference, category_code_snapshot,
-          document_reference_snapshot, tax_year, occurred_on, entry_type, description, amount_cents,
-          administrative_amount_cents, internal_only_cents, currency, review_status, created_by
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, extract(year FROM $8::date)::smallint, $8,
-          'expense', $9, $10, $10, 0, 'EUR', 'needs_review', $11) RETURNING id`,
-        [workspaceId, invoice.building_id, invoice.unit_id, category?.id ?? null,
-          `invoice-payment-${paymentId}`, category?.code ?? null, invoiceId, paidOn, label, amountCents, actorId],
-      );
-      await client.query(
-        `INSERT INTO app.entry_document (workspace_id, entry_id, document_id) VALUES ($1, $2, $3)`,
-        [workspaceId, entry.rows[0].id, invoice.invoice_document_id],
-      );
-      await client.query("UPDATE app.invoice_payment SET financial_entry_id = $1 WHERE workspace_id = $2 AND id = $3", [entry.rows[0].id, workspaceId, paymentId]);
+      const entryId = await insertInvoiceLedgerEntry(client, {
+        workspaceId, actorId, invoiceId, buildingId: invoice.building_id, unitId: invoice.unit_id, category,
+        entryType: "expense", externalReference: `invoice-payment-${paymentId}`, description: label,
+        occurredOn: paidOn, amountCents, documentIds: [invoice.invoice_document_id],
+      });
+      await client.query("UPDATE app.invoice_payment SET financial_entry_id = $1 WHERE workspace_id = $2 AND id = $3", [entryId, workspaceId, paymentId]);
 
       const project = await client.query<{ project_id: string }>(
         `SELECT pd.project_id FROM app.project_document pd
@@ -157,10 +148,10 @@ export async function POST(request: Request, { params }: RouteContext) {
         );
       }
       await appendAuditEvent(client, workspaceId, actorId, "invoice_payment_created", paymentId,
-        { invoiceId, amountCents, paidOn, paidBy, financialEntryId: entry.rows[0].id }, "invoice_payment");
-      await appendAuditEvent(client, workspaceId, actorId, "ledger_entry_created", entry.rows[0].id,
+        { invoiceId, amountCents, paidOn, paidBy, financialEntryId: entryId }, "invoice_payment");
+      await appendAuditEvent(client, workspaceId, actorId, "ledger_entry_created", entryId,
         { source: "invoice_payment", invoiceId, paymentId }, "financial_entry");
-      return { id: paymentId, financialEntryId: entry.rows[0].id, replayed: false };
+      return { id: paymentId, financialEntryId: entryId, replayed: false };
     });
     return json(payment, 201);
   } catch (error) {
