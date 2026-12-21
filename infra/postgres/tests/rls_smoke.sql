@@ -288,6 +288,21 @@ BEGIN
   IF (SELECT count(*) FROM app.financial_entry) <> 1 THEN
     RAISE EXCEPTION 'workspace owner should see its fiscal ledger';
   END IF;
+  -- An invoice is not receipted until a person says so, and only the owner can say it.
+  IF EXISTS (SELECT 1 FROM app.supplier_invoice WHERE receipted) THEN
+    RAISE EXCEPTION 'an invoice is receipted by default';
+  END IF;
+  UPDATE app.supplier_invoice SET receipted = true WHERE id = '70000000-0000-4000-8000-000000000001';
+  IF NOT (SELECT receipted FROM app.supplier_invoice WHERE id = '70000000-0000-4000-8000-000000000001') THEN
+    RAISE EXCEPTION 'the owner could not mark an invoice as receipted';
+  END IF;
+  PERFORM set_config('app.actor_user_id', '10000000-0000-4000-8000-000000000002', true);
+  UPDATE app.supplier_invoice SET receipted = false;
+  PERFORM set_config('app.actor_user_id', '10000000-0000-4000-8000-000000000001', true);
+  IF NOT (SELECT receipted FROM app.supplier_invoice WHERE id = '70000000-0000-4000-8000-000000000001') THEN
+    RAISE EXCEPTION 'a guest changed whether an invoice is receipted';
+  END IF;
+  UPDATE app.supplier_invoice SET receipted = false WHERE id = '70000000-0000-4000-8000-000000000001';
 END $$;
 RESET ROLE;
 

@@ -29,9 +29,11 @@ export async function POST(request: Request, { params }: RouteContext) {
     if (invoiceDate !== null && (typeof invoiceDate !== "string" || !validDate(invoiceDate))) {
       throw new LedgerRequestError("Date de facture invalide.", 422);
     }
+    if (body.receipted !== undefined && typeof body.receipted !== "boolean") throw new LedgerRequestError("Indication « acquittée » invalide.", 422);
+    const receipted = body.receipted === true;
     const requestHash = createHash("sha256").update(JSON.stringify({
       projectId, supplierName: supplierName.trim(), invoiceNumber, invoiceDate,
-      totalCents: body.totalCents, documentId: body.documentId,
+      totalCents: body.totalCents, documentId: body.documentId, receipted,
     })).digest("hex");
     const idempotencyKey = body.idempotencyKey;
 
@@ -82,13 +84,13 @@ export async function POST(request: Request, { params }: RouteContext) {
         `INSERT INTO app.supplier_invoice (
           workspace_id, building_id, supplier_name, invoice_number, invoice_date,
           invoice_total_cents, invoice_document_id, extraction_status, created_by,
-          idempotency_key, idempotency_request_hash
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'needs_review', $8, $9, $10) RETURNING id`,
+          idempotency_key, idempotency_request_hash, receipted
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'needs_review', $8, $9, $10, $11) RETURNING id`,
         [workspaceId, buildingId, supplierName.trim(), invoiceNumber, invoiceDate,
-          body.totalCents, body.documentId, actorId, idempotencyKey, requestHash],
+          body.totalCents, body.documentId, actorId, idempotencyKey, requestHash, receipted],
       );
       await appendAuditEvent(client, workspaceId, actorId, "project_invoice_created", created.rows[0].id, {
-        amountCents: body.totalCents as number,
+        amountCents: body.totalCents as number, receipted,
       }, "supplier_invoice");
       return { id: created.rows[0].id, replayed: false };
     });

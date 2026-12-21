@@ -126,11 +126,13 @@ export async function assignInvoiceProject(client: PoolClient, workspaceId: stri
 
   if (!projectId) {
     const blocking = await client.query(
-      "SELECT 1 FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2 AND invoice_payment_id IS NULL LIMIT 1", [workspaceId, invoiceId],
+      `SELECT 1 FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2 AND invoice_payment_id IS NULL
+         AND movement_type <> 'reimbursement' LIMIT 1`, [workspaceId, invoiceId],
     );
     if (blocking.rowCount) {
-      throw new LedgerRequestError("Un remboursement ou un ancien paiement de ce chantier est lié à cette facture. Annulez-le avant de détacher la facture.", 409);
+      throw new LedgerRequestError("Un remboursement fournisseur ou un ancien paiement de ce chantier est lié à cette facture. Annulez-le avant de détacher la facture.", 409);
     }
+    await unlinkReimbursements(client, workspaceId, actorId, invoiceId);
     const proofs = await invoiceProofs(client, workspaceId, invoiceId);
     // The payments stay in the annual ledger. Only their project counterpart disappears.
     await client.query("DELETE FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2", [workspaceId, invoiceId]);
@@ -143,6 +145,7 @@ export async function assignInvoiceProject(client: PoolClient, workspaceId: stri
       [workspaceId, projectId, invoice.building_id],
     );
     if (!target.rowCount) throw new LedgerRequestError("Choisissez un chantier actif du même bien que la facture.", 422);
+    await unlinkReimbursements(client, workspaceId, actorId, invoiceId);
     const documents = [invoice.invoice_document_id, ...await invoiceProofs(client, workspaceId, invoiceId)];
     await client.query("UPDATE app.project_movement SET project_id = $3 WHERE workspace_id = $1 AND invoice_id = $2", [workspaceId, invoiceId, projectId]);
     await unshareDocuments(client, workspaceId, documents, projectId);
@@ -220,6 +223,34 @@ export async function invoiceBalance(client: PoolClient, workspaceId: string, in
      FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2`, [workspaceId, invoiceId, exceptRefundId],
   );
   return { paid: BigInt(result.rows[0].paid), refunded: BigInt(result.rows[0].refunded) };
+}
+
+/**
+ * What the mandatary paid for this invoice with his own money and was not given back yet: his payments, less the supplier
+ * refunds he received and the reimbursements already linked to the invoice. Old payments without a payer count as his, as on screen.
+ */
+export async function reimbursableCents(client: PoolClient, workspaceId: string, invoiceId: string) {
+  const result = await client.query<{ cents: string }>(
+    `SELECT (COALESCE((SELECT sum(amount_cents) FROM app.invoice_payment WHERE workspace_id = $1 AND invoice_id = $2 AND paid_by = 'mandatary'), 0)
+       + COALESCE(sum(amount_cents) FILTER (WHERE movement_type = 'supplier_payment' AND invoice_payment_id IS NULL), 0)
+       - COALESCE(sum(amount_cents) FILTER (WHERE movement_type = 'supplier_refund' AND COALESCE(received_by, 'mandatary') = 'mandatary'), 0)
+       - COALESCE(sum(amount_cents) FILTER (WHERE movement_type = 'reimbursement'), 0))::text AS cents
+     FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2`, [workspaceId, invoiceId],
+  );
+  return BigInt(result.rows[0].cents);
+}
+
+/** A reimbursement is money that went from the owner to the mandatary in this project. It stays there, without its invoice. */
+async function unlinkReimbursements(client: PoolClient, workspaceId: string, actorId: string, invoiceId: string) {
+  const unlinked = await client.query<{ id: string; project_id: string }>(
+    `UPDATE app.project_movement SET invoice_id = NULL
+     WHERE workspace_id = $1 AND invoice_id = $2 AND movement_type = 'reimbursement' RETURNING id, project_id`, [workspaceId, invoiceId],
+  );
+  for (const movement of unlinked.rows) {
+    await appendAuditEvent(client, workspaceId, actorId, "project_movement_invoice_unlinked", movement.id, {
+      projectId: movement.project_id, invoiceId,
+    }, "project_movement");
+  }
 }
 
 async function requirePaidAboveRefunds(client: PoolClient, workspaceId: string, invoiceId: string, removedCents: string) {

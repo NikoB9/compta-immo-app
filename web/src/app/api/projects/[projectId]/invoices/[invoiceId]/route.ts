@@ -12,8 +12,9 @@ export async function PATCH(request: Request, { params }: Context) {
     const { projectId, invoiceId } = await params;
     if (!isUuid(projectId) || !isUuid(invoiceId)) throw new LedgerRequestError("Facture introuvable.", 404);
     const body = await readBody(request);
-    if (body.action !== "confirm_review") throw new LedgerRequestError("Action de facture invalide.", 422);
-    const visibleFields = parseVisibleFields(body.visibleFields);
+    if (body.action !== "confirm_review" && body.action !== "set_receipted") throw new LedgerRequestError("Action de facture invalide.", 422);
+    if (body.action === "set_receipted" && typeof body.receipted !== "boolean") throw new LedgerRequestError("Indication « acquittée » invalide.", 422);
+    const visibleFields = body.action === "confirm_review" ? parseVisibleFields(body.visibleFields) : null;
 
     const result = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
       const project = await client.query<{ workspace_id: string }>(
@@ -23,9 +24,9 @@ export async function PATCH(request: Request, { params }: Context) {
       const workspaceId = await requireOwnedWorkspace(client, project.rows[0].workspace_id);
       const invoice = await client.query<{
         supplier_name: string; invoice_number: string | null; invoice_date: string | null;
-        invoice_total_cents: string; extraction_status: "needs_review" | "confirmed";
+        invoice_total_cents: string; extraction_status: "needs_review" | "confirmed"; receipted: boolean;
       }>(
-        `SELECT i.supplier_name, i.invoice_number, i.invoice_date::text AS invoice_date, i.invoice_total_cents::text, i.extraction_status
+        `SELECT i.supplier_name, i.invoice_number, i.invoice_date::text AS invoice_date, i.invoice_total_cents::text, i.extraction_status, i.receipted
          FROM app.supplier_invoice i
          JOIN app.project_document d ON d.workspace_id = i.workspace_id AND d.document_id = i.invoice_document_id
          WHERE i.workspace_id = $1 AND d.project_id = $2 AND i.id = $3 AND i.deleted_at IS NULL
@@ -33,6 +34,13 @@ export async function PATCH(request: Request, { params }: Context) {
       );
       const row = invoice.rows[0];
       if (!row) throw new LedgerRequestError("Facture introuvable dans ce chantier.", 404);
+      if (!visibleFields) {
+        const receipted = body.receipted as boolean;
+        if (row.receipted === receipted) return { receipted, changed: false };
+        await client.query("UPDATE app.supplier_invoice SET receipted = $3 WHERE workspace_id = $1 AND id = $2", [workspaceId, invoiceId, receipted]);
+        await appendAuditEvent(client, workspaceId, actorId, "project_invoice_receipted_changed", invoiceId, { receipted }, "supplier_invoice");
+        return { receipted, changed: true };
+      }
       if (row.extraction_status === "confirmed") return { extractionStatus: "confirmed" as const, alreadyConfirmed: true };
       if (row.supplier_name !== visibleFields.supplierName || row.invoice_number !== visibleFields.invoiceNumber
         || row.invoice_date !== visibleFields.invoiceDate || Number(row.invoice_total_cents) !== visibleFields.totalCents) {
@@ -54,8 +62,8 @@ export async function PATCH(request: Request, { params }: Context) {
     if (error instanceof RequestBodyError) return json({ error: error.message }, error.status);
     if (error instanceof LedgerRequestError || error instanceof RequestAuthorizationError) return json({ error: error.message }, error.status);
     if (error instanceof AccessConfigurationError) return json({ error: "Authentication is not configured." }, 503);
-    logFailure("Invoice review confirmation failed.", error);
-    return json({ error: "La vérification de la facture n’a pas pu être enregistrée." }, 503);
+    logFailure("Project invoice update failed.", error);
+    return json({ error: "La modification de la facture n’a pas pu être enregistrée." }, 503);
   }
 }
 
