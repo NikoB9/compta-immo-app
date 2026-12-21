@@ -235,14 +235,15 @@ export async function invoiceBalance(client: PoolClient, workspaceId: string, in
  * refunds he received and the reimbursements already linked to the invoice. Old payments without a payer count as his, as on screen.
  */
 export async function reimbursableCents(client: PoolClient, workspaceId: string, invoiceId: string) {
-  const result = await client.query<{ cents: string }>(
+  const result = await client.query<{ cents: string; linked: boolean }>(
     `SELECT (COALESCE((SELECT sum(amount_cents) FROM app.invoice_payment WHERE workspace_id = $1 AND invoice_id = $2 AND paid_by = 'mandatary'), 0)
        + COALESCE(sum(amount_cents) FILTER (WHERE movement_type = 'supplier_payment' AND invoice_payment_id IS NULL), 0)
        - COALESCE(sum(amount_cents) FILTER (WHERE movement_type = 'supplier_refund' AND COALESCE(received_by, 'mandatary') = 'mandatary'), 0)
-       - COALESCE(sum(amount_cents) FILTER (WHERE movement_type = 'reimbursement'), 0))::text AS cents
+       - COALESCE(sum(amount_cents) FILTER (WHERE movement_type = 'reimbursement'), 0))::text AS cents,
+       bool_or(movement_type = 'reimbursement') IS TRUE AS linked
      FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2`, [workspaceId, invoiceId],
   );
-  return BigInt(result.rows[0].cents);
+  return { cents: BigInt(result.rows[0].cents), linked: result.rows[0].linked };
 }
 
 /**
@@ -286,8 +287,8 @@ async function settleLinkedReimbursements(
 /** Runs after the change, inside its transaction: the reimbursements linked to an invoice never exceed what the mandatary paid for it. */
 async function requireLinkedReimbursementsCovered(client: PoolClient, workspaceId: string, invoiceId: string) {
   // Without linked reimbursements a negative figure only means a supplier refund the mandatary kept, which is not this check.
-  const linked = await client.query("SELECT 1 FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2 AND movement_type = 'reimbursement' LIMIT 1", [workspaceId, invoiceId]);
-  if (linked.rowCount && await reimbursableCents(client, workspaceId, invoiceId) < BigInt(0)) {
+  const { cents, linked } = await reimbursableCents(client, workspaceId, invoiceId);
+  if (linked && cents < BigInt(0)) {
     throw new LedgerRequestError("Un remboursement au mandataire est lié à ce paiement. Annulez ce remboursement d’abord, puis recommencez.", 409);
   }
 }

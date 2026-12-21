@@ -8,7 +8,7 @@ import { formatEuroCents, parseEuroToCents, parseTaxRate } from "../../../../pac
 import { extractInvoiceLocally, extractMandateAmountProposal, parseMandateAmountEdit, type MandateAmountProposal } from "./invoice-ocr";
 import { changePayer, InvoiceCorrection, InvoicePayments, InvoiceProjectChange, PAYERS, PayerSelect, type RunAction } from "../invoice-actions";
 import { lineAmountsDiffer } from "../../../../packages/domain/src/invoice-lines.js";
-import { invoiceSettlements } from "../../../../packages/domain/src/invoice-settlement.js";
+import { invoiceSettlements, type InvoiceSettlement as Settlement } from "../../../../packages/domain/src/invoice-settlement.js";
 import InvoiceAllocations, { type AllocationChoice, type Allocations } from "./invoice-allocations";
 import { basisLabel, LINE_AMOUNTS_WARNING, LinesTotalCheck, quantityLabel } from "../invoice-lines";
 import InvitationLink, { type CreatedInvitation } from "../invitation-link";
@@ -123,7 +123,6 @@ function movementLabel(type: string) {
   return MOVEMENT_TYPES.find((item) => item.value === type)?.label ?? type;
 }
 
-type Settlement = ReturnType<typeof invoiceSettlements> extends Map<string, infer S> ? S : never;
 /** The movements that cover invoices, which invoices they can cover and the amount proposed for each. */
 const INVOICE_ALLOCATIONS: Partial<Record<string, { legend: string; suggestion: string; cents: (settlement: Settlement) => number; anyInvoice?: true }>> = {
   supplier_payment: { legend: "Factures payées", suggestion: "reste", cents: (settlement) => settlement.remainingCents },

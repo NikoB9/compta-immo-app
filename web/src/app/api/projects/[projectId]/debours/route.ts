@@ -324,7 +324,7 @@ async function checkAllocation(client: PoolClient, workspaceId: string, projectI
   if (attachedElsewhere.rows.length) throw new LedgerRequestError(`La facture ${label} est déjà rattachée à un autre chantier.`, 409);
   const amount = BigInt(allocation.amountCents);
   if (movement.type === "reimbursement") {
-    if (await reimbursableCents(client, workspaceId, invoice.id) < amount) {
+    if ((await reimbursableCents(client, workspaceId, invoice.id)).cents < amount) {
       throw new LedgerRequestError(`Le remboursement dépasserait ce que le mandataire a payé pour la facture ${label}.`, 409);
     }
     return;

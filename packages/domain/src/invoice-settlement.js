@@ -1,6 +1,7 @@
 /**
  * @typedef {"owner" | "mandatary" | "other"} Party
  * @typedef {{ movementType: string, invoiceId: string | null, amountCents: number, paidBy?: Party | null, receivedBy?: Party | null }} SettlementMovement
+ * @typedef {{ remainingCents: number, netPaidCents: number, mandataryNetCents: number, toReimburseCents: number }} InvoiceSettlement
  */
 
 /**
@@ -10,27 +11,29 @@
  *
  * @param {{ id: string, totalCents: number }[]} invoices
  * @param {SettlementMovement[]} movements
+ * @returns {Map<string, InvoiceSettlement>}
  */
 export function invoiceSettlements(invoices, movements) {
-  /** @type {Map<string, { remainingCents: number, netPaidCents: number, mandataryNetCents: number, toReimburseCents: number }>} */
+  /** @type {Map<string, { paid: number, refunded: number, mandatary: number, reimbursed: number }>} */
+  const sums = new Map();
+  for (const movement of movements) {
+    if (!movement.invoiceId) continue;
+    const sum = sums.get(movement.invoiceId) ?? { paid: 0, refunded: 0, mandatary: 0, reimbursed: 0 };
+    if (movement.movementType === "supplier_payment") {
+      sum.paid += movement.amountCents;
+      if ((movement.paidBy ?? "mandatary") === "mandatary") sum.mandatary += movement.amountCents;
+    } else if (movement.movementType === "supplier_refund") {
+      sum.refunded += movement.amountCents;
+      if ((movement.receivedBy ?? "mandatary") === "mandatary") sum.mandatary -= movement.amountCents;
+    } else if (movement.movementType === "reimbursement") {
+      sum.reimbursed += movement.amountCents;
+    }
+    sums.set(movement.invoiceId, sum);
+  }
+  /** @type {Map<string, InvoiceSettlement>} */
   const settlements = new Map();
   for (const invoice of invoices) {
-    let paid = 0;
-    let refunded = 0;
-    let mandatary = 0;
-    let reimbursed = 0;
-    for (const movement of movements) {
-      if (movement.invoiceId !== invoice.id) continue;
-      if (movement.movementType === "supplier_payment") {
-        paid += movement.amountCents;
-        if ((movement.paidBy ?? "mandatary") === "mandatary") mandatary += movement.amountCents;
-      } else if (movement.movementType === "supplier_refund") {
-        refunded += movement.amountCents;
-        if ((movement.receivedBy ?? "mandatary") === "mandatary") mandatary -= movement.amountCents;
-      } else if (movement.movementType === "reimbursement") {
-        reimbursed += movement.amountCents;
-      }
-    }
+    const { paid, refunded, mandatary, reimbursed } = sums.get(invoice.id) ?? { paid: 0, refunded: 0, mandatary: 0, reimbursed: 0 };
     const mandataryNetCents = Math.max(0, mandatary);
     settlements.set(invoice.id, {
       remainingCents: Math.max(0, invoice.totalCents - paid),
