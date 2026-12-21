@@ -135,7 +135,18 @@ try {
         throw 'NVM could not select Node 24.15.0.'
     }
 
-    if ($env:NVM_SYMLINK) { $env:Path = "$env:NVM_SYMLINK;$env:Path" }
+    # nvm use deletes and recreates the link, and the new link can appear a few seconds later, or never when nvm lacks the right to create it.
+    $nodeDirectory = $env:NVM_SYMLINK
+    $deadline = [datetime]::UtcNow.AddSeconds(30)
+    while ($nodeDirectory -and -not (Test-Path -LiteralPath (Join-Path $nodeDirectory 'node.exe')) -and [datetime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+    }
+    $installed = if ($env:NVM_HOME) { Join-Path $env:NVM_HOME 'v24.15.0' }
+    if ((-not $nodeDirectory -or -not (Test-Path -LiteralPath (Join-Path $nodeDirectory 'node.exe'))) -and $installed -and (Test-Path -LiteralPath (Join-Path $installed 'node.exe'))) {
+        Write-RunLog "The NVM link is missing at '$($env:NVM_SYMLINK)'. Using the installed Node 24.15.0 directly. Run nvm use 24.15.0 in an administrator PowerShell to restore the link."
+        $nodeDirectory = $installed
+    }
+    if ($nodeDirectory) { $env:Path = "$nodeDirectory;$env:Path" }
     $node = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     $npm = Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $node -or -not $npm) { throw 'Node or npm is unavailable after nvm use. Check NVM_SYMLINK.' }
