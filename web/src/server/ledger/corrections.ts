@@ -114,7 +114,9 @@ export async function linkInvoiceToProject(client: PoolClient, workspaceId: stri
 }
 
 /** Moves an invoice and its movements to another project of the same property, or out of any project. */
-export async function assignInvoiceProject(client: PoolClient, workspaceId: string, actorId: string, invoiceId: string, projectId: string | null) {
+export async function assignInvoiceProject(
+  client: PoolClient, workspaceId: string, actorId: string, invoiceId: string, projectId: string | null, reimbursements: LinkedReimbursementChoice | null = null,
+) {
   // Same locks in the same order as link_accounting_document: the document, then the invoice.
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended(invoice_document_id::text, 0)) FROM app.supplier_invoice WHERE workspace_id = $1 AND id = $2", [workspaceId, invoiceId]);
   const invoice = await lockInvoice(client, workspaceId, invoiceId);
@@ -132,7 +134,7 @@ export async function assignInvoiceProject(client: PoolClient, workspaceId: stri
     if (blocking.rowCount) {
       throw new LedgerRequestError("Un remboursement fournisseur ou un ancien paiement de ce chantier est lié à cette facture. Annulez-le avant de détacher la facture.", 409);
     }
-    await unlinkReimbursements(client, workspaceId, actorId, invoiceId);
+    await settleLinkedReimbursements(client, workspaceId, actorId, invoiceId, reimbursements, projectId);
     const proofs = await invoiceProofs(client, workspaceId, invoiceId);
     // The payments stay in the annual ledger. Only their project counterpart disappears.
     await client.query("DELETE FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2", [workspaceId, invoiceId]);
@@ -145,14 +147,14 @@ export async function assignInvoiceProject(client: PoolClient, workspaceId: stri
       [workspaceId, projectId, invoice.building_id],
     );
     if (!target.rowCount) throw new LedgerRequestError("Choisissez un chantier actif du même bien que la facture.", 422);
-    await unlinkReimbursements(client, workspaceId, actorId, invoiceId);
+    await settleLinkedReimbursements(client, workspaceId, actorId, invoiceId, reimbursements, projectId);
     const documents = [invoice.invoice_document_id, ...await invoiceProofs(client, workspaceId, invoiceId)];
     await client.query("UPDATE app.project_movement SET project_id = $3 WHERE workspace_id = $1 AND invoice_id = $2", [workspaceId, invoiceId, projectId]);
     await unshareDocuments(client, workspaceId, documents, projectId);
     await shareDocuments(client, workspaceId, actorId, documents, projectId);
   }
   await appendAuditEvent(client, workspaceId, actorId, "supplier_invoice_project_changed", invoiceId, {
-    previousProjectId: previous[0] ?? null, projectId,
+    previousProjectId: previous[0] ?? null, projectId, linkedReimbursements: reimbursements,
   }, "supplier_invoice");
 }
 
@@ -240,15 +242,40 @@ export async function reimbursableCents(client: PoolClient, workspaceId: string,
   return BigInt(result.rows[0].cents);
 }
 
-/** A reimbursement is money that went from the owner to the mandatary in this project. It stays there, without its invoice. */
-async function unlinkReimbursements(client: PoolClient, workspaceId: string, actorId: string, invoiceId: string) {
-  const unlinked = await client.query<{ id: string; project_id: string }>(
-    `UPDATE app.project_movement SET invoice_id = NULL
-     WHERE workspace_id = $1 AND invoice_id = $2 AND movement_type = 'reimbursement' RETURNING id, project_id`, [workspaceId, invoiceId],
+/**
+ * What happens to the reimbursements to the mandatary linked to an invoice that changes project. They stay in the old project
+ * without their invoice, are deleted, or follow the invoice. The person chooses: each answer is right in some case.
+ */
+export const LINKED_REIMBURSEMENT_CHOICES = ["unlink", "delete", "move"] as const;
+export type LinkedReimbursementChoice = typeof LINKED_REIMBURSEMENT_CHOICES[number];
+
+async function settleLinkedReimbursements(
+  client: PoolClient, workspaceId: string, actorId: string, invoiceId: string, choice: LinkedReimbursementChoice | null, targetProjectId: string | null,
+) {
+  const linked = await client.query<{ id: string; project_id: string; amount_cents: string; occurred_on: string }>(
+    `SELECT id, project_id, amount_cents::text, occurred_on::text FROM app.project_movement
+     WHERE workspace_id = $1 AND invoice_id = $2 AND movement_type = 'reimbursement' ORDER BY id FOR UPDATE`, [workspaceId, invoiceId],
   );
-  for (const movement of unlinked.rows) {
-    await appendAuditEvent(client, workspaceId, actorId, "project_movement_invoice_unlinked", movement.id, {
-      projectId: movement.project_id, invoiceId,
+  if (!linked.rows.length) return;
+  if (!choice) {
+    const totalCents = linked.rows.reduce((total, row) => total + Number(row.amount_cents), 0);
+    throw new LedgerRequestError("Des remboursements au mandataire sont liés à cette facture. Choisissez ce qu’ils deviennent.", 409,
+      { linkedReimbursements: { count: linked.rows.length, totalCents } });
+  }
+  if (choice === "move") {
+    if (!targetProjectId) throw new LedgerRequestError("Une facture détachée n’a pas de chantier où déplacer ses remboursements.", 422);
+    // They follow the invoice with its other movements.
+    return;
+  }
+  const ids = linked.rows.map((row) => row.id);
+  if (choice === "delete") {
+    await client.query("DELETE FROM app.project_movement WHERE workspace_id = $1 AND id = ANY($2::uuid[])", [workspaceId, ids]);
+  } else {
+    await client.query("UPDATE app.project_movement SET invoice_id = NULL WHERE workspace_id = $1 AND id = ANY($2::uuid[])", [workspaceId, ids]);
+  }
+  for (const movement of linked.rows) {
+    await appendAuditEvent(client, workspaceId, actorId, choice === "delete" ? "project_movement_deleted_with_invoice_move" : "project_movement_invoice_unlinked", movement.id, {
+      projectId: movement.project_id, invoiceId, amountCents: movement.amount_cents, occurredOn: movement.occurred_on,
     }, "project_movement");
   }
 }
