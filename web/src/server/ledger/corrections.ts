@@ -26,6 +26,7 @@ export async function cancelInvoicePayment(client: PoolClient, workspaceId: stri
   await requirePaidAboveRefunds(client, workspaceId, invoiceId, payment.amount_cents);
   await client.query("DELETE FROM app.project_movement WHERE workspace_id = $1 AND invoice_payment_id = $2", [workspaceId, paymentId]);
   await client.query("DELETE FROM app.invoice_payment WHERE workspace_id = $1 AND id = $2", [workspaceId, paymentId]);
+  await requireLinkedReimbursementsCovered(client, workspaceId, invoiceId);
   await removeGeneratedEntry(client, workspaceId, payment.financial_entry_id);
   await appendAuditEvent(client, workspaceId, actorId, "invoice_payment_cancelled", paymentId, {
     invoiceId, projectId: payment.project_id, amountCents: payment.amount_cents, paidOn: payment.paid_on,
@@ -42,6 +43,7 @@ export async function changePaymentPayer(client: PoolClient, workspaceId: string
   if (!found.rows[0]) throw new LedgerRequestError("Paiement introuvable pour cette facture.", 404);
   if (found.rows[0].paid_by === paidBy) return;
   await client.query("UPDATE app.invoice_payment SET paid_by = $3 WHERE workspace_id = $1 AND id = $2", [workspaceId, paymentId, paidBy]);
+  await requireLinkedReimbursementsCovered(client, workspaceId, invoiceId);
   await appendAuditEvent(client, workspaceId, actorId, "invoice_payment_payer_changed", paymentId, {
     invoiceId, previousPaidBy: found.rows[0].paid_by, paidBy,
   }, "invoice_payment");
@@ -68,6 +70,7 @@ export async function cancelProjectMovement(client: PoolClient, workspaceId: str
     "DELETE FROM app.project_movement WHERE workspace_id = $1 AND project_id = $2 AND id = $3", [workspaceId, projectId, movementId],
   );
   if (!removed.rowCount) throw new LedgerRequestError("Ce mouvement a déjà été annulé.", 409);
+  if (movement.invoice_id) await requireLinkedReimbursementsCovered(client, workspaceId, movement.invoice_id);
   await removeGeneratedEntry(client, workspaceId, movement.financial_entry_id);
   await appendAuditEvent(client, workspaceId, actorId, "project_movement_cancelled", movementId, {
     projectId, movementType: movement.movement_type, amountCents: movement.amount_cents, occurredOn: movement.occurred_on,
@@ -277,6 +280,15 @@ async function settleLinkedReimbursements(
     await appendAuditEvent(client, workspaceId, actorId, choice === "delete" ? "project_movement_deleted_with_invoice_move" : "project_movement_invoice_unlinked", movement.id, {
       projectId: movement.project_id, invoiceId, amountCents: movement.amount_cents, occurredOn: movement.occurred_on,
     }, "project_movement");
+  }
+}
+
+/** Runs after the change, inside its transaction: the reimbursements linked to an invoice never exceed what the mandatary paid for it. */
+async function requireLinkedReimbursementsCovered(client: PoolClient, workspaceId: string, invoiceId: string) {
+  // Without linked reimbursements a negative figure only means a supplier refund the mandatary kept, which is not this check.
+  const linked = await client.query("SELECT 1 FROM app.project_movement WHERE workspace_id = $1 AND invoice_id = $2 AND movement_type = 'reimbursement' LIMIT 1", [workspaceId, invoiceId]);
+  if (linked.rowCount && await reimbursableCents(client, workspaceId, invoiceId) < BigInt(0)) {
+    throw new LedgerRequestError("Un remboursement au mandataire est lié à ce paiement. Annulez ce remboursement d’abord, puis recommencez.", 409);
   }
 }
 
