@@ -11,6 +11,7 @@ export type Draft<T extends File | null> = { id: string; seed: T };
 type DraftNotice = { kind: "success" | "error"; text: string };
 /** `touched` is set once the person types in the draft. */
 type Entry<T extends File | null> = Draft<T> & { touched: boolean };
+type FormEntry = { form: HTMLFormElement; pending?: Promise<void>; busy?: boolean };
 
 /** What a sub-form gets from its list. */
 export type DraftSlot = {
@@ -73,7 +74,7 @@ export default function DraftList<T extends File | null>({ picker, empty, title,
   const [notices, setNotices] = useState<DraftNotice[]>([]);
   const [savingAll, setSavingAll] = useState(false);
   // A removed draft keeps its entry: a new render passes the form again, and only `drafts` lists what to submit.
-  const forms = useRef(new Map<string, { form: HTMLFormElement; pending?: Promise<void> }>());
+  const forms = useRef(new Map<string, FormEntry>());
 
   const emptyDraft = (seed: T): Entry<T> => ({ id: crypto.randomUUID(), seed, touched: false });
   const keepOne = (next: Entry<T>[]) => next.length || !empty ? next : [emptyDraft(empty.seed)];
@@ -97,10 +98,18 @@ export default function DraftList<T extends File | null>({ picker, empty, title,
   function slot(draft: Entry<T>, name: string): DraftSlot {
     return {
       bind: (submit) => ({
-        ref: (form) => { if (form) forms.current.set(draft.id, { ...forms.current.get(draft.id), form }); },
+        ref: (form) => {
+          if (!form) return;
+          const entry = forms.current.get(draft.id);
+          if (entry) entry.form = form; else forms.current.set(draft.id, { form });
+        },
         onSubmit: (event) => {
+          // A draft already sending is not sent again: "Tout enregistrer" waits for the running save instead.
+          if (forms.current.get(draft.id)?.busy) { event.preventDefault(); return; }
           if (!savingAll) setNotices([]);
-          forms.current.set(draft.id, { form: event.currentTarget, pending: submit(event) });
+          const entry: FormEntry = { form: event.currentTarget, busy: true };
+          entry.pending = submit(event).finally(() => { entry.busy = false; });
+          forms.current.set(draft.id, entry);
         },
         onInput: () => { if (!draft.touched) setDrafts((current) => current.map((item) => item.id === draft.id ? { ...item, touched: true } : item)); },
       }),

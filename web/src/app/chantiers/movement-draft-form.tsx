@@ -51,8 +51,9 @@ export default function MovementDraftForm({ draft: { id, seed: proof }, scope, c
   const hasInvoices = Object.keys(allocations).length > 0;
 
   const { saving, form, feedback } = useDraftSubmit(slot, scope.workspaceId, "Enregistrement impossible.", async (element, confirmDuplicate) => {
-    const storageKey = `compta:project-movement:${scope.projectId}:${id}`;
     const { request, proof: attached } = parseMovementForm(element);
+    // A draft without a file gets a new id after a reload: its attempt is found by what it records instead.
+    const storageKey = `compta:project-movement:${scope.projectId}:${proof ? id : JSON.stringify(request)}`;
     await postMovement(request, attached, scope, storageKey, confirmDuplicate);
     await slot.saved({ kind: "success", text: MOVEMENT_SAVED });
     forgetAttempt(storageKey);
