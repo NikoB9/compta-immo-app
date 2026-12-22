@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { serializeReadableLedgerCsv } from "../../../../packages/domain/src/annual-csv.js";
 import { formatEuroCents } from "../../../../packages/domain/src/money.js";
 import { frenchDate } from "../ledger-format";
-import { requestJson } from "../request-json";
+import { DOCUMENT_TYPES, requestJson, uploadDocument } from "../request-json";
 import AnnualTotals from "./annual-totals";
 import { buildingAddress } from "./building-select";
 import { downloadCsv } from "./download-csv";
@@ -52,15 +52,7 @@ export default function EntriesTab({ entries, ledger }: { entries: Entry[]; ledg
   function attach(entry: Entry, file: File) {
     run(async () => {
       if (!file.size || file.size > MAX_FILE_BYTES) throw new Error("Le fichier doit contenir des données et faire au plus 25 Mio.");
-      const response = await fetch("/api/documents", {
-        method: "POST", body: file, cache: "no-store",
-        headers: {
-          "Content-Type": file.type || "application/octet-stream", "x-workspace-id": workspaceId,
-          "x-entry-reference": entry.id, "x-document-filename": encodeURIComponent(file.name),
-        },
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "L’ajout du document a échoué.");
+      const result = await uploadDocument(file, workspaceId, { "x-entry-reference": entry.id });
       return `Document « ${result.originalFilename} » ajouté à l’écriture.`;
     });
   }
@@ -107,7 +99,7 @@ export default function EntriesTab({ entries, ledger }: { entries: Entry[]; ledg
           {entry.categoryCode && !categories.some((category) => category.code === entry.categoryCode) && <option value={entry.categoryCode}>{entry.categoryCode} (à remplacer)</option>}
           {categories.map((category) => <option key={category.code} value={category.code}>{category.label}</option>)}
         </select></label>
-        <label>Ajouter une facture ou un justificatif<input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" disabled={busy} onChange={(event) => {
+        <label>Ajouter une facture ou un justificatif<input type="file" accept={DOCUMENT_TYPES} disabled={busy} onChange={(event) => {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = "";
           if (file) attach(entry, file);

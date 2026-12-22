@@ -5,7 +5,7 @@ import { formatEuroCents } from "../../../../packages/domain/src/money.js";
 import { describePot, mandateCeilings } from "../../../../packages/domain/src/pot-overview.js";
 import type { reconcileDebours } from "../../../../packages/domain/src/reconcile-debours.js";
 import { frenchDate } from "../ledger-format";
-import { centsInput } from "../request-json";
+import { centsInput, DOCUMENT_TYPES } from "../request-json";
 import InvoiceAllocations, { allocationTotal, checkAll, type AllocationChoice } from "./invoice-allocations";
 import type { Mandate, Movement } from "./project-detail";
 
@@ -46,7 +46,7 @@ function ReimbursementForm({ owed, choices, today, busy, onSubmit }: {
     {choices.length > 0 && <InvoiceAllocations legend="Factures remboursées" suggestion="à rembourser" choices={choices} value={allocations} onChange={setAllocations} />}
     {!linked && <label>Montant remboursé (€)<input name="amount" inputMode="decimal" defaultValue={centsInput(owed)} required /></label>}
     {linked && total !== null && total > owed && <p role="note">Le total coché dépasse les {formatEuroCents(owed)} encore dus : une avance ou un remboursement plus ancien n’a pas été relié à ces factures. Vérifiez les montants avant d’enregistrer.</p>}
-    <label>Preuve du remboursement<input name="proof" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" /></label>
+    <label>Preuve du remboursement<input name="proof" type="file" accept={DOCUMENT_TYPES} /></label>
     <button disabled={busy}>Enregistrer le remboursement</button>
   </form>;
 }
