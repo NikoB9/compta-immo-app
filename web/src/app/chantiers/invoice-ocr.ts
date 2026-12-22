@@ -150,7 +150,16 @@ function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
-export async function extractInvoiceLocally(file: File, onProgress: (message: string) => void): Promise<InvoiceOcrResult> {
+let localQueue: Promise<unknown> = Promise.resolve();
+
+/** Reads one file at a time, so that picking several files does not start one OCR worker each. */
+export function extractInvoiceLocally(file: File, onProgress: (message: string) => void): Promise<InvoiceOcrResult> {
+  const reading = localQueue.then(() => readInvoiceLocally(file, onProgress));
+  localQueue = reading.catch(() => undefined);
+  return reading;
+}
+
+async function readInvoiceLocally(file: File, onProgress: (message: string) => void): Promise<InvoiceOcrResult> {
   if (!file.size || file.size > MAX_FILE_BYTES) throw new Error("Le fichier doit faire entre 1 octet et 25 Mio.");
   if (file.type !== "application/pdf" && !["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
     throw new Error("Formats pris en charge : PDF, JPEG, PNG et WebP.");
