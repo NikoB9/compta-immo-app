@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { formatEuroCents } from "../../../../packages/domain/src/money.js";
 import { InvoiceCorrection, InvoicePayments } from "../invoice-actions";
-import { useInvoiceReader } from "../invoice-reader";
+import { useAiReader, useInvoiceReader } from "../invoice-reader";
 import { frenchDate, reviewStatusLabel } from "../ledger-format";
 import { requestJson } from "../request-json";
 import InvoiceForm from "./invoice-form";
@@ -25,7 +25,7 @@ const invoiceTitle = (invoice: AccountingInvoice) => [invoice.supplierName, invo
 
 export default function InvoicesTab({ invoices, ledger }: { invoices: AccountingInvoice[]; ledger: Ledger }) {
   const { workspaceId, year, busy, loading, run, revision, propertyName } = ledger;
-  const reader = useInvoiceReader(workspaceId);
+  const reader = useInvoiceReader(workspaceId, useAiReader(workspaceId));
   const [adding, setAdding] = useState(false);
   const [open, setOpen] = useState<{ id: string; panel: "pay" | "more" } | null>(null);
   const [deleted, setDeleted] = useState<DeletedInvoice[] | "failed">([]);

@@ -1,24 +1,24 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { extractInvoiceLocally, extractInvoiceWithLiteLLM, invoiceOcrNeedsSecondPass, type InvoiceOcrResult } from "./chantiers/invoice-ocr";
 import { lineAmounts, LinesTotalCheck } from "./invoice-lines";
 import { centsInput, requestJson } from "./request-json";
 
-export type InvoiceReaderFields = { supplierName: string; invoiceNumber: string; invoiceDate: string; total: string };
-const EMPTY_FIELDS: InvoiceReaderFields = { supplierName: "", invoiceNumber: "", invoiceDate: "", total: "" };
+type ReaderFields = { supplierName: string; invoiceNumber: string; invoiceDate: string; total: string };
+const EMPTY_FIELDS: ReaderFields = { supplierName: "", invoiceNumber: "", invoiceDate: "", total: "" };
 
-function fieldsFrom(result: InvoiceOcrResult): InvoiceReaderFields {
+function fieldsFrom(result: InvoiceOcrResult): ReaderFields {
   return { supplierName: result.supplierName, invoiceNumber: result.invoiceNumber, invoiceDate: result.invoiceDate, total: centsInput(result.totalCents) };
 }
 
 /** Replaces only the values that nobody edited since the previous proposal. */
-function merge(current: InvoiceReaderFields, previous: InvoiceReaderFields, next: InvoiceReaderFields): InvoiceReaderFields {
-  const pick = (name: keyof InvoiceReaderFields) => !current[name] || current[name] === previous[name] ? next[name] || current[name] : current[name];
+function merge(current: ReaderFields, previous: ReaderFields, next: ReaderFields): ReaderFields {
+  const pick = (name: keyof ReaderFields) => !current[name] || current[name] === previous[name] ? next[name] || current[name] : current[name];
   return { supplierName: pick("supplierName"), invoiceNumber: pick("invoiceNumber"), invoiceDate: pick("invoiceDate"), total: pick("total") };
 }
 
-type AiState = { available: boolean; mode: "manual" | "automatic" };
+export type AiState = { available: boolean; mode: "manual" | "automatic" };
 const AI_OFF: AiState = { available: false, mode: "manual" };
 
 /** Whether the administrator configured the agent. An unreachable answer counts as "not available". */
@@ -34,9 +34,8 @@ export function useAiReader(workspaceId: string) {
   return state;
 }
 
-/** Reads an invoice file and proposes the form fields. Shared by the accounting and project pages. */
-export function useInvoiceReader(workspaceId: string) {
-  const ai = useAiReader(workspaceId);
+/** Reads an invoice file and proposes the form fields. Shared by the accounting and project pages. `ai` comes from `useAiReader`, asked once per page. */
+export function useInvoiceReader(workspaceId: string, ai: AiState) {
   const [fields, setFields] = useState(EMPTY_FIELDS);
   const [ocr, setOcr] = useState<InvoiceOcrResult | null>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -94,7 +93,7 @@ export function useInvoiceReader(workspaceId: string) {
 
   return {
     ai, fields, ocr, file, busy, progress, message, error, read, readWithAi, reset,
-    setField: (name: keyof InvoiceReaderFields, value: string) => setFields((current) => ({ ...current, [name]: value })),
+    setField: (name: keyof ReaderFields, value: string) => setFields((current) => ({ ...current, [name]: value })),
   };
 }
 
@@ -114,7 +113,22 @@ export function ocrPayload(ocr: InvoiceOcrResult, reviewed: { supplierName: stri
   };
 }
 
-export function InvoiceReaderStatus({ reader }: { reader: ReturnType<typeof useInvoiceReader> }) {
+export type InvoiceReader = ReturnType<typeof useInvoiceReader>;
+
+/** The fields the reader fills. Each page names the total its own way. */
+export function InvoiceReaderFields({ reader, totalLabel }: { reader: InvoiceReader; totalLabel: string }) {
+  const field = (name: keyof ReaderFields) => ({
+    name, value: reader.fields[name], onChange: (event: ChangeEvent<HTMLInputElement>) => reader.setField(name, event.target.value),
+  });
+  return <>
+    <label>Fournisseur<input {...field("supplierName")} required maxLength={300} /></label>
+    <label>Numéro de facture<input {...field("invoiceNumber")} maxLength={120} /></label>
+    <label>Date de facture<input {...field("invoiceDate")} type="date" /></label>
+    <label>{totalLabel}<input {...field("total")} inputMode="decimal" required maxLength={32} /></label>
+  </>;
+}
+
+export function InvoiceReaderStatus({ reader }: { reader: InvoiceReader }) {
   const { ocr } = reader;
   return <>
     {reader.error && <p role="alert" className="ledger-error">{reader.error}</p>}
