@@ -71,11 +71,12 @@ async function mockProject(page: Page, movements: Array<Record<string, unknown>>
     if (pathname === `/api/projects/${project.id}/invoices` && request.method() === "POST") {
       const body = request.postDataJSON();
       requests.push({ path: pathname, body });
+      const id = invoices.some((item) => item.id === "invoice-new") ? `invoice-new-${invoices.length}` : "invoice-new";
       invoices.push({
-        id: "invoice-new", supplierName: body.supplierName, invoiceNumber: body.invoiceNumber || null, invoiceDate: body.invoiceDate || null,
+        id, supplierName: body.supplierName, invoiceNumber: body.invoiceNumber || null, invoiceDate: body.invoiceDate || null,
         totalCents: body.totalCents, documentId: body.documentId, extractionStatus: "needs_review", receipted: body.receipted, lineItems: [],
       });
-      return route.fulfill({ status: 201, json: { id: "invoice-new", replayed: false } });
+      return route.fulfill({ status: 201, json: { id, replayed: false } });
     }
     if (pathname.startsWith(`/api/projects/${project.id}/invoices/`) && request.method() === "PATCH") {
       const body = request.postDataJSON();
@@ -232,8 +233,9 @@ test("an invoice added with its payer is paid at once, and a receipted invoice i
   const movements: Array<Record<string, unknown>> = [];
   const { project, requests } = await mockProject(page, movements);
   await page.goto(`/chantiers?projectId=${project.id}`);
-  const form = page.locator("section[aria-labelledby='add-invoice-title'] form");
-  await form.getByLabel("Fichier facture").setInputFiles({ name: "facture.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgo=", "base64") });
+  const section = page.locator("section[aria-labelledby='add-invoice-title']");
+  const form = section.locator("form");
+  await section.getByLabel("Fichier facture").setInputFiles({ name: "facture.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgo=", "base64") });
   await expect(form.getByRole("button", { name: "Enregistrer la facture" })).toBeEnabled({ timeout: 60_000 });
   await form.getByLabel("Fournisseur").fill("Quincaillerie fictive");
   await form.getByLabel("Date de facture").fill("2026-12-05");
@@ -254,7 +256,63 @@ test("an invoice added with its payer is paid at once, and a receipted invoice i
   await expect(pot).toContainText("Le propriétaire doit 80,00 € au mandataire");
   const movementRows = page.getByRole("region", { name: /^Mouvements/ }).first();
   await expect(movementRows).toContainText("Facture acquittée, vaut preuve");
-  await expect(form.getByLabel("Payée par")).toHaveValue("");
+  // The recorded invoice leaves the block.
+  await expect(form).toHaveCount(0);
+});
+
+const pngFile = (name: string) => ({ name, mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgo=", "base64") });
+
+test("several invoice files give one form each, and all of them are recorded at once", async ({ page }) => {
+  const { project, requests } = await mockProject(page, []);
+  await page.goto(`/chantiers?projectId=${project.id}`);
+  const section = page.locator("section[aria-labelledby='add-invoice-title']");
+  await section.getByLabel("Fichier facture").setInputFiles([pngFile("plomberie.png"), pngFile("peinture.png"), pngFile("erreur.png")]);
+  await expect(section.locator("form")).toHaveCount(3);
+  await section.getByRole("button", { name: "Retirer erreur.png" }).click();
+  await expect(section.getByRole("group", { name: "erreur.png" })).toHaveCount(0);
+
+  for (const [name, supplier, total] of [["plomberie.png", "Plombier fictif", "120,00"], ["peinture.png", "Peintre fictif", "45,50"]]) {
+    const draft = section.getByRole("group", { name });
+    await expect(draft.getByRole("button", { name: "Enregistrer la facture" })).toBeEnabled({ timeout: 60_000 });
+    await draft.getByLabel("Fournisseur").fill(supplier);
+    await draft.getByLabel("Total de la facture").fill(total);
+  }
+  await section.getByRole("button", { name: "Tout enregistrer (2)" }).click();
+
+  await expect(section.locator("form")).toHaveCount(0);
+  await expect(section.getByRole("status")).toContainText("plomberie.png : Facture enregistrée");
+  await expect(section.getByRole("status")).toContainText("peinture.png : Facture enregistrée");
+  expect(requests.filter((request) => request.path.endsWith("/invoices")).map((request) => request.body)).toMatchObject([
+    { supplierName: "Plombier fictif", totalCents: 12_000 }, { supplierName: "Peintre fictif", totalCents: 4_550 },
+  ]);
+  await expect(page.getByRole("heading", { name: "Factures (3)" })).toBeVisible();
+});
+
+test("several proof files give one movement each, with its proof attached", async ({ page }) => {
+  const movements: Array<Record<string, unknown>> = [];
+  const { project, requests } = await mockProject(page, movements);
+  await page.goto(`/chantiers?projectId=${project.id}`);
+  const section = page.locator("section[aria-labelledby='add-movement-title']");
+  // The empty movement nobody typed in gives its place to the files.
+  await section.getByLabel("Justificatifs").setInputFiles([pngFile("virement-1.png"), pngFile("virement-2.png")]);
+  await expect(section.locator("form")).toHaveCount(2);
+  for (const [name, amount] of [["virement-1.png", "100,00"], ["virement-2.png", "30,00"]]) {
+    await section.getByRole("group", { name }).getByLabel("Montant").fill(amount);
+  }
+  await section.getByRole("button", { name: "Tout enregistrer (2)" }).click();
+
+  await expect(section.getByRole("status")).toContainText("virement-2.png : Mouvement enregistré");
+  // One empty movement stays open for the next one.
+  await expect(section.locator("form")).toHaveCount(1);
+  await expect(section.getByRole("group", { name: "Mouvement sans justificatif" })).toBeVisible();
+  expect(movements).toMatchObject([{ movementType: "advance", amountCents: 10_000 }, { movementType: "advance", amountCents: 3_000 }]);
+  expect(movements.every((movement) => movement.evidenceDocumentId)).toBe(true);
+  expect(requests.filter((request) => request.path.endsWith("/debours"))).toHaveLength(2);
+
+  await section.getByRole("button", { name: "Ajouter un mouvement sans justificatif" }).click();
+  await expect(section.locator("form")).toHaveCount(2);
+  await section.getByRole("button", { name: "Retirer Mouvement sans justificatif" }).first().click();
+  await expect(section.locator("form")).toHaveCount(1);
 });
 
 test("two invoices are paid in one movement, then one reimbursement settles both", async ({ page }) => {

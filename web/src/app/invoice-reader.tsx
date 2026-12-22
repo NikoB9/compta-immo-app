@@ -22,7 +22,7 @@ type AiState = { available: boolean; mode: "manual" | "automatic" };
 const AI_OFF: AiState = { available: false, mode: "manual" };
 
 /** Whether the administrator configured the agent. An unreachable answer counts as "not available". */
-function useAiReader(workspaceId: string) {
+export function useAiReader(workspaceId: string) {
   const [state, setState] = useState<AiState>(AI_OFF);
   useEffect(() => {
     if (!workspaceId) return;

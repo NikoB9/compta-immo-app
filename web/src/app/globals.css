@@ -124,6 +124,8 @@ a { color: inherit; text-decoration: none; }
 .invoice-allocations ul { display: grid; gap: .6rem; margin: 0; padding: 0; list-style: none; }
 .invoice-allocations li { display: grid; gap: .35rem; }
 .invoice-allocations p, .invoice-payment-fields p { margin: 0; }
+.draft { margin: 1rem 0; padding-top: .75rem; border-top: 1px solid var(--line); }
+.draft-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; overflow-wrap: anywhere; }
 .search-result { display: flex; justify-content: space-between; align-items: start; gap: 1.25rem; padding: 1rem 0; border-top: 1px solid var(--line); }
 .search-result h3 { margin: 0 0 .4rem; }
 .search-result p { margin: .35rem 0; }

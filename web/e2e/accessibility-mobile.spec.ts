@@ -696,9 +696,9 @@ test("mobile project invoice and OCR review controls stay accessible", async ({ 
   await expect(page.getByRole("link", { name: "justificatif-compta.pdf" })).toHaveAttribute("href", "/api/documents/proof-test");
 
   const invoiceForm = page.getByRole("region", { name: "Ajouter une facture au chantier" });
+  await invoiceForm.getByLabel("Fichier facture").setInputFiles({ name: "facture.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgo=", "base64") });
   await expect(invoiceForm.getByLabel("Fournisseur")).toBeEditable();
-  await expect(invoiceForm.getByLabel("Fichier facture")).toBeVisible();
-  await expect(invoiceForm.getByRole("button", { name: "Enregistrer la facture" })).toBeVisible();
+  await expect(invoiceForm.getByRole("button", { name: "Enregistrer la facture" })).toBeEnabled({ timeout: 60_000 });
 
   const disclosure = page.getByText("1 ligne(s)", { exact: true });
   await disclosure.focus();

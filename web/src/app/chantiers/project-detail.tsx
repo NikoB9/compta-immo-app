@@ -1,25 +1,28 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRefreshOnReturn } from "../use-refresh-on-return";
 import type { FormEvent } from "react";
 import Image from "next/image";
 import { formatEuroCents, parseEuroToCents, parseTaxRate } from "../../../../packages/domain/src/money.js";
 import { extractInvoiceLocally, extractMandateAmountProposal, parseMandateAmountEdit, type MandateAmountProposal } from "./invoice-ocr";
-import { changePayer, InvoiceCorrection, InvoicePayments, InvoiceProjectChange, PAYERS, PayerSelect, type RunAction } from "../invoice-actions";
+import { changePayer, InvoiceCorrection, InvoicePayments, InvoiceProjectChange, PAYERS, type RunAction } from "../invoice-actions";
 import { lineAmountsDiffer } from "../../../../packages/domain/src/invoice-lines.js";
 import { invoiceSettlements, type InvoiceSettlement as Settlement } from "../../../../packages/domain/src/invoice-settlement.js";
-import InvoiceAllocations, { type AllocationChoice, type Allocations } from "./invoice-allocations";
+import type { AllocationChoice } from "./invoice-allocations";
 import { basisLabel, LINE_AMOUNTS_WARNING, LinesTotalCheck, quantityLabel } from "../invoice-lines";
 import InvitationLink, { type CreatedInvitation } from "../invitation-link";
-import { InvoiceReaderStatus, ocrPayload, useInvoiceReader } from "../invoice-reader";
-import DuplicateWarning, { duplicateFrom, isDuplicateConfirmed } from "../duplicate-warning";
+import { useAiReader } from "../invoice-reader";
+import { forgetAttempt } from "../attempt-key";
+import DraftList from "../draft-list";
+import InvoiceDraftForm from "./invoice-draft-form";
+import MovementDraftForm, { INVOICE_ALLOCATIONS, MOVEMENT_SAVED, movementLabel, recordMovement } from "./movement-draft-form";
+import { uploadToProject } from "./project-upload";
 import { frenchDate, localToday } from "../ledger-format";
 import { centsInput, requestJson } from "../request-json";
 import ProjectExportLink from "./project-export-link";
 import PotOverview, { type PotSummary } from "./pot-overview";
 import type { Building, Project, ReusableProfile } from "./project-types";
-import type { DuplicateNotice } from "@/server/ledger/duplicates";
 import type { Invitation } from "@/server/ledger/people";
 
 type InvoiceLine = { id: string; lineNumber: number; description: string; quantity: string | null; unit: string | null; unitPriceCents: number | null; amountBasis: "before_tax" | "after_tax" | "unknown"; taxRateBasisPoints: number | null; taxAmountCents: number | null; lineTotalCents: number | null; sourcePage: number | null; confidence: string | null; source: "native_pdf_text" | "local_ocr" | "litellm" | null; reviewStatus: "needs_review" | "confirmed" | "excluded" };
@@ -49,9 +52,6 @@ export type Mandate = {
   } | null; contentSha256: string | null; yourPartyRole: "mandant" | "mandataire" | null;
   signatures: Array<{ partyRole: "mandant" | "mandataire"; signerEmail: string; signerName: string; signedAt: string; signatureImageDocumentId: string | null }>;
 };
-type MovementFeedback = { source: "pot" | "form"; kind: "success" | "error"; text: string };
-/** The payment recorded with a new invoice has its own key, so a retry finds it instead of paying twice. */
-type InvoiceAttempt = { fingerprint: string; key: string; documentId: string | null; paymentKey: string; proofDocumentId: string | null };
 type MandateData = NonNullable<Mandate["mandateData"]> & { version: 2 };
 type Detail = {
   project: Project;
@@ -70,13 +70,6 @@ function projectDetailUrl(projectId: string, search: string, min: string, max: s
   if (max.trim()) params.set("max", max.trim());
   const suffix = params.toString();
   return `/api/projects/${encodeURIComponent(projectId)}/debours${suffix ? `?${suffix}` : ""}`;
-}
-
-async function fileSha256(file: File) {
-  // Absent outside HTTPS. The server compares the file again after the upload.
-  if (!crypto.subtle) return null;
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function buildingAddress(building: Building | undefined) {
@@ -111,25 +104,6 @@ function optionalEuroInput(value: string) {
   return value.trim() ? parseEuroToCents(value) : null;
 }
 
-const MOVEMENT_TYPES = [
-  { value: "advance", label: "Avance vers le mandataire", effect: "Le propriétaire confie de l’argent au mandataire avant un achat." },
-  { value: "supplier_payment", label: "Paiement fournisseur", effect: "Une facture est payée. Si le mandataire a payé, la dépense utilise le mandat et doit lui être remboursée. Si le propriétaire a payé, le pot ne bouge pas. Le paiement est ajouté au registre annuel à la date indiquée." },
-  { value: "reimbursement", label: "Remboursement au mandataire", effect: "Le propriétaire rend au mandataire ce qu’il a avancé. Cochez les factures concernées pour relier le remboursement à leurs paiements." },
-  { value: "supplier_refund", label: "Remboursement fournisseur", effect: "N’enregistrez ce mouvement que lorsque l’argent a réellement été reçu. Un avoir imputé sur une facture future n’est pas un encaissement et reste à rapprocher séparément. Le remboursement reçu est plafonné aux paiements enregistrés et ajouté au registre à vérifier, sans qualification fiscale automatique." },
-  { value: "return", label: "Restitution au propriétaire", effect: "Le mandataire rend une avance qu’il n’a pas dépensée." },
-];
-
-function movementLabel(type: string) {
-  return MOVEMENT_TYPES.find((item) => item.value === type)?.label ?? type;
-}
-
-/** The movements that cover invoices, which invoices they can cover and the amount proposed for each. */
-const INVOICE_ALLOCATIONS: Partial<Record<string, { legend: string; suggestion: string; cents: (settlement: Settlement) => number; anyInvoice?: true }>> = {
-  supplier_payment: { legend: "Factures payées", suggestion: "reste", cents: (settlement) => settlement.remainingCents },
-  supplier_refund: { legend: "Factures remboursées par le fournisseur", suggestion: "payé", cents: (settlement) => settlement.netPaidCents, anyInvoice: true },
-  reimbursement: { legend: "Factures remboursées au mandataire (facultatif)", suggestion: "à rembourser", cents: (settlement) => settlement.toReimburseCents },
-};
-
 /** Never blocks anything: it tells what is left to collect before the accounts are presented. */
 function proofStatus(movement: Movement) {
   if (movement.evidenceDocumentId) return "Justificatif joint";
@@ -144,6 +118,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
   const projectId = selectedProject.id;
   const workspaceId = selectedProject.workspace_id;
   const canAdd = selectedProject.can_edit && selectedProject.status === "active";
+  const scope = { workspaceId, projectId };
   const [mandantPartyStatus, setMandantPartyStatus] = useState<"individual" | "professional">(profile?.partyStatus ?? "individual");
   const [mandatairePartyStatus, setMandatairePartyStatus] = useState<"individual" | "professional">("individual");
   const [useSavedMandateSignature, setUseSavedMandateSignature] = useState<Record<string, boolean>>({});
@@ -152,22 +127,11 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [movementFeedback, setMovementFeedback] = useState<MovementFeedback | null>(null);
+  const [potFeedback, setPotFeedback] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [invoiceSearch, setInvoiceSearch] = useState("");
   const [invoiceMin, setInvoiceMin] = useState("");
   const [invoiceMax, setInvoiceMax] = useState("");
-  const reader = useInvoiceReader(selectedProject.can_edit ? workspaceId : "");
-  const [movementType, setMovementType] = useState("advance");
-  const [movementAllocations, setMovementAllocations] = useState<Allocations>({});
-  const [movementDate, setMovementDate] = useState(localToday);
-  // The date follows the first checked invoice until the person types one.
-  const [movementDateEdited, setMovementDateEdited] = useState(false);
-  const [movementFormKey, setMovementFormKey] = useState(0);
-  const [invoicePayer, setInvoicePayer] = useState<Movement["paidBy"] | "">("");
-  // Null while the payment date follows the invoice date.
-  const [invoicePaymentDate, setInvoicePaymentDate] = useState<string | null>(null);
-  const [invoiceDuplicate, setInvoiceDuplicate] = useState<DuplicateNotice | null>(null);
-  const [paymentDuplicate, setPaymentDuplicate] = useState<DuplicateNotice | null>(null);
+  const ai = useAiReader(selectedProject.can_edit ? workspaceId : "");
   const [projectInvitations, setProjectInvitations] = useState<ProjectInvitation[]>([]);
   const [inviteEmail, setInviteEmail] = useState("");
   const [createdInvitation, setCreatedInvitation] = useState<CreatedInvitation | null>(null);
@@ -179,8 +143,6 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
   const [mandateOcrProposal, setMandateOcrProposal] = useState<MandateAmountProposal | null>(null);
   const [mandateOcrBusy, setMandateOcrBusy] = useState(false);
   const [mandateOcrMessage, setMandateOcrMessage] = useState("");
-  const projectMovementAttempt = useRef<{ fingerprint: string; key: string; evidenceDocumentId: string | null } | null>(null);
-  const projectInvoiceAttempt = useRef<InvoiceAttempt | null>(null);
   const visibleInvoices = detail?.invoices ?? [];
 
   useEffect(() => {
@@ -216,23 +178,6 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     return () => { active = false; };
   }, [projectId, includeArchivedMandates, selectedProject.can_edit]);
 
-  async function uploadToProject(file: File) {
-    const response = await fetch("/api/documents", {
-      method: "POST",
-      headers: {
-        "Content-Type": file.type || "application/octet-stream",
-        "x-workspace-id": workspaceId,
-        "x-project-id": selectedProject.id,
-        "x-document-filename": encodeURIComponent(file.name),
-      },
-      body: file,
-      cache: "no-store",
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Le document n’a pas été ajouté.");
-    return result.id as string;
-  }
-
   const reloadDetail = async () => setDetail(await requestJson(projectDetailUrl(selectedProject.id, invoiceSearch, invoiceMin, invoiceMax)));
 
   const run: RunAction = (task) => void (async () => {
@@ -244,115 +189,6 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     } catch (cause) { setError(cause instanceof Error ? cause.message : "L’opération n’a pas abouti."); }
     finally { setSaving(false); }
   })();
-
-  async function createInvoice(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    const confirmDuplicate = isDuplicateConfirmed(event);
-    const file = data.get("invoiceFile");
-    if (!(file instanceof File) || !file.size) { setError("Choisissez le fichier de la facture."); return; }
-    let totalCents: number;
-    try { totalCents = parseEuroToCents(String(data.get("total"))); if (totalCents <= 0) throw new RangeError(); }
-    catch { setError("Saisissez le montant positif de la facture, avec deux décimales au maximum."); return; }
-    const paidBy = String(data.get("invoicePaidBy") ?? "");
-    const proof = data.get("paymentProof");
-    const proofFile = paidBy && proof instanceof File && proof.size ? proof : null;
-    const paidInCash = Boolean(paidBy) && data.get("paymentInCash") === "on";
-    if (paidInCash && proofFile) { setError("Ne joignez pas une preuve de virement à un paiement liquide."); return; }
-    const invoiceInput = {
-      projectId: selectedProject.id,
-      supplierName: reader.fields.supplierName.trim(),
-      invoiceNumber: reader.fields.invoiceNumber.trim(),
-      invoiceDate: reader.fields.invoiceDate,
-      totalCents,
-      receipted: data.get("receipted") === "on",
-      file: { name: file.name, size: file.size, lastModified: file.lastModified, type: file.type },
-      payment: paidBy ? {
-        paidBy, paidOn: String(data.get("paymentDate")), paidInCash,
-        proof: proofFile && { name: proofFile.name, size: proofFile.size, lastModified: proofFile.lastModified, type: proofFile.type },
-      } : null,
-    };
-    const fingerprint = JSON.stringify(invoiceInput);
-    const storageKey = `compta:project-invoice:${selectedProject.id}`;
-    if (!projectInvoiceAttempt.current) {
-      try {
-        const saved = sessionStorage.getItem(storageKey);
-        if (saved) projectInvoiceAttempt.current = JSON.parse(saved) as InvoiceAttempt;
-      } catch { /* Storage can be disabled; the in-memory key still protects immediate retries. */ }
-    }
-    if (!projectInvoiceAttempt.current || projectInvoiceAttempt.current.fingerprint !== fingerprint) {
-      projectInvoiceAttempt.current = { fingerprint, key: crypto.randomUUID(), documentId: null, paymentKey: crypto.randomUUID(), proofDocumentId: null };
-    }
-    const attempt = projectInvoiceAttempt.current;
-    const saveAttempt = () => { try { sessionStorage.setItem(storageKey, JSON.stringify(attempt)); } catch { /* The request still uses its in-memory key. */ } };
-    saveAttempt();
-    setSaving(true); setError(""); setMessage(""); setInvoiceDuplicate(null);
-    try {
-      let documentId = attempt.documentId;
-      if (!documentId && !confirmDuplicate) {
-        const { duplicate } = await requestJson<{ duplicate: DuplicateNotice | null }>("/api/accounting/invoices/duplicates", "POST", {
-          workspaceId, supplierName: invoiceInput.supplierName, invoiceNumber: invoiceInput.invoiceNumber, totalCents, sha256: await fileSha256(file),
-        });
-        if (duplicate) { setInvoiceDuplicate(duplicate); return; }
-      }
-      if (!documentId) {
-        documentId = await uploadToProject(file);
-        attempt.documentId = documentId;
-        saveAttempt();
-      }
-      const invoice = await requestJson(`/api/projects/${encodeURIComponent(selectedProject.id)}/invoices`, "POST", {
-        supplierName: invoiceInput.supplierName,
-        invoiceNumber: invoiceInput.invoiceNumber,
-        invoiceDate: invoiceInput.invoiceDate,
-        totalCents,
-        receipted: invoiceInput.receipted,
-        documentId,
-        idempotencyKey: attempt.key,
-        confirmDuplicate,
-      }) as { id: string };
-      if (reader.ocr) {
-        await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/ocr`, "POST", { workspaceId, ...ocrPayload(reader.ocr, invoiceInput) });
-      }
-      // The invoice exists from here on. A failed payment must not send it again.
-      let paymentError = "";
-      if (invoiceInput.payment) {
-        try {
-          if (proofFile && !attempt.proofDocumentId) {
-            attempt.proofDocumentId = await uploadToProject(proofFile);
-            saveAttempt();
-          }
-          await requestJson(`/api/projects/${encodeURIComponent(selectedProject.id)}/debours`, "POST", {
-            type: "supplier_payment",
-            occurredOn: invoiceInput.payment.paidOn,
-            allocations: [{ invoiceId: invoice.id, amountCents: totalCents }],
-            paidBy,
-            paidInCash,
-            note: "",
-            evidenceDocumentId: attempt.proofDocumentId,
-            idempotencyKey: attempt.paymentKey,
-          });
-        } catch (cause) {
-          paymentError = cause instanceof Error ? cause.message : "Le paiement n’a pas abouti.";
-        }
-      }
-      await reloadDetail();
-      projectInvoiceAttempt.current = null;
-      try { sessionStorage.removeItem(storageKey); } catch { /* Ignore unavailable browser storage. */ }
-      form.reset();
-      reader.reset();
-      setInvoicePayer(""); setInvoicePaymentDate(null);
-      if (paymentError) setError(`Facture enregistrée, mais pas son paiement : ${paymentError} Ajoutez le paiement dans « Ajouter un mouvement ».`);
-      else setMessage(invoiceInput.payment
-        ? "Facture et paiement enregistrés. Vérifiez les informations de la facture et ses lignes avant de les confirmer."
-        : "Facture enregistrée. Vérifiez ses informations et ses lignes avant de les confirmer.");
-    } catch (cause) {
-      const duplicate = duplicateFrom(cause);
-      if (duplicate) setInvoiceDuplicate(duplicate);
-      else setError(cause instanceof Error ? cause.message : "Enregistrement de la facture impossible.");
-    }
-    finally { setSaving(false); }
-  }
 
   function saveInvoiceLine(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -418,79 +254,19 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     });
   }
 
-  async function addMovement(event: FormEvent<HTMLFormElement>) {
+  /** The reimbursement form of the pot shows its outcome in the pot. */
+  async function addPotMovement(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    const report = (kind: MovementFeedback["kind"], text: string) => setMovementFeedback({ source: form.dataset.source === "pot" ? "pot" : "form", kind, text });
-    setMovementFeedback(null); setPaymentDuplicate(null);
-    const data = new FormData(form);
-    const type = String(data.get("type"));
-    const invoiceIds = data.getAll("allocationInvoiceId").map(String);
-    if (!invoiceIds.length && (type === "supplier_payment" || type === "supplier_refund")) { report("error", "Cochez la ou les factures concernées."); return; }
-    let amount: { amountCents: number } | { allocations: Array<{ invoiceId: string; amountCents: number }> };
+    const storageKey = `compta:project-movement:${projectId}:pot`;
+    setPotFeedback(null); setSaving(true);
     try {
-      const positive = (value: FormDataEntryValue | null) => { const cents = parseEuroToCents(String(value)); if (cents <= 0) throw new RangeError(); return cents; };
-      amount = invoiceIds.length
-        ? { allocations: invoiceIds.map((invoiceId) => ({ invoiceId, amountCents: positive(data.get(`allocationAmount:${invoiceId}`)) })) }
-        : { amountCents: positive(data.get("amount")) };
-    } catch { report("error", "Saisissez des montants positifs, avec deux décimales au maximum."); return; }
-    const file = data.get("proof");
-    const paidInCash = data.get("paidInCash") === "on";
-    if (paidInCash && file instanceof File && file.size && type !== "supplier_refund") { report("error", "Ne joignez pas une preuve de virement à un paiement liquide."); return; }
-    if (type === "supplier_refund" && (!(file instanceof File) || !file.size)) { report("error", "Joignez un justificatif du remboursement réellement reçu."); return; }
-    const movementRequest = {
-      type,
-      occurredOn: String(data.get("occurredOn")),
-      ...amount,
-      ...(type === "supplier_refund" ? { receivedBy: String(data.get("receivedBy")) } : type === "supplier_payment" ? { paidBy: String(data.get("paidBy")) } : {}),
-      paidInCash,
-      note: String(data.get("note") ?? ""),
-    };
-    const proofFingerprint = file instanceof File && file.size
-      ? { name: file.name, size: file.size, lastModified: file.lastModified, type: file.type }
-      : null;
-    const fingerprint = JSON.stringify({ projectId: selectedProject.id, ...movementRequest, proof: proofFingerprint });
-    const storageKey = `compta:project-movement:${selectedProject.id}`;
-    if (!projectMovementAttempt.current) {
-      try {
-        const saved = sessionStorage.getItem(storageKey);
-        if (saved) projectMovementAttempt.current = JSON.parse(saved) as { fingerprint: string; key: string; evidenceDocumentId: string | null };
-      } catch { /* Storage can be disabled; the in-memory key still protects immediate retries. */ }
-    }
-    if (!projectMovementAttempt.current || projectMovementAttempt.current.fingerprint !== fingerprint) {
-      projectMovementAttempt.current = { fingerprint, key: crypto.randomUUID(), evidenceDocumentId: null };
-    }
-    const attempt = projectMovementAttempt.current;
-    setMessage("");
-    try { sessionStorage.setItem(storageKey, JSON.stringify(attempt)); } catch { /* The request still uses its in-memory key. */ }
-    setSaving(true);
-    try {
-      let evidenceDocumentId = attempt.evidenceDocumentId;
-      if (file instanceof File && file.size && !evidenceDocumentId) {
-        evidenceDocumentId = await uploadToProject(file);
-        attempt.evidenceDocumentId = evidenceDocumentId;
-        try { sessionStorage.setItem(storageKey, JSON.stringify(attempt)); } catch { /* The uploaded document remains attached to this attempt in memory. */ }
-      }
-      await requestJson(`/api/projects/${encodeURIComponent(selectedProject.id)}/debours`, "POST", {
-        ...movementRequest,
-        evidenceDocumentId,
-        idempotencyKey: attempt.key,
-        confirmDuplicate: isDuplicateConfirmed(event),
-      });
+      await recordMovement(form, scope, storageKey, false);
       await reloadDetail();
-      projectMovementAttempt.current = null;
-      try { sessionStorage.removeItem(storageKey); } catch { /* Ignore unavailable browser storage. */ }
+      forgetAttempt(storageKey);
       form.reset();
-      if (form.dataset.source !== "pot") {
-        setMovementType("advance"); setMovementAllocations({}); setMovementDate(localToday()); setMovementDateEdited(false);
-        setMovementFormKey((key) => key + 1);
-      }
-      report("success", "Mouvement enregistré. La situation du pot est à jour.");
-    } catch (cause) {
-      const duplicate = duplicateFrom(cause);
-      if (duplicate) setPaymentDuplicate(duplicate);
-      else report("error", cause instanceof Error ? cause.message : "Enregistrement impossible.");
-    }
+      setPotFeedback({ kind: "success", text: MOVEMENT_SAVED });
+    } catch (cause) { setPotFeedback({ kind: "error", text: cause instanceof Error ? cause.message : "Enregistrement impossible." }); }
     finally { setSaving(false); }
   }
 
@@ -643,7 +419,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     const file = data.get("evidenceFile");
     if (!(file instanceof File) || !file.size) { setError("Choisissez le justificatif à joindre."); return; }
     run(async () => {
-      const evidenceDocumentId = await uploadToProject(file);
+      const evidenceDocumentId = await uploadToProject(file, scope);
       await requestJson(`/api/projects/${encodeURIComponent(selectedProject.id)}/debours`, "PATCH", {
         movementId: String(data.get("movementId")),
         evidenceDocumentId,
@@ -717,8 +493,6 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
     const linked = (detail?.movements ?? []).filter((movement) => movement.movementType === "reimbursement" && movement.invoiceId === invoiceId);
     return { count: linked.length, totalCents: linked.reduce((total, movement) => total + movement.amountCents, 0) };
   };
-  const movementAllocationRule = INVOICE_ALLOCATIONS[movementType];
-  const movementHasInvoices = Object.keys(movementAllocations).length > 0;
 
   function setReceipted(invoice: Invoice, receipted: boolean) {
     run(async () => {
@@ -787,33 +561,15 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
           unpaidCents={detail.allInvoices.reduce((total, invoice) => total + settlementOf(invoice).remainingCents, 0)}
           reimbursable={allocationChoices("reimbursement")}
           canEdit={selectedProject.can_edit} canAdd={canAdd} busy={saving} today={localToday()}
-          feedback={movementFeedback?.source === "pot" ? movementFeedback : null}
-          onMovement={addMovement} onPaidByOwner={(invoiceId, paymentId) => changePayer(invoiceId, workspaceId, paymentId, "owner", run)} />
+          feedback={potFeedback}
+          onMovement={addPotMovement} onPaidByOwner={(invoiceId, paymentId) => changePayer(invoiceId, workspaceId, paymentId, "owner", run)} />
 
         {canAdd && <section className="ledger-panel" aria-labelledby="add-invoice-title">
           <h2 id="add-invoice-title">Ajouter une facture au chantier</h2>
-          <form className="ledger-bar" onSubmit={createInvoice} onChange={() => setInvoiceDuplicate(null)}>
-            <label>Fichier facture<input name="invoiceFile" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={(event) => { void reader.read(event.currentTarget.files?.[0] ?? null); }} required /></label>
-            <label>Fournisseur<input name="supplier" value={reader.fields.supplierName} onChange={(event) => reader.setField("supplierName", event.target.value)} required maxLength={300} /></label>
-            <label>Numéro de facture<input name="invoiceNumber" value={reader.fields.invoiceNumber} onChange={(event) => reader.setField("invoiceNumber", event.target.value)} maxLength={120} /></label>
-            <label>Date de facture<input name="invoiceDate" type="date" value={reader.fields.invoiceDate} onChange={(event) => reader.setField("invoiceDate", event.target.value)} /></label>
-            <label>Total de la facture<input name="total" inputMode="decimal" value={reader.fields.total} onChange={(event) => reader.setField("total", event.target.value)} required /></label>
-            <fieldset className="invoice-payment-fields">
-              <legend>Paiement</legend>
-              <PayerSelect label="Payée par" name="invoicePaidBy" empty={{ label: "Pas encore payée", selectable: true }} value={invoicePayer} onChange={setInvoicePayer} />
-              {invoicePayer && <>
-                <label>Date du paiement<input name="paymentDate" type="date" value={invoicePaymentDate ?? (reader.fields.invoiceDate || localToday())} onChange={(event) => setInvoicePaymentDate(event.target.value)} required /></label>
-                <label className="checkbox-label"><input name="paymentInCash" type="checkbox" /> Paiement en liquide</label>
-                <label>Preuve de virement (facultative)<input name="paymentProof" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" /></label>
-              </>}
-              <label className="checkbox-label"><input name="receipted" type="checkbox" /> Facture acquittée (vaut preuve de paiement)</label>
-              <p>Le paiement couvre le total de la facture. Pour un paiement partiel, laissez « Pas encore payée » et utilisez « Ajouter un mouvement ».</p>
-            </fieldset>
-            <button disabled={saving || reader.busy}>{saving ? "Enregistrement…" : reader.busy ? "Lecture OCR en cours…" : "Enregistrer la facture"}</button>
-            {invoiceDuplicate && <DuplicateWarning workspaceId={workspaceId} duplicate={invoiceDuplicate} busy={saving} onDismiss={() => setInvoiceDuplicate(null)} />}
-          </form>
-          <InvoiceReaderStatus reader={reader} />
-          <p>Choisissez le fichier, les champs se remplissent seuls. Contrôlez-les avant d’enregistrer.</p>
+          <p>Choisissez un ou plusieurs fichiers. Chaque facture a son formulaire, rempli par la lecture du fichier. Contrôlez-le avant d’enregistrer.</p>
+          <DraftList picker={{ label: "Fichier facture (un ou plusieurs)", accept: "application/pdf,image/jpeg,image/png,image/webp" }} fromFile={(file) => file} title={(file) => file.name} onSaved={reloadDetail}>
+            {(draft, slot) => <InvoiceDraftForm draft={draft} scope={scope} slot={slot} />}
+          </DraftList>
         </section>}
 
         <section className="ledger-panel" aria-labelledby="project-invoices-title">
@@ -827,7 +583,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
             <td>{invoice.supplierName}</td><td>{invoice.invoiceNumber || "-"}</td><td>{invoice.invoiceDate ? frenchDate(invoice.invoiceDate) : "-"}</td><td>{formatEuroCents(invoice.totalCents)}</td>
             <td>{invoicePaymentCell(invoice)}</td>
             <td><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">Prévisualiser</a><br /><span>{invoice.extractionStatus === "confirmed" ? "Informations vérifiées" : "Informations à vérifier"}</span>{selectedProject.can_edit && <>{invoice.extractionStatus !== "confirmed" && <><br /><button type="button" className="secondary-button" disabled={saving} onClick={() => confirmInvoiceReview(invoice)}>Confirmer les informations affichées</button></>}<br /><button type="button" className="secondary-button" disabled={saving} onClick={() => deleteProjectInvoice(invoice)}>Supprimer la facture</button>
-              <InvoiceCorrection invoice={invoice} lines={invoice.lineItems} workspaceId={workspaceId} aiAvailable={reader.ai.available} busy={saving} run={run} />
+              <InvoiceCorrection invoice={invoice} lines={invoice.lineItems} workspaceId={workspaceId} aiAvailable={ai.available} busy={saving} run={run} />
               <InvoiceProjectChange invoiceId={invoice.id} workspaceId={workspaceId} projectId={selectedProject.id} linkedReimbursements={linkedReimbursements(invoice.id)} projects={projects.filter((item) => item.building_id === selectedProject.building_id && item.status === "active")} busy={saving} run={run} />
             </>}</td>
             <td><details><summary>{invoice.lineItems.length} ligne(s)</summary>
@@ -860,29 +616,10 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
 
         {canAdd && <section className="ledger-panel" aria-labelledby="add-movement-title">
           <h2 id="add-movement-title">Ajouter un mouvement</h2>
-          {movementFeedback?.source === "form" && <p role={movementFeedback.kind === "error" ? "alert" : "status"} className={movementFeedback.kind === "error" ? "ledger-error" : undefined}>{movementFeedback.text}</p>}
-          <form key={movementFormKey} className="ledger-bar" onSubmit={addMovement} onChange={() => setPaymentDuplicate(null)}>
-            <label>Type<select name="type" value={movementType} onChange={(event) => { setMovementType(event.target.value); setMovementAllocations({}); }}>
-              {MOVEMENT_TYPES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-            </select></label>
-            <label>Date<input name="occurredOn" type="date" value={movementDate} onChange={(event) => { setMovementDate(event.target.value); setMovementDateEdited(true); }} required /></label>
-            {/* With invoices checked, the amount is the sum of their amounts. */}
-            {(!movementAllocationRule || (movementType === "reimbursement" && !movementHasInvoices)) && <label>Montant<input name="amount" inputMode="decimal" required /></label>}
-            {movementAllocationRule && <InvoiceAllocations legend={movementAllocationRule.legend} suggestion={movementAllocationRule.suggestion}
-              choices={allocationChoices(movementType)} value={movementAllocations}
-              onChange={(next, toggled, checked) => {
-                setMovementAllocations(next);
-                // A payment is usually made the day of the invoice.
-                if (checked && movementType === "supplier_payment" && !movementDateEdited && Object.keys(next).length === 1 && toggled.invoiceDate) setMovementDate(toggled.invoiceDate);
-              }} />}
-            <p>{MOVEMENT_TYPES.find((item) => item.value === movementType)?.effect}</p>
-            {movementType === "supplier_refund" ? <PayerSelect label="Remboursement reçu par" name="receivedBy" current="mandatary" /> : movementType === "supplier_payment" && <PayerSelect />}
-            <label>{movementType === "supplier_refund" ? "Justificatif du remboursement reçu" : movementType === "supplier_payment" ? "Preuve de virement ou justificatif (inutile si la facture est acquittée)" : "Preuve de virement ou justificatif"}<input name="proof" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required={movementType === "supplier_refund"} /></label>
-            <label className="checkbox-label"><input name="paidInCash" type="checkbox" /> {movementType === "supplier_refund" ? "Remboursement reçu en espèces" : "Paiement en liquide"}</label>
-            <label>Note<input name="note" maxLength={1000} /></label>
-            <button disabled={saving}>{saving ? "Enregistrement…" : "Ajouter le mouvement"}</button>
-            {paymentDuplicate && <DuplicateWarning workspaceId={workspaceId} duplicate={paymentDuplicate} busy={saving} onDismiss={() => setPaymentDuplicate(null)} />}
-          </form>
+          <DraftList<File | null> picker={{ label: "Justificatifs (un mouvement par fichier)", accept: "application/pdf,image/jpeg,image/png,image/webp" }} fromFile={(file) => file}
+            empty={{ label: "Ajouter un mouvement sans justificatif", seed: null }} title={(proof) => proof?.name ?? "Mouvement sans justificatif"} onSaved={reloadDetail}>
+            {(draft, slot) => <MovementDraftForm draft={draft} scope={scope} choices={allocationChoices} slot={slot} />}
+          </DraftList>
         </section>}
 
         <section className="ledger-panel" aria-labelledby="movements-title">
