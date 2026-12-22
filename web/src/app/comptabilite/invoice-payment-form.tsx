@@ -8,7 +8,7 @@ import DuplicateWarning, { duplicateFrom, isDuplicateConfirmed } from "../duplic
 import { PayerSelect } from "../invoice-actions";
 import { localToday } from "../ledger-format";
 import { centsInput, requestJson } from "../request-json";
-import { attemptKey, forgetAttempt } from "./attempt-key";
+import { attemptKey, forgetAttempt } from "../attempt-key";
 import type { AccountingInvoice, Ledger } from "./ledger-types";
 
 export default function InvoicePaymentForm({ invoice, remainingCents, ledger, onClose }: { invoice: AccountingInvoice; remainingCents: number; ledger: Ledger; onClose: () => void }) {

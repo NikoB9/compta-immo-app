@@ -7,7 +7,7 @@ import type { DuplicateNotice } from "@/server/ledger/duplicates";
 import DuplicateWarning, { duplicateFrom, isDuplicateConfirmed } from "../duplicate-warning";
 import { InvoiceReaderStatus, ocrPayload, type useInvoiceReader } from "../invoice-reader";
 import { requestJson } from "../request-json";
-import { attemptKey, forgetAttempt } from "./attempt-key";
+import { attemptKey, fileFingerprint, forgetAttempt } from "../attempt-key";
 import { BuildingSelect, defaultBuildingId } from "./building-select";
 import type { Ledger } from "./ledger-types";
 
@@ -41,7 +41,7 @@ export default function InvoiceForm({ ledger, reader, onClose }: { ledger: Ledge
       const payload = new FormData();
       for (const [name, value] of Object.entries(fields)) payload.set(name, value);
       payload.set("totalCents", String(totalCents));
-      payload.set("idempotencyKey", attemptKey(storageKey, JSON.stringify([fields, totalCents, file.name, file.size, file.lastModified, file.type])));
+      payload.set("idempotencyKey", attemptKey(storageKey, JSON.stringify([fields, totalCents, fileFingerprint(file)])));
       payload.set("file", file, file.name);
       if (confirmed) payload.set("confirmDuplicate", "true");
       try {
