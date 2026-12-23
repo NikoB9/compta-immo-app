@@ -113,6 +113,31 @@ export function ocrPayload(ocr: InvoiceOcrResult, reviewed: { supplierName: stri
   };
 }
 
+type StoredInvoice = { id: string; documentId: string; supplierName: string; invoiceNumber: string | null; invoiceDate: string | null; totalCents: number };
+
+/**
+ * Opens the stored file of an invoice, reads it again on this device or with the agent, then stores its lines unless `store` is false.
+ * With `keepReviewedLines`, the server leaves the invoice alone once a person confirmed, excluded or edited one of its lines.
+ */
+export async function readStoredInvoice(invoice: StoredInvoice, workspaceId: string, { withAi, store = true, keepReviewedLines = false, onProgress = () => undefined }: {
+  withAi: boolean; store?: boolean; keepReviewedLines?: boolean; onProgress?: (text: string) => void;
+}) {
+  onProgress("Ouverture du document…");
+  const response = await fetch(`/api/documents/${encodeURIComponent(invoice.documentId)}`, { cache: "no-store" });
+  if (!response.ok) throw new Error("Le document d’origine est indisponible.");
+  const blob = await response.blob();
+  const file = new File([blob], "facture", { type: blob.type });
+  if (withAi) onProgress("Lecture par l’agent IA…");
+  const result = withAi ? await extractInvoiceWithLiteLLM(file, workspaceId) : await extractInvoiceLocally(file, onProgress);
+  if (store) {
+    await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/ocr`, "POST", {
+      workspaceId, ...(keepReviewedLines ? { keepReviewedLines: true } : {}),
+      ...ocrPayload(result, { supplierName: invoice.supplierName, invoiceNumber: invoice.invoiceNumber ?? "", invoiceDate: invoice.invoiceDate ?? "", totalCents: invoice.totalCents }),
+    });
+  }
+  return result;
+}
+
 export type InvoiceReader = ReturnType<typeof useInvoiceReader>;
 
 /** The fields the reader fills. Each page names the total its own way. */

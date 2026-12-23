@@ -3,8 +3,7 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { formatEuroCents, parseEuroToCents } from "../../../packages/domain/src/money.js";
-import { extractInvoiceLocally, extractInvoiceWithLiteLLM } from "./chantiers/invoice-ocr";
-import { ocrPayload } from "./invoice-reader";
+import { readStoredInvoice } from "./invoice-reader";
 import { frenchDate } from "./ledger-format";
 import { centsInput, RequestError, requestJson } from "./request-json";
 
@@ -23,21 +22,12 @@ export function InvoiceCorrection({ invoice, lines, workspaceId, aiAvailable, bu
     if (!keepLines && lines.length && !window.confirm(`Relire le document remplace ses ${lines.length} ligne(s), y compris celles que vous avez corrigées ou exclues. Continuer ?`)) return;
     run(async () => {
       try {
-        setProgress("Ouverture du document…");
-        const response = await fetch(`/api/documents/${encodeURIComponent(invoice.documentId)}`, { cache: "no-store" });
-        if (!response.ok) throw new Error("Le document d’origine est indisponible.");
-        const blob = await response.blob();
-        const file = new File([blob], "facture", { type: blob.type });
-        if (withAi) setProgress("Lecture par l’agent IA…");
-        const result = withAi ? await extractInvoiceWithLiteLLM(file, workspaceId) : await extractInvoiceLocally(file, setProgress);
+        const result = await readStoredInvoice(invoice, workspaceId, { withAi, store: !keepLines, onProgress: setProgress });
         setProposal({
           ...invoice, supplierName: result.supplierName || invoice.supplierName, invoiceNumber: result.invoiceNumber || invoice.invoiceNumber,
           invoiceDate: result.invoiceDate || invoice.invoiceDate, totalCents: result.totalCents ?? invoice.totalCents,
         });
         if (keepLines) return "Document relu. Les lignes déjà confirmées sont conservées. Contrôlez les champs proposés, puis enregistrez.";
-        await requestJson(`/api/accounting/invoices/${encodeURIComponent(invoice.id)}/ocr`, "POST", {
-          workspaceId, ...ocrPayload(result, { supplierName: invoice.supplierName, invoiceNumber: invoice.invoiceNumber ?? "", invoiceDate: invoice.invoiceDate ?? "", totalCents: invoice.totalCents }),
-        });
         return `Document relu, ${result.lines.length} ligne(s) détectée(s). Contrôlez les champs proposés dans « Corriger la facture », puis enregistrez.`;
       } finally { setProgress(""); }
     });

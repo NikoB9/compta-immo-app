@@ -3,6 +3,7 @@ import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { RequestBodyError, readUtf8Body } from "@/server/http/request-body";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
+import { REVIEWED_LINE_SQL } from "@/server/ocr/reread-candidates";
 
 import { readLineDetails, type LineDetails } from "../../../../../../../../packages/domain/src/invoice-lines.js";
 
@@ -54,6 +55,13 @@ export async function POST(request: Request, { params }: RouteContext) {
         [workspaceId, invoiceId],
       );
       if (confirmed.rows.length) throw new LedgerRequestError("Des lignes confirmées existent déjà. Corrigez-les sans relancer l’OCR.", 409);
+      // The batch reading also keeps the lines a person excluded or edited. Checked under the invoice lock, as above.
+      if (body.keepReviewedLines === true) {
+        const reviewed = await client.query(
+          `SELECT 1 FROM app.invoice_line_item l WHERE l.workspace_id = $1 AND l.invoice_id = $2 AND ${REVIEWED_LINE_SQL} LIMIT 1`, [workspaceId, invoiceId],
+        );
+        if (reviewed.rows.length) throw new LedgerRequestError("Des lignes de cette facture ont été vérifiées ou corrigées. Elles sont gardées et la facture n’est pas relue.", 409);
+      }
 
       await client.query("DELETE FROM app.invoice_line_item WHERE workspace_id = $1 AND invoice_id = $2", [workspaceId, invoiceId]);
       const run = await client.query<{ id: string }>(

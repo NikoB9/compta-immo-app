@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { requestJson } from "../request-json";
+import BatchInvoiceReading from "./batch-invoice-reading";
 
 type Settings = {
   enabled: boolean; mode: "manual" | "automatic"; baseUrl: string | null; model: string | null; instructions: string | null;
@@ -95,7 +96,7 @@ export default function AiReadingSettings({ workspaceId }: { workspaceId: string
     return "L’agent répond et lit correctement la facture d’essai.";
   });
 
-  return <section className="ledger-panel" aria-labelledby="ai-title">
+  return <><section className="ledger-panel" aria-labelledby="ai-title">
     <h2 id="ai-title">Agent IA de lecture des factures</h2>
     <p>Les factures sont d’abord lues dans le navigateur. L’agent IA prend le relais quand cette lecture est incomplète. Les pages partent alors chez le fournisseur choisi ici.</p>
     {error && <p role="alert" className="ledger-error">{error}</p>}
@@ -131,7 +132,9 @@ export default function AiReadingSettings({ workspaceId }: { workspaceId: string
       </form>
       <button type="button" className="secondary-button" disabled={busy || !settings.available} onClick={() => void test()}>{busy ? "En cours…" : "Tester avec une facture fictive"}</button>
     </>}
-  </section>;
+  </section>
+  {/* Next to the settings, so that it follows them as soon as they are saved. */}
+  {settings && <BatchInvoiceReading workspaceId={workspaceId} settings={settings} />}</>;
 }
 
 function fetchModels(workspaceId: string, provider: Provider, baseUrl: string | null, apiKey: string | null, signal?: AbortSignal) {
