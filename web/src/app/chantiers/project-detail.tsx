@@ -61,6 +61,7 @@ type Detail = {
   allInvoices: Array<Pick<Invoice, "id" | "supplierName" | "invoiceNumber" | "invoiceDate" | "totalCents" | "documentId" | "receipted">>;
   attachments?: Array<{ id: string; filename: string }>;
   documents?: ProjectDocument[];
+  removedDocuments?: ProjectDocument[];
   invoiceCount: number;
   movements: Movement[];
   summary: PotSummary;
@@ -637,7 +638,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
           </tr>)}</tbody></table></div> : <p>Aucun mouvement enregistré pour ce chantier.</p>}
         </section>
 
-        <ProjectDocuments documents={detail.documents ?? []} attachments={detail.attachments ?? []} scope={scope}
+        <ProjectDocuments documents={detail.documents ?? []} removed={detail.removedDocuments ?? []} attachments={detail.attachments ?? []} scope={scope}
           canAdd={canAdd} canEdit={selectedProject.can_edit} onChanged={reloadDetail} />
 
         <section className="ledger-panel" aria-labelledby="project-mandates-title">

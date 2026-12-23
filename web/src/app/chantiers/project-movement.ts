@@ -17,9 +17,12 @@ export type MovementRequest = {
 
 export const CASH_PROOF_ERROR = "Ne joignez pas une preuve de virement à un paiement liquide.";
 
-/** Stores a file among the private documents of the project and returns its id. */
-export async function uploadToProject(file: File, { workspaceId, projectId }: ProjectScope) {
-  return (await uploadDocument(file, workspaceId, { "x-project-id": projectId })).id;
+/**
+ * Stores a file among the private documents of the project and returns its id. `asDocument` shares it in the
+ * Documents section (quote, plan, photo); otherwise it waits for the invoice or the proof that uses it.
+ */
+export async function uploadToProject(file: File, { workspaceId, projectId }: ProjectScope, asDocument = false) {
+  return (await uploadDocument(file, workspaceId, { "x-project-id": projectId, ...(asDocument && { "x-shared-document": "1" }) })).id;
 }
 
 /** Reads the movement a form describes, with its proof. Throws the message to show when the form is not valid. */

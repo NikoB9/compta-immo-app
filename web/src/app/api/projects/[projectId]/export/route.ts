@@ -86,7 +86,7 @@ export async function GET(request: Request, { params }: RouteContext) {
           `SELECT sd.id, sd.object_key, sd.original_filename, sd.media_type, sd.byte_size::text, sd.sha256
            FROM app.stored_document sd
            WHERE EXISTS (
-               SELECT 1 FROM app.project_document pd WHERE pd.project_id = $1 AND pd.document_id = sd.id
+               SELECT 1 FROM app.project_document pd WHERE pd.project_id = $1 AND pd.document_id = sd.id AND pd.removed_at IS NULL
                  AND NOT EXISTS (SELECT 1 FROM app.project_mandate archived_m
                                  WHERE archived_m.project_id = $1 AND archived_m.source_document_id = sd.id AND archived_m.archived_at IS NOT NULL)
              )

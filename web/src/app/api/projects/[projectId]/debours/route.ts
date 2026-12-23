@@ -196,20 +196,22 @@ export async function GET(request: Request, { params }: RouteContext) {
         supplierPayments: rows.filter((row) => row.movementType === "supplier_payment")
           .map((row) => ({ amountCents: row.amountCents, invoiceId: row.invoiceId, paidBy: row.paidBy })),
       });
-      // Invoices, proofs and mandates are listed with their records. A guest does not see who shared a file.
-      const files = await client.query<{ id: string; filename: string; addedAt: string; sharedBy: string | null; accounting: boolean }>(
+      // Invoices, proofs and mandates are listed with their records. A guest does not see who shared a file,
+      // nor the documents taken off the project.
+      const files = await client.query<{ id: string; filename: string; addedAt: string; sharedBy: string | null; accounting: boolean; removedAt: string | null }>(
         `SELECT d.id, d.original_filename AS "filename", pd.created_at AS "addedAt",
-                COALESCE(up.display_name, u.display_name) AS "sharedBy", pd.accounting_attachment AS "accounting"
+                COALESCE(up.display_name, u.display_name) AS "sharedBy", pd.accounting_attachment AS "accounting", pd.removed_at AS "removedAt"
          FROM app.project_document pd JOIN app.stored_document d
            ON d.workspace_id = pd.workspace_id AND d.id = pd.document_id
          LEFT JOIN app.user_account u ON u.id = pd.shared_by
          LEFT JOIN app.user_profile up ON up.user_id = pd.shared_by
-         WHERE pd.workspace_id = $1 AND pd.project_id = $2
-           AND (pd.accounting_attachment OR NOT app_private.project_document_in_use(pd.workspace_id, pd.document_id))
+         WHERE pd.workspace_id = $1 AND pd.project_id = $2 AND (pd.accounting_attachment OR pd.shared_as_document)
          ORDER BY pd.created_at DESC, d.id`, [projectRow.workspace_id, projectId],
       );
       const attachments = files.rows.filter((file) => file.accounting).map(({ id, filename }) => ({ id, filename }));
-      const documents = files.rows.filter((file) => !file.accounting).map(({ id, filename, addedAt, sharedBy }) => ({ id, filename, addedAt, sharedBy }));
+      const shared = files.rows.filter((file) => !file.accounting).map(({ id, filename, addedAt, sharedBy, removedAt }) => ({ id, filename, addedAt, sharedBy, removedAt }));
+      const documents = shared.filter((file) => !file.removedAt);
+      const removedDocuments = shared.filter((file) => file.removedAt);
       const allInvoices = allProjectInvoices.rows.map((invoice) => ({
         id: invoice.id,
         supplierName: invoice.supplier_name,
@@ -219,7 +221,7 @@ export async function GET(request: Request, { params }: RouteContext) {
         documentId: invoice.invoice_document_id,
         receipted: invoice.receipted,
       }));
-      return { project: projectRow, attachments, documents, invoices, allInvoices, invoiceCount: allInvoices.length, movements: rows, summary };
+      return { project: projectRow, attachments, documents, removedDocuments, invoices, allInvoices, invoiceCount: allInvoices.length, movements: rows, summary };
     });
     return json(data);
   } catch (error) {

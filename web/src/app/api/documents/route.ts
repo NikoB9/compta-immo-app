@@ -26,7 +26,9 @@ export async function POST(request: Request) {
     const entryReference = request.headers.get("x-entry-reference");
     const projectId = request.headers.get("x-project-id");
     const encodedFilename = request.headers.get("x-document-filename");
-    if (!workspaceId || (Boolean(entryReference) === Boolean(projectId))) {
+    // Sent by the Documents section only: drafts, proofs and invoices are not shared as project documents.
+    const sharedAsDocument = request.headers.get("x-shared-document") === "1";
+    if (!workspaceId || (Boolean(entryReference) === Boolean(projectId)) || (sharedAsDocument && !projectId)) {
       throw new LedgerRequestError("Indiquez un rattachement à une écriture ou à un chantier.", 422);
     }
     if (entryReference && (entryReference.length > 128 || entryReference.includes("\0"))) {
@@ -88,9 +90,9 @@ export async function POST(request: Request) {
         );
       } else {
         await client.query(
-          `INSERT INTO app.project_document (workspace_id, project_id, document_id, shared_by)
-           VALUES ($1, $2, $3, $4)`,
-          [projectWorkspaceId, projectId, documentId, actorId],
+          `INSERT INTO app.project_document (workspace_id, project_id, document_id, shared_by, shared_as_document)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [projectWorkspaceId, projectId, documentId, actorId, sharedAsDocument],
         );
       }
       await appendAuditEvent(client, ownerWorkspaceId, actorId, "document_uploaded", entryId ?? projectId, {

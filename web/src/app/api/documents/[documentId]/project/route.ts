@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
@@ -44,30 +45,58 @@ export async function POST(request: Request, context: { params: Promise<{ docume
 }
 
 /**
- * Takes a ledger attachment or a document of the project (quote, plan, photo) off the project. The file stays
- * among the private documents. Invoices use their own project route; proofs and mandates stay with their record.
+ * Takes a ledger attachment or a document of the project (quote, plan, photo) off the project. An attachment is
+ * unlinked and stays among the private documents. A document stays with the project, hidden from guests, so the
+ * owner can put it back. Invoices use their own project route; proofs and mandates stay with their record.
  */
 export async function DELETE(request: Request, context: { params: Promise<{ documentId: string }> }) {
   try {
-    const { documentId } = await context.params;
-    const body = await readJsonObject(request);
-    const projectId = body.projectId;
-    if (!isUuid(documentId) || !isUuid(projectId)) throw new LedgerRequestError("Document introuvable.", 404);
-    await withAuthenticatedActor(request, async (client, _identity, actorId) => {
-      const workspaceId = await requireOwnedWorkspace(client, body.workspaceId);
-      const removed = await client.query<{ accounting: boolean }>(
-        `DELETE FROM app.project_document pd WHERE pd.workspace_id = $1 AND pd.document_id = $2 AND pd.project_id = $3
-           AND NOT EXISTS (SELECT 1 FROM app.project_movement m WHERE m.workspace_id = pd.workspace_id AND m.project_id = pd.project_id AND m.evidence_document_id = pd.document_id)
-           AND (pd.accounting_attachment OR NOT app_private.project_document_in_use(pd.workspace_id, pd.document_id))
-         RETURNING pd.accounting_attachment AS accounting`,
+    await withSharedDocument(request, context, async (client, workspaceId, actorId, documentId, projectId) => {
+      if (await setRemoved(client, workspaceId, actorId, documentId, projectId, true)) return;
+      const unlinked = await client.query(
+        `DELETE FROM app.project_document pd WHERE pd.workspace_id = $1 AND pd.document_id = $2 AND pd.project_id = $3 AND pd.accounting_attachment
+           AND NOT EXISTS (SELECT 1 FROM app.project_movement m WHERE m.workspace_id = pd.workspace_id AND m.project_id = pd.project_id AND m.evidence_document_id = pd.document_id)`,
         [workspaceId, documentId, projectId],
       );
-      if (!removed.rows[0]) throw new LedgerRequestError("Ce document sert de facture, de preuve ou de mandat. Il ne peut pas être retiré ici.", 409);
-      await appendAuditEvent(client, workspaceId, actorId, removed.rows[0].accounting ? "accounting_document_unlinked" : "project_document_removed",
-        documentId, { projectId }, "stored_document");
+      if (!unlinked.rowCount) throw new LedgerRequestError("Ce document sert de facture, de preuve ou de mandat. Il ne peut pas être retiré ici.", 409);
+      await appendAuditEvent(client, workspaceId, actorId, "accounting_document_unlinked", documentId, { projectId }, "stored_document");
     });
     return json({ projectId: null });
   } catch (error) {
     return errorResponse(error, "Le document n’a pas pu être retiré.");
   }
+}
+
+/** Puts back a document taken off the project. */
+export async function PATCH(request: Request, context: { params: Promise<{ documentId: string }> }) {
+  try {
+    await withSharedDocument(request, context, async (client, workspaceId, actorId, documentId, projectId) => {
+      if (!await setRemoved(client, workspaceId, actorId, documentId, projectId, false)) throw new LedgerRequestError("Document retiré introuvable.", 404);
+    });
+    return json({ removed: false });
+  } catch (error) {
+    return errorResponse(error, "Le document n’a pas pu être remis.");
+  }
+}
+
+async function withSharedDocument(request: Request, context: { params: Promise<{ documentId: string }> },
+  operation: (client: PoolClient, workspaceId: string, actorId: string, documentId: string, projectId: string) => Promise<void>) {
+  const { documentId } = await context.params;
+  const body = await readJsonObject(request);
+  const projectId = body.projectId;
+  if (!isUuid(documentId) || !isUuid(projectId)) throw new LedgerRequestError("Document introuvable.", 404);
+  await withAuthenticatedActor(request, async (client, _identity, actorId) =>
+    operation(client, await requireOwnedWorkspace(client, body.workspaceId), actorId, documentId, projectId));
+}
+
+/** Takes a shared document off the project or puts it back, and records it. False when there is no such document. */
+async function setRemoved(client: PoolClient, workspaceId: string, actorId: string, documentId: string, projectId: string, removed: boolean) {
+  const changed = await client.query(
+    `UPDATE app.project_document SET removed_at = CASE WHEN $4 THEN now() END
+     WHERE workspace_id = $1 AND document_id = $2 AND project_id = $3 AND shared_as_document AND (removed_at IS NULL) = $4`,
+    [workspaceId, documentId, projectId, removed],
+  );
+  if (!changed.rowCount) return false;
+  await appendAuditEvent(client, workspaceId, actorId, removed ? "project_document_removed" : "project_document_restored", documentId, { projectId }, "stored_document");
+  return true;
 }
