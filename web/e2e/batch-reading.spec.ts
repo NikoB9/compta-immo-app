@@ -30,7 +30,8 @@ async function open(page: Page, refusals: Record<string, number> = {}) {
     return route.fulfill({ json: { invoices: all ? [...invoices, invoice(4)] : invoices, reviewedCount: 2 } });
   });
   await page.route(/\/api\/documents\/document-\d$/, (route) => route.fulfill({ contentType: "image/png", body: png }));
-  await page.route("**/api/ocr/litellm", async (route) => { calls.agent += 1; await gate; return route.fulfill({ json: reading }); });
+  // A reading held while the page reloads answers a request that is gone.
+  await page.route("**/api/ocr/litellm", async (route) => { calls.agent += 1; await gate; return route.fulfill({ json: reading }).catch(() => undefined); });
   await page.route(/\/api\/accounting\/invoices\/invoice-\d\/ocr$/, (route) => {
     const invoiceId = new URL(route.request().url()).pathname.split("/")[4];
     calls.stored.push({ invoiceId, ...route.request().postDataJSON() });
@@ -93,4 +94,67 @@ test("the batch reading stays accessible on a phone", async ({ page }) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   await batch.screenshot({ path: test.info().outputPath("relecture-ia.png") });
+});
+
+/** Holds the agent's answer for the invoice whose document is asked next. */
+function holdOn(page: Page, hold: () => () => void, documentId: string) {
+  let release = () => {};
+  const watch = (request: { url: () => string }) => { if (request.url().endsWith(`/api/documents/${documentId}`)) { release = hold(); page.off("request", watch); } };
+  page.on("request", watch);
+  return () => release();
+}
+
+test("leaving the page stops the reading, and an invoice cut off by a reload is not sent again without asking", async ({ page }) => {
+  const dialogs: string[] = [];
+  let answer = true;
+  page.on("dialog", (dialog) => { dialogs.push(dialog.message()); void (answer ? dialog.accept() : dialog.dismiss()); });
+  const { calls, hold } = await open(page);
+  const batch = page.getByRole("region", { name: "Relire les factures avec l’agent IA" });
+  const release = holdOn(page, hold, "document-2");
+  await batch.getByRole("button", { name: "Lancer la relecture" }).click();
+  await expect(batch.getByText(/Lecture en cours : Fournisseur fictif 2 n° F-2\./)).toBeVisible();
+
+  // Another page of the app: the invoice being read is stored, the next one is not sent.
+  await page.getByRole("navigation", { name: "Navigation principale" }).getByRole("link", { name: "Profil" }).click();
+  await expect(page).toHaveURL(/\/profil$/);
+  release();
+  await expect.poll(() => calls.stored.length).toBe(2);
+  await page.getByRole("navigation", { name: "Navigation principale" }).getByRole("link", { name: "Administration" }).click();
+  await expect(batch.getByRole("status")).toHaveText("Relecture en pause. Elle reprend là où elle s’est arrêtée. 2 factures relues sur 3.");
+  expect(calls.agent).toBe(2);
+
+  // A reload while the third invoice is with the agent: on resuming, it is asked about, and left aside.
+  holdOn(page, hold, "document-3");
+  await batch.getByRole("button", { name: "Reprendre la relecture" }).click();
+  await expect(batch.getByText(/Lecture en cours : Fournisseur fictif 3 n° F-3\./)).toBeVisible();
+  await expect.poll(() => calls.agent).toBe(3);
+  await page.reload();
+  await expect(batch.getByText("La lecture de Fournisseur fictif 3 n° F-3 a été interrompue. Elle vous sera demandée avant d’être renvoyée.")).toBeVisible();
+  answer = false;
+  await batch.getByRole("button", { name: "Reprendre la relecture" }).click();
+  await expect(batch.getByRole("status")).toHaveText("Relecture terminée. 2 factures relues sur 3, 1 erreur.");
+  await expect(batch.getByRole("listitem")).toContainText(["Fournisseur fictif 3 n° F-3Lecture interrompue quand la page a été quittée. Elle n’a pas été renvoyée."]);
+  expect(dialogs.at(-1)).toBe("La lecture de Fournisseur fictif 3 n° F-3 était en cours quand la page a été quittée : l’agent IA l’a peut-être déjà lue et facturée. La renvoyer ? Sinon, elle reste parmi les erreurs.");
+  expect(calls.agent).toBe(3);
+  expect(calls.stored.map(({ invoiceId }) => invoiceId)).toEqual(["invoice-1", "invoice-2"]);
+});
+
+test("a single reading runs per workspace, whatever the number of tabs", async ({ page, context }) => {
+  page.on("dialog", (dialog) => void dialog.accept());
+  const first = await open(page);
+  const release = holdOn(page, first.hold, "document-2");
+  await page.getByRole("region", { name: "Relire les factures avec l’agent IA" }).getByRole("button", { name: "Lancer la relecture" }).click();
+  await expect(page.getByText(/Lecture en cours : Fournisseur fictif 2 n° F-2\./)).toBeVisible();
+
+  const other = await context.newPage();
+  const second = await open(other);
+  const batch = other.getByRole("region", { name: "Relire les factures avec l’agent IA" });
+  await expect(batch.getByRole("status")).toHaveText("Relecture en cours dans un autre onglet. Mettez-la en pause là-bas pour la reprendre ici. 1 facture relue sur 3.");
+  await expect(batch.getByRole("button", { name: "Reprendre la relecture" })).toBeDisabled();
+  await expect(batch.getByRole("button", { name: "Abandonner la relecture" })).toBeDisabled();
+
+  release();
+  await expect(batch.getByRole("status")).toHaveText("Relecture terminée. 3 factures relues sur 3.");
+  expect(second.calls.agent).toBe(0);
+  expect(first.calls.agent).toBe(3);
 });
