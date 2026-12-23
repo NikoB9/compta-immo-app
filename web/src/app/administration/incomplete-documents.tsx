@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { IncompleteDocument } from "@/server/documents/incomplete-documents";
+import DocumentLink from "../document-link";
 import { requestJson } from "../request-json";
 
 /** Files cut at 10 MB by an earlier version. Shows nothing when there are none. */
@@ -23,7 +24,7 @@ export default function IncompleteDocuments({ workspaceId }: { workspaceId: stri
     <h2 id="incomplete-title">Pièces probablement incomplètes, à renvoyer ({documents.length})</h2>
     <p>Une ancienne version du site coupait les fichiers de plus de 10 Mo sans le dire. Ouvrez chaque pièce pour la vérifier. Si elle est coupée, renvoyez le fichier d’origine sous le même nom : elle disparaîtra de cette liste.</p>
     <ul>{documents.map((document) => <li key={document.id}>
-      <a href={`/api/documents/${encodeURIComponent(document.id)}`} target="_blank" rel="noreferrer">{document.filename}</a>, ajoutée le {new Date(document.createdAt).toLocaleDateString("fr-FR")}
+      <DocumentLink id={document.id}>{document.filename}</DocumentLink>, ajoutée le {new Date(document.createdAt).toLocaleDateString("fr-FR")}
     </li>)}</ul>
   </section>;
 }

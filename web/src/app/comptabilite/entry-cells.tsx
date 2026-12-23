@@ -1,5 +1,6 @@
 import { formatEuroCents } from "../../../../packages/domain/src/money.js";
 import { PAYERS } from "../invoice-actions";
+import DocumentLink from "../document-link";
 import { frenchDate, reviewStatusLabel } from "../ledger-format";
 import type { Entry, Ledger } from "./ledger-types";
 
@@ -13,7 +14,7 @@ export function entryCells(entry: Entry, { propertyName, categories }: Pick<Ledg
     date: frenchDate(entry.occurredOn),
     title: <><span>{entryTitle(entry)}</span>
       {entry.paidBy && <small>Payé par {PAYERS[entry.paidBy]}</small>}
-      {(entry.documents ?? []).map((file) => <a key={file.id} href={`/api/documents/${encodeURIComponent(file.id)}`} target="_blank" rel="noreferrer">{file.originalFilename}</a>)}</>,
+      {(entry.documents ?? []).map((file) => <DocumentLink key={file.id} id={file.id}>{file.originalFilename}</DocumentLink>)}</>,
     property: entry.buildingRef ? <>{propertyName(entry.buildingRef)}{entry.unitRef && <small>{entry.unitRef}</small>}</> : "À préciser",
     category: <>{category ?? "Non classée"}<small>{entry.entryType === "income" ? "Recette" : "Dépense"}</small></>,
     status: <>{reviewStatusLabel(entry.reviewStatus)}{entry.reviewStatus === "excluded" && <small>Hors totaux</small>}</>,

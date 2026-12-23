@@ -5,10 +5,10 @@ import { flushSync } from "react-dom";
 import type { DuplicateNotice } from "@/server/ledger/duplicates";
 import { fileFingerprint } from "./attempt-key";
 import DuplicateWarning, { duplicateFrom, isDuplicateConfirmed } from "./duplicate-warning";
+import NoticeList, { type Notice as DraftNotice } from "./notice-list";
 
 /** One sub-form of the list, seeded by its file or by null. A draft picked from a file has the file's fingerprint as id, so a retry after a reload finds its attempt. */
 export type Draft<T extends File | null> = { id: string; seed: T };
-type DraftNotice = { kind: "success" | "error"; text: string };
 /** `touched` is set once the person types in the draft. */
 type Entry<T extends File | null> = Draft<T> & { touched: boolean };
 type FormEntry = { form: HTMLFormElement; pending?: Promise<void>; busy?: boolean };
@@ -140,10 +140,8 @@ export default function DraftList<T extends File | null>({ picker, empty, title,
     invalid.find((form) => form.isConnected)?.reportValidity();
   }
 
-  const successes = notices.filter((notice) => notice.kind === "success");
   return <>
-    {successes.length > 0 && <div role="status">{successes.map((notice, index) => <p key={index}>{notice.text}</p>)}</div>}
-    {notices.filter((notice) => notice.kind === "error").map((notice, index) => <p key={index} role="alert" className="ledger-error">{notice.text}</p>)}
+    <NoticeList notices={notices} />
     <div className="ledger-bar">
       <label>{picker.label}<input type="file" multiple accept={picker.accept}
         onChange={(event) => { addFiles([...event.currentTarget.files ?? []]); event.currentTarget.value = ""; }} /></label>

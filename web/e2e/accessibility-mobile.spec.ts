@@ -605,6 +605,7 @@ async function openMobileProject(page: Page, options: {
     if (pathname === `${projectPath}/debours`) return route.fulfill({ json: {
       project,
       attachments: [{ id: "proof-test", filename: "justificatif-compta.pdf" }],
+      documents: [{ id: "quote-test", filename: "S2H_Devis_fictif_2026-07-26_2807-2026_renovation_deuxieme_etage.pdf", addedAt: "2026-07-26T10:00:00.000Z", sharedBy: "Propriétaire fictif" }],
       invoices: [{
         id: invoice.id,
         supplierName: invoice.supplierName,
@@ -718,6 +719,18 @@ test("mobile project invoice and OCR review controls stay accessible", async ({ 
   await lines.getByRole("button", { name: "Enregistrer", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("Ligne mise à jour");
   await expect(lines.getByRole("cell", { name: "Peinture intérieure satinée blanche" })).toBeVisible();
+});
+
+test("mobile project documents keep long names inside the screen and their controls accessible", async ({ page }) => {
+  await openMobileProject(page);
+  const documents = page.getByRole("region", { name: "Documents du chantier (1)" });
+  await expect(documents.getByRole("link", { name: /S2H_Devis_fictif/ })).toHaveAttribute("href", "/api/documents/quote-test");
+  await expect(documents.getByRole("link", { name: "justificatif-compta.pdf" })).toBeVisible();
+  const tooSmall = await documents.locator("button, input").evaluateAll((elements) => elements
+    .filter((element) => element.getBoundingClientRect().height < 44).map((element) => element.outerHTML.slice(0, 120)));
+  expect(tooSmall).toEqual([]);
+  await expectAccessibleMobileProject(page);
+  await documents.screenshot({ path: test.info().outputPath("documents-chantier.png") });
 });
 
 test("the pot explains its debt and shows the spending of every invoice, listed once", async ({ page }) => {

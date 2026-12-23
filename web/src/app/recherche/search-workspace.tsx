@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { formatEuroCents } from "../../../../packages/domain/src/money.js";
+import DocumentLink from "../document-link";
 import { frenchDate, ledgerUrl, reviewStatusLabel } from "../ledger-format";
 
 type Workspace = { workspace_id: string; workspace_name: string };
@@ -111,7 +112,7 @@ export default function SearchWorkspace() {
           {item.excerpt && <p className="search-excerpt">{item.excerpt.split(/[⟦⟧]/).map((part, index) => index % 2 ? <mark key={index}>{part}</mark> : part)}</p>}
         </div>
         <div className="search-result-actions"><strong>{formatEuroCents(item.amountCents)}</strong>
-          <a className="ledger-link" href={`/api/documents/${encodeURIComponent(item.documentId)}`} target="_blank" rel="noreferrer">Ouvrir {item.filename}</a>
+          <DocumentLink className="ledger-link" id={item.documentId}>Ouvrir {item.filename}</DocumentLink>
           {item.projectId && <a className="ledger-link" href={`/chantiers?projectId=${encodeURIComponent(item.projectId)}`}>Ouvrir le chantier</a>}
           {ownerMode && <a className="ledger-link" href={ledgerUrl({ tab: "factures", year: item.year, row: item.invoiceId, workspaceId })}>Ouvrir dans la comptabilité</a>}
         </div>
@@ -120,7 +121,7 @@ export default function SearchWorkspace() {
         <div><p className="eyebrow">ÉCRITURE · {reviewStatusLabel(item.reviewStatus).toLowerCase()}{item.reviewStatus === "excluded" ? ", non comptée dans les totaux" : ""}</p>
           <h3>{item.description}</h3><p>{item.buildingLabel} · {item.addressLine1}{item.unitRef ? ` · lot ${item.unitRef}` : ""}</p>
           <p>{frenchDate(item.occurredOn)} · {item.entryType === "expense" ? "Dépense" : "Recette"}</p>
-          {item.filename && item.documentId && <a className="ledger-link" href={`/api/documents/${encodeURIComponent(item.documentId)}`} target="_blank" rel="noreferrer">Ouvrir {item.filename}</a>}
+          {item.filename && item.documentId && <DocumentLink className="ledger-link" id={item.documentId}>Ouvrir {item.filename}</DocumentLink>}
         </div>
         <div className="search-result-actions"><strong>{formatEuroCents(item.amountCents)}</strong><a className="ledger-link" href={ledgerUrl({ tab: "ecritures", year: item.year, row: item.entryReference, workspaceId })}>Ouvrir dans la comptabilité</a></div>
       </article>)}

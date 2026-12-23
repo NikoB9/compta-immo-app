@@ -20,6 +20,8 @@ import MovementDraftForm, { INVOICE_ALLOCATIONS, MOVEMENT_SAVED, movementLabel }
 import { parseMovementForm, postMovement, uploadToProject } from "./project-movement";
 import { frenchDate, localToday } from "../ledger-format";
 import { centsInput, DOCUMENT_TYPES, requestJson } from "../request-json";
+import DocumentLink from "../document-link";
+import ProjectDocuments, { type ProjectDocument } from "./project-documents";
 import ProjectExportLink from "./project-export-link";
 import PotOverview, { type PotSummary } from "./pot-overview";
 import type { Building, Project, ReusableProfile } from "./project-types";
@@ -58,6 +60,7 @@ type Detail = {
   invoices: Invoice[];
   allInvoices: Array<Pick<Invoice, "id" | "supplierName" | "invoiceNumber" | "invoiceDate" | "totalCents" | "documentId" | "receipted">>;
   attachments?: Array<{ id: string; filename: string }>;
+  documents?: ProjectDocument[];
   invoiceCount: number;
   movements: Movement[];
   summary: PotSummary;
@@ -538,6 +541,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
           <a href="#debours-balance-title">Pot de débours</a>
           <a href="#project-invoices-title">Factures</a>
           <a href="#movements-title">Mouvements</a>
+          <a href="#project-documents-title">Documents</a>
           <a href="#project-mandates-title">Mandats</a>
           {selectedProject.can_edit && <a href="#project-invitations-title">Accès</a>}
         </nav>
@@ -583,7 +587,7 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
           {visibleInvoices.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="project-invoices-title"><table><thead><tr><th>Fournisseur</th><th>Référence</th><th>Date</th><th>Total</th><th>Paiement</th><th>Document et actions</th><th>Lignes reconnues</th></tr></thead><tbody>{visibleInvoices.map((invoice) => <tr key={invoice.id}>
             <td>{invoice.supplierName}</td><td>{invoice.invoiceNumber || "-"}</td><td>{invoice.invoiceDate ? frenchDate(invoice.invoiceDate) : "-"}</td><td>{formatEuroCents(invoice.totalCents)}</td>
             <td>{invoicePaymentCell(invoice)}</td>
-            <td><a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">Prévisualiser</a><br /><span>{invoice.extractionStatus === "confirmed" ? "Informations vérifiées" : "Informations à vérifier"}</span>{selectedProject.can_edit && <>{invoice.extractionStatus !== "confirmed" && <><br /><button type="button" className="secondary-button" disabled={saving} onClick={() => confirmInvoiceReview(invoice)}>Confirmer les informations affichées</button></>}<br /><button type="button" className="secondary-button" disabled={saving} onClick={() => deleteProjectInvoice(invoice)}>Supprimer la facture</button>
+            <td><DocumentLink id={invoice.documentId}>Prévisualiser</DocumentLink><br /><span>{invoice.extractionStatus === "confirmed" ? "Informations vérifiées" : "Informations à vérifier"}</span>{selectedProject.can_edit && <>{invoice.extractionStatus !== "confirmed" && <><br /><button type="button" className="secondary-button" disabled={saving} onClick={() => confirmInvoiceReview(invoice)}>Confirmer les informations affichées</button></>}<br /><button type="button" className="secondary-button" disabled={saving} onClick={() => deleteProjectInvoice(invoice)}>Supprimer la facture</button>
               <InvoiceCorrection invoice={invoice} lines={invoice.lineItems} workspaceId={workspaceId} aiAvailable={ai.available} busy={saving} run={run} />
               <InvoiceProjectChange invoiceId={invoice.id} workspaceId={workspaceId} projectId={selectedProject.id} linkedReimbursements={linkedReimbursements(invoice.id)} projects={projects.filter((item) => item.building_id === selectedProject.building_id && item.status === "active")} busy={saving} run={run} />
             </>}</td>
@@ -627,18 +631,14 @@ export default function ProjectDetail({ project: selectedProject, projects, buil
           <h2 id="movements-title">Mouvements ({detail.movements.length})</h2>
           {detail.movements.length ? <div className="ledger-table" tabIndex={0} role="region" aria-labelledby="movements-title"><table><thead><tr><th>Date</th><th>Mouvement</th><th>Montant</th><th>Facture / justificatif</th><th>Note</th>{selectedProject.can_edit && <th>Action</th>}</tr></thead><tbody>{detail.movements.map((movement) => <tr key={movement.id}>
             <td>{frenchDate(movement.occurredOn)}</td><td>{movementLabel(movement.movementType)}{movement.paidInCash ? " · liquide" : ""}{movement.movementType === "supplier_payment" ? ` · payé par ${PAYERS[movement.paidBy ?? "other"]}` : ""}{movement.receivedBy ? ` · reçu par ${PAYERS[movement.receivedBy]}` : ""}{movement.movementType === "supplier_refund" && (movement.financialEntryId ? <span> · Inscrit au registre</span> : movement.invoiceId && selectedProject.can_edit ? <><span> · </span><button type="button" className="secondary-button" disabled={saving} onClick={() => reconcileHistoricalRefund(movement.id)}>Rapprocher au registre</button></> : movement.invoiceId ? <span> · À rapprocher par le propriétaire</span> : <span> · Facture à associer</span>)}</td><td>{formatEuroCents(movement.amountCents)}</td>
-            <td>{movement.invoiceId ? `${movement.supplierName ?? "Facture"}${movement.invoiceNumber ? ` · ${movement.invoiceNumber}` : ""}` : "Sans facture liée"}<br /><span>{proofStatus(movement)}</span>{movement.movementType === "supplier_refund" && !movement.invoiceId && selectedProject.can_edit && <form className="ledger-bar" onSubmit={(event) => { event.preventDefault(); const invoiceId = String(new FormData(event.currentTarget).get("invoiceId") ?? ""); if (invoiceId) reconcileHistoricalRefund(movement.id, invoiceId); }}><label>Associer à la facture<select name="invoiceId" defaultValue="" required><option value="">Choisir une facture du chantier</option>{detail.allInvoices.map((invoice) => <option key={invoice.id} value={invoice.id}>{invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""} · {formatEuroCents(invoice.totalCents)}</option>)}</select></label><button disabled={saving || detail.allInvoices.length === 0}>{saving ? "Rapprochement…" : "Associer et rapprocher"}</button></form>}{movement.evidenceDocumentId && <> · <a href={`/api/documents/${encodeURIComponent(movement.evidenceDocumentId)}`} target="_blank" rel="noreferrer">Justificatif</a></>}{movement.invoiceDocumentId && <> · <a href={`/api/documents/${encodeURIComponent(movement.invoiceDocumentId)}`} target="_blank" rel="noreferrer">Facture</a></>}{selectedProject.can_edit && !movement.paidInCash && <div className="ledger-bar"><form onSubmit={(event) => saveMovementEvidence(event)}><input type="hidden" name="movementId" value={movement.id} /><label>{movement.evidenceDocumentId ? "Remplacer le justificatif" : "Ajouter un justificatif"}<input name="evidenceFile" type="file" accept={DOCUMENT_TYPES} required /></label><button disabled={saving}>{saving ? "Enregistrement…" : "Joindre"}</button></form>{movement.evidenceDocumentId && <button type="button" disabled={saving} onClick={() => removeMovementEvidence(movement.id)}>Retirer</button>}</div>}</td>
+            <td>{movement.invoiceId ? `${movement.supplierName ?? "Facture"}${movement.invoiceNumber ? ` · ${movement.invoiceNumber}` : ""}` : "Sans facture liée"}<br /><span>{proofStatus(movement)}</span>{movement.movementType === "supplier_refund" && !movement.invoiceId && selectedProject.can_edit && <form className="ledger-bar" onSubmit={(event) => { event.preventDefault(); const invoiceId = String(new FormData(event.currentTarget).get("invoiceId") ?? ""); if (invoiceId) reconcileHistoricalRefund(movement.id, invoiceId); }}><label>Associer à la facture<select name="invoiceId" defaultValue="" required><option value="">Choisir une facture du chantier</option>{detail.allInvoices.map((invoice) => <option key={invoice.id} value={invoice.id}>{invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""} · {formatEuroCents(invoice.totalCents)}</option>)}</select></label><button disabled={saving || detail.allInvoices.length === 0}>{saving ? "Rapprochement…" : "Associer et rapprocher"}</button></form>}{movement.evidenceDocumentId && <> · <DocumentLink id={movement.evidenceDocumentId}>Justificatif</DocumentLink></>}{movement.invoiceDocumentId && <> · <DocumentLink id={movement.invoiceDocumentId}>Facture</DocumentLink></>}{selectedProject.can_edit && !movement.paidInCash && <div className="ledger-bar"><form onSubmit={(event) => saveMovementEvidence(event)}><input type="hidden" name="movementId" value={movement.id} /><label>{movement.evidenceDocumentId ? "Remplacer le justificatif" : "Ajouter un justificatif"}<input name="evidenceFile" type="file" accept={DOCUMENT_TYPES} required /></label><button disabled={saving}>{saving ? "Enregistrement…" : "Joindre"}</button></form>{movement.evidenceDocumentId && <button type="button" disabled={saving} onClick={() => removeMovementEvidence(movement.id)}>Retirer</button>}</div>}</td>
             <td>{movement.note || "—"}</td>
             {selectedProject.can_edit && <td><button type="button" className="secondary-button" disabled={saving} aria-label={`Annuler le mouvement de ${formatEuroCents(movement.amountCents)} du ${frenchDate(movement.occurredOn)}`} onClick={() => cancelMovement(movement)}>Annuler</button></td>}
           </tr>)}</tbody></table></div> : <p>Aucun mouvement enregistré pour ce chantier.</p>}
         </section>
 
-        {!!detail.attachments?.length && <section className="ledger-panel" aria-labelledby="accounting-attachments">
-            <h2 id="accounting-attachments">Justificatifs de la comptabilité</h2>
-            <ul>{detail.attachments.map((file) => <li key={file.id}>
-              <a href={`/api/documents/${encodeURIComponent(file.id)}`} target="_blank" rel="noreferrer">{file.filename}</a>
-            </li>)}</ul>
-        </section>}
+        <ProjectDocuments documents={detail.documents ?? []} attachments={detail.attachments ?? []} scope={scope}
+          canAdd={canAdd} canEdit={selectedProject.can_edit} onChanged={reloadDetail} />
 
         <section className="ledger-panel" aria-labelledby="project-mandates-title">
           <h2 id="project-mandates-title">Mandats de débours</h2>

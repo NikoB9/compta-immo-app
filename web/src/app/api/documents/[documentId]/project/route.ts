@@ -43,25 +43,31 @@ export async function POST(request: Request, context: { params: Promise<{ docume
   }
 }
 
-/** Stops sharing a ledger attachment with a project. Invoices use their own project route. */
+/**
+ * Takes a ledger attachment or a document of the project (quote, plan, photo) off the project. The file stays
+ * among the private documents. Invoices use their own project route; proofs and mandates stay with their record.
+ */
 export async function DELETE(request: Request, context: { params: Promise<{ documentId: string }> }) {
   try {
     const { documentId } = await context.params;
     const body = await readJsonObject(request);
     const projectId = body.projectId;
-    if (!isUuid(documentId) || !isUuid(projectId)) throw new LedgerRequestError("Justificatif introuvable.", 404);
+    if (!isUuid(documentId) || !isUuid(projectId)) throw new LedgerRequestError("Document introuvable.", 404);
     await withAuthenticatedActor(request, async (client, _identity, actorId) => {
       const workspaceId = await requireOwnedWorkspace(client, body.workspaceId);
-      const removed = await client.query(
-        `DELETE FROM app.project_document pd WHERE pd.workspace_id = $1 AND pd.document_id = $2 AND pd.project_id = $3 AND pd.accounting_attachment
-           AND NOT EXISTS (SELECT 1 FROM app.project_movement m WHERE m.workspace_id = pd.workspace_id AND m.project_id = pd.project_id AND m.evidence_document_id = pd.document_id)`,
+      const removed = await client.query<{ accounting: boolean }>(
+        `DELETE FROM app.project_document pd WHERE pd.workspace_id = $1 AND pd.document_id = $2 AND pd.project_id = $3
+           AND NOT EXISTS (SELECT 1 FROM app.project_movement m WHERE m.workspace_id = pd.workspace_id AND m.project_id = pd.project_id AND m.evidence_document_id = pd.document_id)
+           AND (pd.accounting_attachment OR NOT app_private.project_document_in_use(pd.workspace_id, pd.document_id))
+         RETURNING pd.accounting_attachment AS accounting`,
         [workspaceId, documentId, projectId],
       );
-      if (!removed.rowCount) throw new LedgerRequestError("Ce document appartient au chantier ou sert de preuve à un mouvement. Il ne peut pas être retiré ici.", 409);
-      await appendAuditEvent(client, workspaceId, actorId, "accounting_document_unlinked", documentId, { projectId }, "stored_document");
+      if (!removed.rows[0]) throw new LedgerRequestError("Ce document sert de facture, de preuve ou de mandat. Il ne peut pas être retiré ici.", 409);
+      await appendAuditEvent(client, workspaceId, actorId, removed.rows[0].accounting ? "accounting_document_unlinked" : "project_document_removed",
+        documentId, { projectId }, "stored_document");
     });
     return json({ projectId: null });
   } catch (error) {
-    return errorResponse(error, "Le justificatif n’a pas pu être retiré.");
+    return errorResponse(error, "Le document n’a pas pu être retiré.");
   }
 }

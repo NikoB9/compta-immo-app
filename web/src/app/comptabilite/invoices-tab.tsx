@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { formatEuroCents } from "../../../../packages/domain/src/money.js";
 import { InvoiceCorrection, InvoicePayments } from "../invoice-actions";
 import { useAiReader, useInvoiceReader } from "../invoice-reader";
+import DocumentLink from "../document-link";
 import { frenchDate, reviewStatusLabel } from "../ledger-format";
 import { requestJson } from "../request-json";
 import InvoiceForm from "./invoice-form";
@@ -64,7 +65,7 @@ export default function InvoicesTab({ invoices, ledger }: { invoices: Accounting
     return <RecordRow key={invoice.id} id={invoice.id} columns={COLUMNS} linked={ledger.linkedRow === invoice.id} cells={{
       date: invoice.invoiceDate ? frenchDate(invoice.invoiceDate) : "Sans date",
       title: <><span>{invoice.supplierName}{invoice.invoiceNumber && ` · ${invoice.invoiceNumber}`}</span>
-        <a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a></>,
+        <DocumentLink id={invoice.documentId}>{invoice.filename}</DocumentLink></>,
       property: <>{propertyName(invoice.buildingId)}{invoice.unitRef && <small>{invoice.unitRef}</small>}</>,
       status: <>{remainingCents === 0 ? "Payée" : invoice.paidCents ? `Reste ${formatEuroCents(remainingCents)}` : "À payer"}
         {invoice.refundedCents ? <small>Remboursé {formatEuroCents(invoice.refundedCents)}</small> : null}</>,
@@ -95,7 +96,7 @@ export default function InvoicesTab({ invoices, ledger }: { invoices: Accounting
       <summary>Factures supprimées ({deleted.length})</summary>
       {deleted.length ? <ul>{deleted.map((invoice) => <li key={invoice.id}>
         {invoice.supplierName}{invoice.invoiceNumber ? ` · ${invoice.invoiceNumber}` : ""} · {formatEuroCents(invoice.totalCents)} · {invoice.buildingLabel} · supprimée le {new Date(invoice.deletedAt).toLocaleDateString("fr-FR")}
-        {invoice.invoiceDate ? ` · facture du ${frenchDate(invoice.invoiceDate)}` : ""} · <a href={`/api/documents/${encodeURIComponent(invoice.documentId)}`} target="_blank" rel="noreferrer">{invoice.filename}</a>{" "}
+        {invoice.invoiceDate ? ` · facture du ${frenchDate(invoice.invoiceDate)}` : ""} · <DocumentLink id={invoice.documentId}>{invoice.filename}</DocumentLink>{" "}
         <button type="button" className="secondary-button" disabled={busy} onClick={() => restore(invoice)}>Rétablir</button>
       </li>)}</ul> : <p>Aucune facture supprimée.</p>}
     </details>}
