@@ -12,6 +12,8 @@ const KINDS: Record<ReviewNote["kind"], string> = { omission: "Oubli", input_err
 const STATUSES: Record<ReviewNote["status"], string> = { open: "À traiter", carried_forward: "Reporté sur une déclaration ultérieure", closed: "Classé" };
 
 const day = (value: string) => frenchDate(value.slice(0, 10));
+/** A person who has since left the workspace is no longer named, but the note stays. */
+const author = (name: string | null) => name ?? "une personne retirée de l’espace";
 
 /**
  * The journal of a declared year: what was found after the declaration, without changing the entries that were declared.
@@ -37,7 +39,7 @@ export default function ReviewNotesTab({ notes, entries, invoices, ledger }: { n
       <p className="review-note-body">{note.body}</p>
       {note.entry && <p>Écriture : <a href={ledgerUrl({ tab: "ecritures", year: note.entry.taxYear, row: note.entry.ref, workspaceId: ledger.workspaceId })}>{note.entry.description}</a>{note.entry.taxYear !== ledger.year && ` (${note.entry.taxYear})`}</p>}
       {note.document && <p>Pièce : <DocumentLink id={note.document.id}>{note.document.originalFilename}</DocumentLink></p>}
-      <p><small>Notée par {note.createdBy} le {day(note.createdAt)}{note.updatedAt !== note.createdAt && `, modifiée par ${note.updatedBy} le ${day(note.updatedAt)}`}.</small></p>
+      <p><small>Notée par {author(note.createdBy)} le {day(note.createdAt)}{note.updatedAt !== note.createdAt && `, modifiée par ${author(note.updatedBy)} le ${day(note.updatedAt)}`}.</small></p>
       {editing === note.id
         ? <NoteForm note={note} entries={entries} invoices={invoices} ledger={ledger} onClose={() => setEditing(null)} />
         : <button type="button" className="secondary-button" aria-label={`Modifier la note : ${note.body.slice(0, 60)}`} onClick={() => setEditing(note.id)}>Modifier</button>}

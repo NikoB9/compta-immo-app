@@ -76,4 +76,24 @@ BEGIN
 END $$;
 RESET ROLE;
 
+-- The administrator who changed the note leaves the workspace. The owner no longer sees their account, and still sees
+-- the note with its last author unnamed, as the journal reads it (listReviewNotes in web/src/server/ledger/review-notes.ts).
+DELETE FROM app.workspace_membership WHERE user_id = 'c1000000-0000-4000-8000-000000000004';
+SET LOCAL ROLE app_runtime;
+DO $$
+DECLARE
+  creator text;
+  editor text;
+BEGIN
+  PERFORM set_config('app.actor_user_id', 'c1000000-0000-4000-8000-000000000001', true);
+  IF EXISTS (SELECT 1 FROM app.user_account WHERE id = 'c1000000-0000-4000-8000-000000000004') THEN RAISE EXCEPTION 'a former administrator stays visible'; END IF;
+  SELECT c.display_name, u.display_name INTO STRICT creator, editor
+    FROM app.accounting_review_note n
+    LEFT JOIN app.user_account c ON c.id = n.created_by
+    LEFT JOIN app.user_account u ON u.id = n.updated_by
+    WHERE n.workspace_id = 'c2000000-0000-4000-8000-000000000001' AND n.tax_year = 2024;
+  IF creator IS DISTINCT FROM 'Owner' OR editor IS NOT NULL THEN RAISE EXCEPTION 'authors read as % and %', creator, editor; END IF;
+END $$;
+RESET ROLE;
+
 ROLLBACK;

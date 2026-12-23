@@ -13,7 +13,8 @@ export type ReviewNote = {
   id: string; taxYear: number; kind: ReviewNoteKind; body: string; amountCents: number | null; status: ReviewNoteStatus;
   entry: { ref: string; taxYear: number; description: string } | null;
   document: { id: string; originalFilename: string } | null;
-  createdBy: string; createdAt: string; updatedBy: string; updatedAt: string;
+  /** Null once the author is no longer in a workspace the reader owns: the user row is then hidden from the reader. */
+  createdBy: string | null; createdAt: string; updatedBy: string | null; updatedAt: string;
 };
 
 type NoteFields = { kind: ReviewNoteKind; body: string; amountCents: number | null; entryRef: string | null; documentId: string | null; status: ReviewNoteStatus };
@@ -43,8 +44,8 @@ export async function listReviewNotes(client: PoolClient, workspaceId: string, y
      FROM app.accounting_review_note n
      LEFT JOIN app.financial_entry e ON e.workspace_id = n.workspace_id AND e.id = n.entry_id
      LEFT JOIN app.stored_document d ON d.workspace_id = n.workspace_id AND d.id = n.document_id
-     JOIN app.user_account creator ON creator.id = n.created_by
-     JOIN app.user_account editor ON editor.id = n.updated_by
+     LEFT JOIN app.user_account creator ON creator.id = n.created_by
+     LEFT JOIN app.user_account editor ON editor.id = n.updated_by
      WHERE n.workspace_id = $1 AND n.tax_year = $2
      ORDER BY n.status = 'open' DESC, n.created_at DESC`, [workspaceId, year],
   );

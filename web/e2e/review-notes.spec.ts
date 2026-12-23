@@ -12,12 +12,12 @@ const entry = {
 };
 const existing = {
   id: "note-1", taxYear: 2024, kind: "omission", body: "Ticket de caisse fictif retrouvé après la déclaration.", amountCents: 1_250, status: "open",
-  entry: null, document: null, createdBy: "Propriétaire fictif", createdAt: "2026-12-01T10:00:00.000Z", updatedBy: "Propriétaire fictif", updatedAt: "2026-12-01T10:00:00.000Z",
+  entry: null, document: null, createdBy: "Propriétaire fictif" as string | null, createdAt: "2026-12-01T10:00:00.000Z", updatedBy: "Propriétaire fictif" as string | null, updatedAt: "2026-12-01T10:00:00.000Z",
 };
 
-async function open(page: Page) {
+async function open(page: Page, note: Partial<typeof existing> = {}) {
   const sent: Array<{ method: string; path: string; body: Record<string, unknown> }> = [];
-  const notes = [structuredClone(existing)];
+  const notes = [{ ...structuredClone(existing), ...note }];
   await page.route("**/api/**", (route) => {
     const request = route.request();
     const { pathname, searchParams } = new URL(request.url());
@@ -88,4 +88,11 @@ test("the review journal stays readable and accessible on a phone", async ({ pag
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze()).violations).toEqual([]);
   await panel.screenshot({ path: test.info().outputPath("revue-compta.png") });
+});
+
+test("a note stays in the journal once its author has left the workspace", async ({ page }) => {
+  await open(page, { createdBy: null, updatedBy: null, updatedAt: "2026-12-02T10:00:00.000Z" });
+  const panel = page.locator("#panel-revue");
+  await expect(panel.getByText(existing.body)).toBeVisible();
+  await expect(panel.getByText("Notée par une personne retirée de l’espace le 01/12/2026, modifiée par une personne retirée de l’espace le 02/12/2026.")).toBeVisible();
 });
