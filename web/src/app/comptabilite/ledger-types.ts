@@ -1,4 +1,5 @@
 import type { InvoicePayment, RunAction } from "../invoice-actions";
+export type { ReviewNote } from "@/server/ledger/review-notes";
 
 type Attachment = { id: string; originalFilename: string; invoiceId?: string | null; projectId?: string | null };
 export type Entry = {

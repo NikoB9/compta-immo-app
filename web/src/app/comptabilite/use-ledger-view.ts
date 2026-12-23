@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react";
 import type { LedgerTab } from "../ledger-format";
 
 export const LEDGER_TABS: Array<{ id: LedgerTab; label: string }> = [
-  { id: "ecritures", label: "Écritures" }, { id: "factures", label: "Factures" }, { id: "reglages", label: "Réglages" },
+  { id: "ecritures", label: "Écritures" }, { id: "factures", label: "Factures" }, { id: "revue", label: "Revue" }, { id: "reglages", label: "Réglages" },
 ];
 
 export function isLedgerYear(text: string | null): text is string {

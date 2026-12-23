@@ -13,7 +13,7 @@ export function localToday() {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-export type LedgerTab = "ecritures" | "factures" | "reglages";
+export type LedgerTab = "ecritures" | "factures" | "revue" | "reglages";
 
 /** @param row identifier of the entry or invoice to show on arrival */
 export function ledgerUrl({ tab, year, row, workspaceId }: { tab: LedgerTab; year: number; row?: string; workspaceId?: string }) {

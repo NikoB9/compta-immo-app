@@ -49,6 +49,10 @@ Run `infra/postgres/ops/grant_runtime_session_access.sql` as the database owner,
 The outstanding operational checks above are prerequisites for declaring the service ready for broader production use. They do not change the application's rule that tax qualification must be reviewed by a person.
 
 
+## Accounting review notes
+
+Tax years 2024 and 2025 were declared and their entries must keep matching the declaration. The app has no flag that marks a year as declared, and nothing blocks a change to one: the rule is kept by the owner. What is found later on a declared year goes into the "Revue" tab of the yearly ledger (`app.accounting_review_note`, migration 0040) instead of a change to its entries: an omission, an input error, or a gap between the documents and the declaration. A note holds the year, its kind, the text, an optional amount, an optional link to a ledger entry and to a stored document, and what became of it (to handle, carried to a later declaration, closed). The tab shows how many notes are still to handle. Like the ledger, notes belong to the owner and administrators (`owns_workspace`); a project guest reads none. A note is written in the name of the person signed in, changed with the same check, never deleted, and each creation or change is an audit event. Cancelling a payment still deletes its generated entry; a note linked to it keeps its text and loses only the link.
+
 ## Invoice document storage
 
 Invoice bytes are stored only on the operator-mounted absolute PRIVATE_DOCUMENTS_DIR path (example: /var/lib/compta-immo/documents), using opaque workspace/document UUID paths. The upload endpoint accepts PDF, JPEG, PNG, and WebP files up to 25 MiB after signature checks. PostgreSQL stores metadata, the original display filename, size, and SHA-256 digest. Preview rechecks authorization, size, and digest and responds with private no-store headers. The path must be outside the source checkout and must never be copied to GitHub.

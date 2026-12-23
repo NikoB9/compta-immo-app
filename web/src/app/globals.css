@@ -280,3 +280,8 @@ h2 { margin: 0; font-size: 25px; line-height: 1.2; letter-spacing: -.045em; font
   padding: 0.75rem;
   border-radius: 0.5rem;
 }
+.ledger-bar > label.wide-field { flex-basis: 100%; }
+.review-notes { margin: .5rem 0; padding: 0; list-style: none; }
+.review-notes li { padding: .75rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.review-notes p { margin: .25rem 0; }
+.review-note-body { white-space: pre-line; }

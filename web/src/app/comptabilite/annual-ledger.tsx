@@ -7,22 +7,24 @@ import { buildingAddress } from "./building-select";
 import EntriesTab from "./entries-tab";
 import InvoicesTab from "./invoices-tab";
 import LedgerTabs from "./ledger-tabs";
-import type { AccountingInvoice, Category, Entry, Ledger, Session } from "./ledger-types";
+import type { AccountingInvoice, Category, Entry, Ledger, ReviewNote, Session } from "./ledger-types";
 import { focusRow } from "./record-table";
+import ReviewNotesTab from "./review-notes-tab";
 import SettingsTab from "./settings-tab";
 import { isLedgerYear, useLedgerView } from "./use-ledger-view";
 
-type YearData = { entries: Entry[]; invoices: AccountingInvoice[]; categories: Category[] };
-const EMPTY: YearData = { entries: [], invoices: [], categories: [] };
+type YearData = { entries: Entry[]; invoices: AccountingInvoice[]; categories: Category[]; notes: ReviewNote[] };
+const EMPTY: YearData = { entries: [], invoices: [], categories: [], notes: [] };
 
 async function loadYear(workspaceId: string, year: number, signal?: AbortSignal): Promise<YearData> {
   const scope = `workspaceId=${encodeURIComponent(workspaceId)}`;
-  const [entries, invoices, categories] = await Promise.all([
+  const [entries, invoices, categories, notes] = await Promise.all([
     requestJson<Entry[]>(`/api/accounting/entries?${scope}&year=${year}`, "GET", undefined, signal),
     requestJson<AccountingInvoice[]>(`/api/accounting/invoices?${scope}&year=${year}`, "GET", undefined, signal),
     requestJson<Category[]>(`/api/accounting/categories?${scope}`, "GET", undefined, signal),
+    requestJson<ReviewNote[]>(`/api/accounting/review-notes?${scope}&year=${year}`, "GET", undefined, signal),
   ]);
-  return { entries, invoices, categories };
+  return { entries, invoices, categories, notes };
 }
 
 /** A button that gets disabled or removed loses the focus. It returns to the button, else to its row, else to the open tab. */
@@ -132,7 +134,7 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
         {buildings.filter((building) => building.active || used.has(building.building_id)).map((building) => <option key={building.building_id} value={building.building_id}>{buildingAddress(building)}</option>)}
       </select></label>
     </div>
-    <LedgerTabs current={view.tab} onSelect={(tab) => { setFeedback(null); if (tab !== view.tab) view.update({ onglet: tab }, "pushState"); }} />
+    <LedgerTabs current={view.tab} counts={{ revue: data.notes.filter((note) => note.status === "open").length }} onSelect={(tab) => { setFeedback(null); if (tab !== view.tab) view.update({ onglet: tab }, "pushState"); }} />
     <div className="ledger-feedback">
       {feedback?.kind === "error" && <p role="alert" className="ledger-error">{feedback.text}</p>}
       <p role="status">{busy ? "Enregistrement…" : feedback?.kind === "done" ? feedback.text : ""}</p>
@@ -143,6 +145,9 @@ export default function AnnualLedger({ initialYear }: { initialYear: number }) {
     </div>
     <div role="tabpanel" id="panel-factures" aria-labelledby="tab-factures" hidden={view.tab !== "factures"}>
       <InvoicesTab key={workspaceId} invoices={data.invoices.filter((invoice) => shown(invoice.buildingId))} ledger={ledger} />
+    </div>
+    <div role="tabpanel" id="panel-revue" aria-labelledby="tab-revue" hidden={view.tab !== "revue"}>
+      <ReviewNotesTab key={key} notes={data.notes} entries={data.entries} invoices={data.invoices} ledger={ledger} />
     </div>
     <div role="tabpanel" id="panel-reglages" aria-labelledby="tab-reglages" hidden={view.tab !== "reglages"}>
       <SettingsTab key={key} yearEntries={data.entries} ledger={ledger} />

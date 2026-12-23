@@ -73,6 +73,7 @@ async function mockAccountingApi(page: Page) {
     if (pathname === "/api/accounting/entries") return json([]);
     if (pathname === "/api/accounting/invoices") return json([invoice]);
     if (pathname === "/api/accounting/categories") return json([]);
+    if (pathname === "/api/accounting/review-notes") return json([]);
     if (pathname === "/api/accounting/tax-profiles") return json(null);
     return route.fulfill({ status: 404, contentType: "application/json", body: "{}" });
   });
@@ -141,7 +142,7 @@ test("share a ledger attachment without creating a payment and refresh on return
 test("mobile accounting controls and disclosures meet the 44 px target", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await mockAccountingApi(page);
-  for (const tab of ["ecritures", "factures", "reglages"]) {
+  for (const tab of ["ecritures", "factures", "revue", "reglages"]) {
     await page.goto(`/comptabilite?onglet=${tab}`);
     await expect(page.getByRole("tabpanel")).toBeVisible();
     if (tab === "factures") await page.getByRole("button", { name: /^Payer/ }).click();
@@ -212,7 +213,7 @@ test("deleted invoices stay available after reload and can be restored explicitl
 test("accounting page has no WCAG 2.2 A/AA violations on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await mockAccountingApi(page);
-  for (const tab of ["ecritures", "factures", "reglages"]) {
+  for (const tab of ["ecritures", "factures", "revue", "reglages"]) {
     await page.goto(`/comptabilite?onglet=${tab}`);
     await expect(page.getByRole("tabpanel")).toBeVisible();
     if (tab === "factures") await page.getByRole("button", { name: /^Plus d’actions/ }).click();
