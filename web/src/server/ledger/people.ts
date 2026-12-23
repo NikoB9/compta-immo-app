@@ -14,8 +14,8 @@ export type Invitation = {
 export type Account = {
   id: string; email: string; displayName: string; active: boolean; createdAt: string; lastSeenAt: string | null;
   role: "owner" | "administrator" | null; hasProfile: boolean; canAdminister: boolean;
-  /** An administrator may prepare the profile until the person first comes in. */
-  awaitsFirstVisit: boolean; projects: Array<{ id: string; name: string }>;
+  /** Until the person first comes in, the viewer may prepare their profile and signature when `canPrepare`. */
+  awaitsFirstVisit: boolean; canPrepare: boolean; projects: Array<{ id: string; name: string }>;
 };
 
 export async function listPeople(client: PoolClient, workspaceId: string) {
@@ -24,7 +24,7 @@ export async function listPeople(client: PoolClient, workspaceId: string) {
     `SELECT u.id, u.email, COALESCE(up.display_name, u.display_name) AS "displayName", u.active,
             u.created_at AS "createdAt", u.last_seen_at AS "lastSeenAt", wm.role,
             (up.user_id IS NOT NULL) AS "hasProfile", app_private.administers_user(u.id) AS "canAdminister",
-            app_private.awaits_first_visit(u.id) AS "awaitsFirstVisit",
+            app_private.awaits_first_visit(u.id) AS "awaitsFirstVisit", app_private.prepares_user(u.id) AS "canPrepare",
             COALESCE((SELECT json_agg(json_build_object('id', p.id, 'name', p.name) ORDER BY p.name)
               FROM app.project_membership pm JOIN app.construction_project p ON p.id = pm.project_id
               WHERE pm.user_id = u.id AND p.workspace_id = $1), '[]'::json) AS projects
@@ -35,7 +35,7 @@ export async function listPeople(client: PoolClient, workspaceId: string) {
         OR EXISTS (SELECT 1 FROM app.project_membership pm JOIN app.construction_project p ON p.id = pm.project_id
           WHERE pm.user_id = u.id AND p.workspace_id = $1)
         OR EXISTS (SELECT 1 FROM app.project_invitation i JOIN app.construction_project p ON p.id = i.project_id
-          WHERE i.accepted_user_id = u.id AND p.workspace_id = $1)
+          WHERE (i.accepted_user_id = u.id OR i.prepared_user_id = u.id) AND p.workspace_id = $1)
      ORDER BY wm.role DESC NULLS LAST, lower(COALESCE(up.display_name, u.display_name))`, [workspaceId],
   );
   const invitations = await client.query<Invitation>(
@@ -58,7 +58,7 @@ export async function readHistory(client: PoolClient, workspaceId: string, userI
      LEFT JOIN app.construction_project p ON p.workspace_id = e.workspace_id
        AND p.id::text = COALESCE(e.details->>'projectId', CASE WHEN e.entity_type = 'construction_project' THEN e.entity_id::text END)
      WHERE e.workspace_id = $1 AND (e.actor_user_id = $2 OR e.details->>'userId' = $2::text
-       OR (e.entity_type = 'project_invitation' AND e.entity_id IN (SELECT i.id FROM app.project_invitation i WHERE i.accepted_user_id = $2)))
+       OR (e.entity_type = 'project_invitation' AND e.entity_id IN (SELECT i.id FROM app.project_invitation i WHERE i.accepted_user_id = $2 OR i.prepared_user_id = $2)))
      ORDER BY e.occurred_at DESC, e.id LIMIT 30`, [workspaceId, userId],
   );
   return events.rows;
@@ -70,18 +70,22 @@ export async function requireAdministeredUser(client: PoolClient, userId: string
     "SELECT app_private.administers_user(id) AS allowed FROM app.user_account WHERE id = $1", [userId],
   );
   if (!found.rows[0]) throw new LedgerRequestError("Utilisateur introuvable.", 404);
-  if (!found.rows[0].allowed) {
-    throw new LedgerRequestError("Ce compte ne peut pas être modifié ici : c’est le vôtre, celui d’un propriétaire, ou il dépend aussi d’un autre espace.", 409);
-  }
+  if (!found.rows[0].allowed) throw new LedgerRequestError(NOT_ADMINISTERED, 409);
 }
+
+const NOT_ADMINISTERED = "Ce compte ne peut pas être modifié ici : c’est le vôtre, celui d’un propriétaire, ou il dépend aussi d’un autre espace.";
 
 /** An administrator prepares a profile until the person first comes in. Afterwards the profile is theirs alone. */
 export async function requirePreparableUser(client: PoolClient, userId: string) {
-  await requireAdministeredUser(client, userId);
-  const found = await client.query<{ awaits: boolean }>("SELECT app_private.awaits_first_visit($1) AS awaits", [userId]);
+  const found = await client.query<{ allowed: boolean; awaits: boolean }>(
+    "SELECT app_private.prepares_user(id) AS allowed, app_private.awaits_first_visit(id) AS awaits FROM app.user_account WHERE id = $1", [userId],
+  );
+  if (!found.rows[0]) throw new LedgerRequestError("Utilisateur introuvable.", 404);
+  if (found.rows[0].allowed) return;
   if (!found.rows[0].awaits) {
     throw new LedgerRequestError("Cette personne s’est déjà connectée : son profil et sa signature lui appartiennent. Vous ne pouvez plus les modifier.", 409);
   }
+  throw new LedgerRequestError(NOT_ADMINISTERED, 409);
 }
 
 export async function setUserActive(client: PoolClient, workspaceId: string, actorId: string, userId: string, active: boolean) {

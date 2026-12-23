@@ -7,7 +7,7 @@ import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } f
 export const runtime = "nodejs";
 type RouteContext = { params: Promise<{ projectId: string; invitationId: string }> };
 
-/** Creates the account of a pending invitation, so that its profile can be prepared before the person comes in. */
+/** Creates the account of a pending invitation, alone, so that its profile can be prepared. Access still comes with the acceptance. */
 export async function POST(request: Request, { params }: RouteContext) {
   try {
     const { projectId, invitationId } = await params;
@@ -22,7 +22,7 @@ export async function POST(request: Request, { params }: RouteContext) {
     }), 201);
   } catch (error) {
     return errorResponse(error, "Le compte n’a pas pu être préparé.", {
-      P0002: ["Invitation en attente introuvable. Renouvelez-la si elle a expiré.", 404],
+      P0002: ["Invitation en attente introuvable : elle a expiré, ou cette personne est déjà venue et son profil lui appartient.", 404],
       "23505": ["Cette adresse a déjà un compte. S’il figure dans la liste des utilisateurs, préparez son profil depuis sa fiche.", 409],
     });
   }

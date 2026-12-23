@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import sharp from "sharp";
 import AxeBuilder from "@axe-core/playwright";
 
 const session = {
@@ -14,16 +15,16 @@ const session = {
   }],
 };
 const date = "2026-12-01T10:00:00.000Z";
-const guest = { id: "guest", email: "guest@example.invalid", displayName: "Invité fictif", active: true, createdAt: date, lastSeenAt: date, role: null, hasProfile: true, canAdminister: true, awaitsFirstVisit: false, projects: [{ id: "kitchen", name: "Cuisine fictive" }] };
+const guest = { id: "guest", email: "guest@example.invalid", displayName: "Invité fictif", active: true, createdAt: date, lastSeenAt: date, role: null, hasProfile: true, canAdminister: true, awaitsFirstVisit: false, canPrepare: false, projects: [{ id: "kitchen", name: "Cuisine fictive" }] };
 const invitation = { id: "invitation", projectId: "bath", projectName: "Salle de bain fictive", email: "new@example.invalid", userId: null, status: "opened", createdAt: date, expiresAt: "2027-01-01T10:00:00.000Z", openedAt: date, acceptedAt: null };
 const unconfigured = { enabled: true, mode: "manual", baseUrl: null, model: null, instructions: null, hasOwnKey: false, canStoreKey: true, server: null, available: false, reason: "Aucun agent IA n’est configuré.", effective: null };
 
-async function openAdministration(page: Page, incomplete: unknown[] = [], others: unknown[] = []) {
+async function openAdministration(page: Page, incomplete: unknown[] = [], others: unknown[] = [], invitations: unknown[] = [invitation]) {
   const sent: unknown[] = [];
   let active = true;
   await page.route("**/api/**", (route) => route.fulfill({ status: 404, json: {} }));
   await page.route("**/api/auth/session", (route) => route.fulfill({ json: session }));
-  await page.route("**/api/admin/users?*", (route) => route.fulfill({ json: { accounts: [{ ...guest, active }, ...others], invitations: [invitation] } }));
+  await page.route("**/api/admin/users?*", (route) => route.fulfill({ json: { accounts: [{ ...guest, active }, ...others], invitations } }));
   await page.route("**/api/admin/users/guest*", (route) => {
     if (route.request().method() !== "PATCH") return route.fulfill({ json: { profile: null, history: [] } });
     const body = route.request().postDataJSON() as { active: boolean };
@@ -143,10 +144,14 @@ test("project creation comes before the choice of the displayed project", async 
 test("the profile of a person who never came in is prepared, then left to them once they come in", async ({ page }) => {
   page.on("dialog", (dialog) => dialog.accept());
   await page.setViewportSize({ width: 320, height: 740 });
-  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2cAAAAASUVORK5CYII=", "base64");
-  const artisan = { ...guest, id: "artisan", email: "artisan@example.invalid", displayName: "artisan", lastSeenAt: null, hasProfile: false, awaitsFirstVisit: true };
+  // A signature drawn in dark ink, so that the preview shows it.
+  const png = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="480" height="160"><path d="M20 120 C80 20 120 150 170 70 S260 20 300 110 S400 60 460 40" fill="none" stroke="#1d3557" stroke-width="6" stroke-linecap="round"/></svg>`)).png().toBuffer();
+  // Prepared from a pending invitation: no project, no administration of the account, only the profile.
+  const artisan = { ...guest, id: "artisan", email: "artisan@example.invalid", displayName: "artisan", lastSeenAt: null, hasProfile: false,
+    canAdminister: false, awaitsFirstVisit: true, canPrepare: true, projects: [] };
   const sent: Array<{ method: string; path: string; body?: unknown }> = [];
-  await openAdministration(page, [], [artisan]);
+  await openAdministration(page, [], [artisan], [{ ...invitation, status: "pending", openedAt: null },
+    { ...invitation, id: "opened", email: "came@example.invalid", status: "opened" }]);
   await page.route("**/api/projects/bath/invitations/invitation", (route) => {
     sent.push({ method: route.request().method(), path: new URL(route.request().url()).pathname });
     return route.fulfill({ status: 201, json: { userId: "prepared" } });
@@ -170,11 +175,18 @@ test("the profile of a person who never came in is prepared, then left to them o
   // A pending invitation gets its account, so that its profile can be prepared.
   await page.getByRole("button", { name: "Préparer le profil de new@example.invalid" }).click();
   await expect(page.getByRole("status")).toContainText("Compte créé pour new@example.invalid");
+  await expect(page.getByRole("status")).toContainText("sans accès au chantier avant l’acceptation de l’invitation");
   expect(sent).toEqual([{ method: "POST", path: "/api/projects/bath/invitations/invitation" }]);
+  // Someone already let in by Cloudflare Access has come: their profile is theirs to fill.
+  await expect(page.getByRole("button", { name: "Préparer le profil de came@example.invalid" })).toHaveCount(0);
 
   const sheet = page.locator("details.user-sheet").filter({ hasText: "artisan@example.invalid" });
+  await expect(sheet.locator("summary").first()).toContainText("Profil à préparer, accès à l’acceptation de l’invitation");
   await sheet.getByText("artisan@example.invalid").click();
   await expect(sheet.getByText("Cette personne n’est pas encore venue")).toBeVisible();
+  // The access still comes with the invitation only.
+  await expect(sheet.getByText("l’accès sera donné quand cette personne acceptera son invitation")).toBeVisible();
+  await expect(sheet.getByRole("button", { name: /Donner l’accès|Suspendre le compte|Nommer administrateur/ })).toHaveCount(0);
   await sheet.getByLabel("Nom affiché").fill("Artisan fictif");
   await sheet.getByLabel("Adresse", { exact: true }).fill("3 rue fictive");
   await sheet.getByLabel("Code postal").fill("00000");
@@ -191,7 +203,9 @@ test("the profile of a person who never came in is prepared, then left to them o
   const image = sheet.getByRole("region", { name: "Image de signature de artisan" });
   await image.getByLabel("Ajouter une image").setInputFiles({ name: "signature.png", mimeType: "image/png", buffer: png });
   await image.getByRole("button", { name: "Enregistrer l’image" }).click();
-  await expect(image.getByRole("img", { name: "Aperçu de l’image de signature de artisan" })).toBeVisible();
+  const preview = image.getByRole("img", { name: "Aperçu de l’image de signature de artisan" });
+  await expect(preview).toBeVisible();
+  await expect.poll(() => preview.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth)).toBe(480);
   expect(sent).toContainEqual({ method: "PUT", path: "/api/admin/users/artisan/signature?workspaceId=workspace-test" });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);

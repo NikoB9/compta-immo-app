@@ -20,8 +20,11 @@ const ACTIONS: Record<string, string> = {
 
 function accountState(account: Account) {
   if (!account.active) return "Suspendu";
-  if (!account.role && !account.projects.length) return "Aucun accès";
-  if (account.awaitsFirstVisit) return account.hasProfile ? "Profil préparé, première visite attendue" : "Première visite attendue";
+  const access = Boolean(account.role || account.projects.length);
+  if (account.awaitsFirstVisit) {
+    return `${account.hasProfile ? "Profil préparé" : "Profil à préparer"}, ${access ? "première visite attendue" : "accès à l’acceptation de l’invitation"}`;
+  }
+  if (!access) return "Aucun accès";
   if (!account.lastSeenAt) return "Aucune visite enregistrée";
   return account.hasProfile ? "Actif" : "Actif, profil à compléter";
 }
@@ -34,7 +37,9 @@ export default function UserSheet({ account, workspaceId, viewerRole, invitation
   const [error, setError] = useState("");
   const url = `/api/admin/users/${encodeURIComponent(account.id)}`;
   const available = projects.filter((project) => !account.projects.some((item) => item.id === project.id));
-  const prepare = account.awaitsFirstVisit;
+  const prepare = account.canPrepare;
+  // An account prepared from an invitation only gets its access by accepting it.
+  const preparedOnly = prepare && !account.canAdminister;
 
   async function load() {
     try { setDetails(await requestJson<Details>(`${url}?workspaceId=${encodeURIComponent(workspaceId)}`)); setError(""); }
@@ -88,15 +93,15 @@ export default function UserSheet({ account, workspaceId, viewerRole, invitation
         <button type="button" className="secondary-button" disabled={busy} aria-label={`Retirer ${account.displayName} du chantier ${project.name}`} onClick={() => void change(async () => {
           await requestJson(`/api/projects/${encodeURIComponent(project.id)}/members/${encodeURIComponent(account.id)}`, "DELETE");
           return `Accès au chantier ${project.name} retiré.`;
-        })}>Retirer</button></li>)}</ul> : <p>Aucun chantier.</p>}
-      {available.length > 0 && <form className="ledger-bar" onSubmit={addProject}>
+        })}>Retirer</button></li>)}</ul> : <p>{preparedOnly ? "Aucun chantier : l’accès sera donné quand cette personne acceptera son invitation." : "Aucun chantier."}</p>}
+      {available.length > 0 && !preparedOnly && <form className="ledger-bar" onSubmit={addProject}>
         <label>Ajouter un chantier<select name="projectId" required>{available.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
         <button disabled={busy}>Donner l’accès</button>
       </form>}
     </>}
 
-    {account.canAdminister ? <>
-      <div className="ledger-bar">
+    {account.canAdminister || prepare ? <>
+      {account.canAdminister && <div className="ledger-bar">
         {viewerRole === "owner" && <button type="button" className="secondary-button" disabled={busy} onClick={() => {
           const administrator = account.role !== "administrator";
           if (administrator && !window.confirm(`Nommer ${account.displayName} administrateur ? Cette personne verra et modifiera toute la comptabilité et tous les chantiers de l’espace.`)) return;
@@ -106,7 +111,7 @@ export default function UserSheet({ account, workspaceId, viewerRole, invitation
           if (account.active && !window.confirm(`Suspendre ${account.displayName} ? Cette personne ne pourra plus entrer. Ses accès et son profil sont conservés.`)) return;
           void update({ active: !account.active }, account.active ? `Accès de ${account.displayName} suspendu.` : `Accès de ${account.displayName} rétabli.`);
         }}>{account.active ? "Suspendre le compte" : "Réactiver le compte"}</button>
-      </div>
+      </div>}
       <h3>Profil</h3>
       {details ? <>
         <p>{prepare

@@ -74,6 +74,7 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 END $$;
 
+
 -- A profile is prepared by the administrator until the person first comes in, then it is theirs alone.
 RESET ROLE;
 INSERT INTO app.user_account (id, email, display_name, last_seen_at) VALUES
@@ -82,16 +83,19 @@ INSERT INTO app.project_membership (project_id, user_id) VALUES ('a4000000-0000-
 INSERT INTO app.user_profile (user_id, display_name) VALUES ('a1000000-0000-4000-8000-000000000008', 'Visited');
 INSERT INTO app.user_signature_asset (user_id, object_key, media_type, byte_size, sha256) VALUES ('a1000000-0000-4000-8000-000000000008',
   'profiles/a1000000-0000-4000-8000-000000000008/a9000000-0000-4000-8000-000000000001', 'image/png', 10, repeat('a', 64));
-INSERT INTO app.project_invitation (id, project_id, email, token_hash, invited_by, expires_at)
+INSERT INTO app.project_invitation (id, project_id, email, token_hash, invited_by, expires_at, opened_at)
 SELECT ('a5000000-0000-4000-8000-00000000000' || n)::uuid, 'a4000000-0000-4000-8000-000000000001', email, repeat(n::text, 64),
-  'a1000000-0000-4000-8000-000000000001', now() + interval '1 day'
-FROM (VALUES (1, 'Artisan@Admin.example.test'), (2, 'stranger@admin.example.test')) AS t(n, email);
+  'a1000000-0000-4000-8000-000000000001', now() + interval '1 day', opened
+FROM (VALUES (1, 'Artisan@Admin.example.test', NULL::timestamptz), (2, 'stranger@admin.example.test', NULL),
+  (3, 'opened@admin.example.test', now()), (4, 'revoked@admin.example.test', NULL)) AS t(n, email, opened);
 
 SET LOCAL ROLE app_runtime;
 DO $$
 DECLARE
   changed integer;
   prepared uuid;
+  dropped uuid;
+  account uuid;
 BEGIN
   PERFORM set_config('app.actor_user_id', 'a1000000-0000-4000-8000-000000000001', true);
   -- The guest has never come in: the owner writes their profile and signature.
@@ -115,26 +119,75 @@ BEGIN
     RAISE EXCEPTION 'owner replaced the signature of a person who came in';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 
-  -- A pending invitation gets an account the owner then administers. An existing account is not taken over.
+  -- A pending invitation gets an account whose profile and signature the owner prepares, and nothing else:
+  -- no project, no direct access, no sign-in until the invitation is accepted.
   prepared := app_private.prepare_invited_account('a5000000-0000-4000-8000-000000000001');
-  IF NOT app_private.administers_user(prepared) OR NOT app_private.awaits_first_visit(prepared)
+  IF NOT app_private.prepares_user(prepared) OR NOT app_private.awaits_first_visit(prepared)
      OR (SELECT email FROM app.user_account WHERE id = prepared) IS DISTINCT FROM 'artisan@admin.example.test' THEN
-    RAISE EXCEPTION 'the prepared account is not administered';
+    RAISE EXCEPTION 'the owner cannot prepare the account';
   END IF;
+  IF EXISTS (SELECT 1 FROM app.project_membership WHERE user_id = prepared) THEN RAISE EXCEPTION 'preparing gave access to the project'; END IF;
+  IF app_private.resolve_user_id_for_email('artisan@admin.example.test') IS NOT NULL THEN RAISE EXCEPTION 'a prepared account signs in'; END IF;
   INSERT INTO app.user_profile (user_id, display_name) VALUES (prepared, 'Artisan');
+  INSERT INTO app.user_signature_asset (user_id, object_key, media_type, byte_size, sha256) VALUES (prepared,
+    'profiles/' || prepared || '/a9000000-0000-4000-8000-000000000004', 'image/png', 10, repeat('d', 64));
+  -- The preview of the prepared signature reads it back.
+  IF NOT EXISTS (SELECT 1 FROM app.user_signature_asset WHERE user_id = prepared) THEN RAISE EXCEPTION 'owner cannot read the prepared signature'; END IF;
+  BEGIN
+    INSERT INTO app.project_membership (project_id, user_id) VALUES ('a4000000-0000-4000-8000-000000000001', prepared);
+    RAISE EXCEPTION 'a prepared account received direct access';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN
     PERFORM app_private.prepare_invited_account('a5000000-0000-4000-8000-000000000002');
     RAISE EXCEPTION 'an existing account was taken over';
   EXCEPTION WHEN unique_violation THEN NULL; END;
+  -- Someone who already came in through Cloudflare Access is not prepared for.
+  BEGIN
+    PERFORM app_private.prepare_invited_account('a5000000-0000-4000-8000-000000000003');
+    RAISE EXCEPTION 'an opened invitation was prepared';
+  EXCEPTION WHEN no_data_found THEN NULL; END;
 
-  -- Only someone who owns the workspace prepares an account.
+  -- Revoking the invitation of a prepared account works as before: the link no longer gives access.
+  dropped := app_private.prepare_invited_account('a5000000-0000-4000-8000-000000000004');
+  UPDATE app.project_invitation SET revoked_at = now() WHERE id = 'a5000000-0000-4000-8000-000000000004';
+  BEGIN
+    PERFORM app_private.accept_project_invitation(repeat('4', 64), 'revoked@admin.example.test');
+    RAISE EXCEPTION 'a revoked invitation was accepted';
+  EXCEPTION WHEN no_data_found THEN NULL; END;
+  IF app_private.resolve_user_id_for_email('revoked@admin.example.test') IS NOT NULL THEN RAISE EXCEPTION 'a revoked prepared account signs in'; END IF;
+
+  -- Only someone who owns the workspace prepares an account, and nobody else learns anything about it.
   PERFORM set_config('app.actor_user_id', 'a1000000-0000-4000-8000-000000000003', true);
   BEGIN
     PERFORM app_private.prepare_invited_account('a5000000-0000-4000-8000-000000000002');
     RAISE EXCEPTION 'a guest prepared an account';
   EXCEPTION WHEN no_data_found THEN NULL; END;
+  IF app_private.awaits_first_visit(prepared) OR app_private.prepares_user(prepared) THEN RAISE EXCEPTION 'a guest learns about a prepared account'; END IF;
+  PERFORM set_config('app.actor_user_id', 'a1000000-0000-4000-8000-000000000006', true);
+  IF app_private.awaits_first_visit('a1000000-0000-4000-8000-000000000003') THEN RAISE EXCEPTION 'another workspace learns about a guest'; END IF;
+
+  -- Even acting under its own identity, a prepared account sees no project.
+  FOREACH account IN ARRAY ARRAY[prepared, dropped] LOOP
+    PERFORM set_config('app.actor_user_id', account::text, true);
+    IF EXISTS (SELECT 1 FROM app.construction_project) THEN RAISE EXCEPTION 'a prepared account sees a project'; END IF;
+  END LOOP;
+
+  -- Accepting the invitation gives the access, records the acceptance and hands the profile over.
+  IF (SELECT user_id FROM app_private.accept_project_invitation(repeat('1', 64), 'artisan@admin.example.test')) IS DISTINCT FROM prepared THEN
+    RAISE EXCEPTION 'the invitation was not accepted by the prepared account';
+  END IF;
+  IF app_private.resolve_user_id_for_email('artisan@admin.example.test') IS DISTINCT FROM prepared THEN RAISE EXCEPTION 'the accepted account cannot sign in'; END IF;
+  PERFORM set_config('app.actor_user_id', prepared::text, true);
+  IF NOT EXISTS (SELECT 1 FROM app.construction_project WHERE id = 'a4000000-0000-4000-8000-000000000001') THEN RAISE EXCEPTION 'the accepted account sees no project'; END IF;
+  PERFORM set_config('app.actor_user_id', 'a1000000-0000-4000-8000-000000000001', true);
+  IF (SELECT accepted_user_id FROM app.project_invitation WHERE id = 'a5000000-0000-4000-8000-000000000001') IS DISTINCT FROM prepared THEN
+    RAISE EXCEPTION 'the acceptance was not recorded';
+  END IF;
+  UPDATE app.user_profile SET display_name = 'Owner again' WHERE user_id = prepared; GET DIAGNOSTICS changed = ROW_COUNT;
+  IF changed <> 0 OR app_private.awaits_first_visit(prepared) THEN RAISE EXCEPTION 'owner changed a profile after the acceptance'; END IF;
 
   -- After their first visit, the person changes their own profile and the owner no longer can.
+  PERFORM set_config('app.actor_user_id', 'a1000000-0000-4000-8000-000000000003', true);
   UPDATE app.user_profile SET display_name = 'Mine' WHERE user_id = 'a1000000-0000-4000-8000-000000000003'; GET DIAGNOSTICS changed = ROW_COUNT;
   IF changed <> 1 THEN RAISE EXCEPTION 'a person could not change their own profile'; END IF;
   PERFORM app_private.note_visit();
