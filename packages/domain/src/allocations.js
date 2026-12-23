@@ -3,6 +3,9 @@ import { formatEuroCents } from "./money.js";
 /** At most this many parts for one entry. */
 export const MAX_ALLOCATIONS = 20;
 
+/** What a category code may hold in a part. Neither « : » nor « | », so that the parts fit in one cell of the backup. */
+export const ALLOCATION_CATEGORY_CODE = /^[A-Za-z0-9_-]{1,80}$/u;
+
 /**
  * @typedef {{ categoryCode: string, categoryLabel?: string | null, amountCents: number }} Allocation
  */
@@ -38,8 +41,36 @@ export function allocationProblem(totalCents, parts) {
 }
 
 /**
- * The rows a split entry stands for, one per category, for category totals and exports. Each row keeps the entry,
- * with the amount and the category of its part, and an identifier ending with « #n ». An entry without parts is kept as it is.
+ * The parts of a split entry in one cell of the re-importable backup: `code:cents|code:cents`, in the order of the
+ * split. An entry without parts gives an empty cell.
+ *
+ * @param {Array<{ categoryCode: string, amountCents: number }> | null | undefined} parts
+ */
+export function formatAllocationsCell(parts) {
+  return (parts ?? []).map((part) => `${part.categoryCode}:${part.amountCents}`).join("|");
+}
+
+/**
+ * Reads a cell written by `formatAllocationsCell`. An empty cell gives no parts, a malformed one null. Whether the
+ * parts split the amount is for `allocationProblem` to say.
+ *
+ * @param {string} cell
+ * @returns {Array<{ categoryCode: string, amountCents: number }> | null}
+ */
+export function parseAllocationsCell(cell) {
+  if (cell === "") return [];
+  const parts = cell.split("|").map((text) => {
+    const match = /^([^:]+):(\d{1,16})$/u.exec(text);
+    const amountCents = match ? Number(match[2]) : Number.NaN;
+    return match && ALLOCATION_CATEGORY_CODE.test(match[1]) && Number.isSafeInteger(amountCents) ? { categoryCode: match[1], amountCents } : null;
+  });
+  return parts.every(Boolean) ? /** @type {Array<{ categoryCode: string, amountCents: number }>} */ (parts) : null;
+}
+
+/**
+ * The rows a split entry stands for, one per category, for the category totals and the readable register. Each row
+ * keeps the entry, with the amount and the category of its part, and an identifier ending with « #n ». An entry
+ * without parts is kept as it is. The re-importable backup keeps a split entry on one row (`formatAllocationsCell`).
  *
  * @template {{ id?: string, amountCents: number, categoryCode?: string | null, categoryLabel?: string | null, allocations?: Allocation[] | null }} T
  * @param {T[]} entries

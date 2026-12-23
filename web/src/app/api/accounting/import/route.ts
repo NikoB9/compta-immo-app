@@ -12,6 +12,7 @@ import {
   requireOwnedWorkspace,
   writeEntry,
 } from "@/server/ledger/repository";
+import { replaceEntryAllocations } from "@/server/ledger/allocations";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
 
 export const runtime = "nodejs";
@@ -52,7 +53,13 @@ export async function POST(request: Request) {
           ...row,
           buildingRef: row.buildingRef || body.defaultBuildingId,
         });
-        await writeEntry(client, workspaceId, actorId, entry, "insert");
+        const entryId = await writeEntry(client, workspaceId, actorId, entry, "insert");
+        // A split entry of the backup gets its parts back, checked like a split made in the ledger.
+        if (row.allocations.length) {
+          await replaceEntryAllocations(client, workspaceId, actorId, entryId as string, row.allocations).catch((error: unknown) => {
+            throw error instanceof LedgerRequestError ? new LedgerRequestError(`Écriture ${row.id} : ${error.message}`, error.status) : error;
+          });
+        }
       }
       await appendAuditEvent(
         client,

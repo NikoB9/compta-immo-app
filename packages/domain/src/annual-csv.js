@@ -1,7 +1,7 @@
-import { allocatedRows } from "./allocations.js";
+import { allocatedRows, allocationProblem, formatAllocationsCell, parseAllocationsCell } from "./allocations.js";
 import { frenchDate } from "./text.js";
 
-export const ANNUAL_LEDGER_CSV_VERSION = "ledger-v2";
+export const ANNUAL_LEDGER_CSV_VERSION = "ledger-v3";
 
 const VERSION_1_COLUMNS = [
   "schema_version",
@@ -19,12 +19,17 @@ const VERSION_1_COLUMNS = [
   "review_status",
 ];
 
-export const ANNUAL_LEDGER_CSV_COLUMNS = [
+const VERSION_2_COLUMNS = [
   ...VERSION_1_COLUMNS.slice(0, 8),
   "administrative_amount_cents",
   "internal_only_cents",
   ...VERSION_1_COLUMNS.slice(8),
 ];
+
+/** Version 3 adds the parts of a split entry, in one cell: `code:cents|code:cents`. */
+export const ANNUAL_LEDGER_CSV_COLUMNS = [...VERSION_2_COLUMNS, "allocations"];
+
+const COLUMNS_BY_VERSION = { 1: VERSION_1_COLUMNS, 2: VERSION_2_COLUMNS, 3: ANNUAL_LEDGER_CSV_COLUMNS };
 
 const STATUSES = new Set(["draft", "needs_review", "confirmed", "excluded"]);
 const ENTRY_TYPES = new Set(["income", "expense"]);
@@ -38,8 +43,8 @@ const ENTRY_TYPES = new Set(["income", "expense"]);
  * @returns {string}
  */
 export function serializeAnnualLedgerCsv(taxYear, entries) {
-  // A split entry gives one row per part, so the file still sums each category. Imported back, each part is an entry.
-  const selected = allocatedRows(entriesOfYear(taxYear, entries));
+  // A split entry stays one row, with its parts in the last column, so that the backup imports back as the same entry.
+  const selected = entriesOfYear(taxYear, entries);
   const rows = [ANNUAL_LEDGER_CSV_COLUMNS];
 
   for (const entry of selected) {
@@ -59,6 +64,7 @@ export function serializeAnnualLedgerCsv(taxYear, entries) {
       entry.unitRef ?? "",
       entry.documentRef ?? "",
       entry.reviewStatus ?? "needs_review",
+      formatAllocationsCell(entry.allocations),
     ]);
   }
 
@@ -70,7 +76,8 @@ const PAYER_LABELS = { owner: "Propriétaire", mandatary: "Mandataire", other: "
 
 /**
  * A register to read in a French spreadsheet: dates and euros in French format, names instead of codes.
- * Excluded entries are left out, like in the totals. This file cannot be imported back.
+ * Excluded entries are left out, like in the totals. A split entry gives one row per part. This file cannot be imported
+ * back: the re-importable backup is `serializeAnnualLedgerCsv`.
  *
  * @param {number} taxYear
  * @param {object[]} entries
@@ -158,8 +165,7 @@ export function parseAnnualLedgerCsv(input, { expectedTaxYear } = {}) {
   }
 
   const [header, ...data] = nonEmpty;
-  const version = sameColumns(header, ANNUAL_LEDGER_CSV_COLUMNS) ? 2
-    : sameColumns(header, VERSION_1_COLUMNS) ? 1 : null;
+  const version = [3, 2, 1].find((candidate) => sameColumns(header, COLUMNS_BY_VERSION[candidate])) ?? null;
   if (version === null) {
     return {
       delimiter,
@@ -175,7 +181,7 @@ export function parseAnnualLedgerCsv(input, { expectedTaxYear } = {}) {
   data.forEach((cells, index) => {
     const rowNumber = index + 2;
     const before = errors.length;
-    const columns = version === 2 ? ANNUAL_LEDGER_CSV_COLUMNS : VERSION_1_COLUMNS;
+    const columns = COLUMNS_BY_VERSION[version];
     if (cells.length !== columns.length) {
       errors.push({
         row: rowNumber,
@@ -191,8 +197,7 @@ export function parseAnnualLedgerCsv(input, { expectedTaxYear } = {}) {
     ]));
     const addError = (field, message) => errors.push({ row: rowNumber, field, message });
 
-    const expectedSchemaVersion = version === 2 ? "ledger-v2" : "ledger-v1";
-    if (values.schema_version !== expectedSchemaVersion) {
+    if (values.schema_version !== `ledger-v${version}`) {
       addError("schema_version", "Version de format inconnue.");
     }
     if (!values.entry_id || values.entry_id.length > 128) {
@@ -254,6 +259,16 @@ export function parseAnnualLedgerCsv(input, { expectedTaxYear } = {}) {
       }
     }
 
+    const allocations = version === 3 ? parseAllocationsCell(values.allocations) : [];
+    if (allocations === null) {
+      addError("allocations", "La répartition s’écrit rubrique:centimes, les parts séparées par « | ».");
+    } else if (allocations.length) {
+      const problem = amountCents === null ? null : allocationProblem(amountCents, allocations);
+      if (problem) addError("allocations", problem);
+      if (values.category_code) addError("category_code", "Une écriture répartie n’a pas de catégorie propre : laissez la colonne vide.");
+      if (internalOnlyCents) addError("internal_only_cents", "Une écriture répartie ne peut pas avoir de frais internes.");
+    }
+
     if (errors.length === before) {
       rows.push({
         id: values.entry_id,
@@ -271,6 +286,7 @@ export function parseAnnualLedgerCsv(input, { expectedTaxYear } = {}) {
         documentRef: values.document_ref || null,
         reviewStatus: "needs_review",
         sourceReviewStatus: values.review_status,
+        allocations: allocations ?? [],
       });
     }
   });

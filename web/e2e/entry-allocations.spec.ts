@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import AxeBuilder from "@axe-core/playwright";
 
 const session = {
@@ -11,18 +12,22 @@ const categories = [
 ];
 const receipt = {
   id: "invoice-payment-brico", buildingRef: "one", unitRef: null, occurredOn: "2026-03-02", taxYear: 2026, entryType: "expense",
-  description: "Paiement facture Brico fictif n° 045017", amountCents: 6_502, administrativeAmountCents: 6_502, internalOnlyCents: 0, categoryCode: null,
+  description: "Paiement facture Brico fictif n° 045017", amountCents: 6_502, administrativeAmountCents: 6_502, internalOnlyCents: 0, categoryCode: null, currency: "EUR",
   reviewStatus: "needs_review", documents: [], allocations: [] as Array<{ categoryCode: string; categoryLabel: string; amountCents: number }>,
   linkedInvoicePayment: true, paidBy: "owner",
 };
+const splitReceipt = { ...receipt, allocations: [
+  { categoryCode: "2044-222", categoryLabel: "Dépense non déductible fictive", amountCents: 6_293 },
+  { categoryCode: "2044-224", categoryLabel: "Travaux fictifs", amountCents: 209 },
+] };
 const invoice = {
   id: "invoice-brico", supplierName: "Brico fictif", invoiceNumber: "045017", invoiceDate: "2026-03-02", totalCents: 6_502, paidCents: 0, payments: [],
   buildingId: "one", unitRef: null, documentId: "document-brico", filename: "ticket-brico-fictif.pdf", reviewStatus: "needs_review", projectId: null, ocrText: null, ocrLines: [],
 };
 
-async function open(page: Page, tab: "ecritures" | "factures") {
+async function open(page: Page, tab: "ecritures" | "factures" | "reglages", split = false) {
   const sent: Array<{ method: string; path: string; body: Record<string, unknown> }> = [];
-  const entry = structuredClone(receipt);
+  const entry = structuredClone(split ? splitReceipt : receipt);
   await page.route("**/api/**", (route) => {
     const request = route.request();
     const { pathname, searchParams } = new URL(request.url());
@@ -114,4 +119,21 @@ test("the split editor stays usable and accessible on a phone", async ({ page })
   expect(tooSmall).toEqual([]);
   expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze()).violations).toEqual([]);
   await form.screenshot({ path: test.info().outputPath("repartition.png") });
+});
+
+test("the re-importable backup keeps a split entry on one row, so importing it again collides with the entry", async ({ page }) => {
+  await open(page, "reglages", true);
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Sauvegarde réimportable" }).click();
+  const csv = await readFile((await (await download).path())!, "utf8");
+  const lines = csv.trim().split("\r\n");
+  expect(lines).toHaveLength(2);
+  expect(lines[0]).toMatch(/;review_status;allocations$/);
+  expect(lines[1]).toMatch(new RegExp(`^ledger-v3;${receipt.id};.*;;6502;6502;0;EUR;.*;2044-222:6293\\|2044-224:209$`));
+
+  await page.getByLabel("Fichier CSV à importer").setInputFiles({ name: "sauvegarde.csv", mimeType: "text/csv", buffer: Buffer.from(csv, "utf8") });
+  await expect(page.getByText("1 ligne(s) valide(s), 0 erreur(s).")).toBeVisible();
+  await expect(page.getByRole("table", { name: "Aperçu de l’import" })).toContainText(/Répartie.*Dépense non déductible fictive : 62,93\s€/);
+  await expect(page.getByText("1 écriture(s) du fichier existent déjà dans le registre. Retirez-les du fichier avant de l’importer.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Confirmer l’import" })).toBeDisabled();
 });

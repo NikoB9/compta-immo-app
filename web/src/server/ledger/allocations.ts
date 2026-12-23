@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { PoolClient } from "pg";
-import { allocationProblem, MAX_ALLOCATIONS } from "../../../../packages/domain/src/allocations.js";
+import { ALLOCATION_CATEGORY_CODE, allocationProblem, MAX_ALLOCATIONS } from "../../../../packages/domain/src/allocations.js";
 import { appendAuditEvent, LedgerRequestError } from "@/server/ledger/repository";
 
 export type AllocationInput = { categoryCode: string; amountCents: number };
@@ -11,7 +11,7 @@ export function parseAllocations(value: unknown): AllocationInput[] {
   if (!Array.isArray(value) || value.length > MAX_ALLOCATIONS) throw new LedgerRequestError("Répartition invalide.", 422);
   return value.map((part) => {
     const { categoryCode, amountCents } = (part ?? {}) as Record<string, unknown>;
-    if (typeof categoryCode !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(categoryCode) || !Number.isSafeInteger(amountCents)) {
+    if (typeof categoryCode !== "string" || !ALLOCATION_CATEGORY_CODE.test(categoryCode) || !Number.isSafeInteger(amountCents)) {
       throw new LedgerRequestError("Répartition invalide.", 422);
     }
     return { categoryCode, amountCents: amountCents as number };
