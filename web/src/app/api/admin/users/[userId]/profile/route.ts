@@ -1,6 +1,6 @@
 import { withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { errorResponse, json, readJsonObject } from "@/server/http/json-route";
-import { requireAdministeredUser } from "@/server/ledger/people";
+import { requirePreparableUser } from "@/server/ledger/people";
 import { saveProfile, validateProfile } from "@/server/ledger/profile";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
@@ -14,7 +14,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ user
     const profile = validateProfile(body);
     return json(await withAuthenticatedActor(request, async (client, _identity, actorId) => {
       const workspaceId = await requireOwnedWorkspace(client, body.workspaceId);
-      await requireAdministeredUser(client, userId);
+      await requirePreparableUser(client, userId);
       const saved = await saveProfile(client, userId, profile);
       await appendAuditEvent(client, workspaceId, actorId, "user_profile_updated", userId, { userId }, "user_account");
       return saved;

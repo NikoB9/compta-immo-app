@@ -124,6 +124,14 @@ export default function AdministrationWorkspace() {
             <td>Créée le {formatDay(item.createdAt)}<br />{item.revokedAt ? `Révoquée le ${formatDay(item.revokedAt)}` : `${item.status === "expired" ? "Expirée" : "Expire"} le ${formatDay(item.expiresAt)}`}</td>
             <td className="ledger-actions">
               <button type="button" disabled={busy} aria-label={`Renouveler l’invitation de ${item.email}`} onClick={() => void invite(item.email, item.projectId, item.projectName, true)}>Renouveler</button>
+              {(item.status === "pending" || item.status === "opened") && !people?.accounts.some((account) => account.email === item.email)
+                && <button type="button" className="secondary-button" disabled={busy} aria-label={`Préparer le profil de ${item.email}`} onClick={() => {
+                  if (!window.confirm(`Créer dès maintenant le compte de ${item.email} pour préparer son profil ? Cette personne aura accès au chantier ${item.projectName} dès sa première connexion, même sans ouvrir le lien.`)) return;
+                  void run(async () => {
+                    await requestJson(`/api/projects/${encodeURIComponent(item.projectId)}/invitations/${encodeURIComponent(item.id)}`, "POST");
+                    return `Compte créé pour ${item.email}, avec l’accès au chantier ${item.projectName}. Ouvrez sa fiche dans « Utilisateurs » pour préparer son profil et son image de signature.`;
+                  });
+                }}>Préparer le profil</button>}
               {item.status !== "revoked" && <button type="button" className="secondary-button" disabled={busy} aria-label={`Révoquer l’invitation de ${item.email}`} onClick={() => void run(async () => {
                 await requestJson(`/api/projects/${encodeURIComponent(item.projectId)}/invitations/${encodeURIComponent(item.id)}`, "DELETE");
                 setCreated(null);

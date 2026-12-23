@@ -2,9 +2,9 @@
 
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import Image from "next/image";
+import { requestJson } from "../request-json";
 import ProfileFields, { type OwnProfile as Profile } from "./profile-fields";
-
+import SignatureImage from "./signature-image";
 
 export default function ProfileForm() {
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -12,16 +12,11 @@ export default function ProfileForm() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [signatureSaving, setSignatureSaving] = useState(false);
-  const [signatureError, setSignatureError] = useState("");
-  const [signatureMessage, setSignatureMessage] = useState("");
 
   useEffect(() => {
     let active = true;
-    fetch("/api/profile", { cache: "no-store" }).then(async (response) => {
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Le profil est indisponible.");
-      if (active) setProfile(result as Profile);
+    requestJson<Profile>("/api/profile").then((result) => {
+      if (active) setProfile(result);
     }).catch((cause: unknown) => {
       if (active) setError(cause instanceof Error ? cause.message : "Le profil est indisponible.");
     }).finally(() => { if (active) setLoading(false); });
@@ -33,46 +28,11 @@ export default function ProfileForm() {
     const data = new FormData(event.currentTarget);
     setSaving(true); setError(""); setMessage("");
     try {
-      const response = await fetch("/api/profile", {
-        method: "PUT", headers: { "Content-Type": "application/json" }, cache: "no-store",
-        body: JSON.stringify(Object.fromEntries(data.entries())),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Enregistrement impossible.");
-      setProfile((current) => ({ ...current, ...result as Profile }));
+      const result = await requestJson<Profile>("/api/profile", "PUT", Object.fromEntries(data.entries()));
+      setProfile((current) => ({ ...current, ...result }));
       setMessage("Profil enregistré. Il sera proposé dans vos prochains mandats.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Enregistrement impossible."); }
     finally { setSaving(false); }
-  }
-
-  async function saveSignature(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    const file = data.get("signatureImage");
-    if (!(file instanceof File) || !file.size) { setSignatureError("Choisissez une image à enregistrer."); return; }
-    setSignatureSaving(true); setSignatureError(""); setSignatureMessage("");
-    try {
-      const response = await fetch("/api/profile/signature", { method: "PUT", body: data, cache: "no-store" });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Enregistrement de l’image impossible.");
-      setProfile((current) => current ? { ...current, signatureImageAvailable: true, signatureImageUpdatedAt: result.updatedAt ?? new Date().toISOString() } : current);
-      form.reset();
-      setSignatureMessage("Image enregistrée. Elle ne sera utilisée dans un mandat que si vous le choisissez au moment de signer.");
-    } catch (cause) { setSignatureError(cause instanceof Error ? cause.message : "Enregistrement de l’image impossible."); }
-    finally { setSignatureSaving(false); }
-  }
-
-  async function deleteSignature() {
-    setSignatureSaving(true); setSignatureError(""); setSignatureMessage("");
-    try {
-      const response = await fetch("/api/profile/signature", { method: "DELETE", cache: "no-store" });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Suppression de l’image impossible.");
-      setProfile((current) => current ? { ...current, signatureImageAvailable: false, signatureImageUpdatedAt: null } : current);
-      setSignatureMessage("Image personnelle supprimée du profil. Les copies déjà jointes à des mandats signés sont conservées.");
-    } catch (cause) { setSignatureError(cause instanceof Error ? cause.message : "Suppression de l’image impossible."); }
-    finally { setSignatureSaving(false); }
   }
 
   if (loading) return <p role="status">Chargement du profil…</p>;
@@ -89,21 +49,8 @@ export default function ProfileForm() {
       <ProfileFields profile={profile} />
       <button disabled={saving}>{saving ? "Enregistrement…" : "Enregistrer le profil"}</button>
     </form>
-    <section className="profile-signature" aria-labelledby="profile-signature-title">
-      <h3 id="profile-signature-title">Image personnelle de signature</h3>
-      <p>Enregistrez une image pour la réutiliser lors d’une signature de mandat. Son utilisation reste facultative et doit être choisie explicitement au moment de signer.</p>
-      {signatureError && <p role="alert" className="ledger-error">{signatureError}</p>}
-      {signatureMessage && <p role="status">{signatureMessage}</p>}
-      {profile.signatureImageAvailable && <div className="profile-signature-preview">
-        <Image src={`/api/profile/signature?v=${encodeURIComponent(profile.signatureImageUpdatedAt ?? "current")}`} alt="Aperçu de votre image personnelle de signature" width={320} height={140} unoptimized />
-        <p>Image enregistrée{profile.signatureImageUpdatedAt ? ` le ${new Date(profile.signatureImageUpdatedAt).toLocaleString("fr-FR")}` : ""}.</p>
-      </div>}
-      <form className="properties-form" onSubmit={saveSignature}>
-        <label>{profile.signatureImageAvailable ? "Remplacer l’image" : "Ajouter une image"}<input name="signatureImage" type="file" accept="image/jpeg,image/png,image/webp" required /></label>
-        <p className="initial-setup-hint">JPEG, PNG ou WebP, jusqu’à 5 Mo. L’image sert uniquement d’élément visuel ; elle ne remplace pas votre consentement à signer.</p>
-        <button disabled={signatureSaving}>{signatureSaving ? "Enregistrement…" : profile.signatureImageAvailable ? "Enregistrer la nouvelle image" : "Enregistrer l’image"}</button>
-        {profile.signatureImageAvailable && <button type="button" className="secondary-button" disabled={signatureSaving} onClick={() => void deleteSignature()}>Supprimer l’image du profil</button>}
-      </form>
-    </section>
+    <SignatureImage url="/api/profile/signature"
+      state={{ available: Boolean(profile.signatureImageAvailable), updatedAt: profile.signatureImageUpdatedAt ?? null }}
+      onChange={({ available, updatedAt }) => setProfile((current) => current && { ...current, signatureImageAvailable: available, signatureImageUpdatedAt: updatedAt })} />
   </section>;
 }

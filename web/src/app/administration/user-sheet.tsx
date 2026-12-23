@@ -3,15 +3,16 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import ProfileFields, { type ProfileValues } from "../profil/profile-fields";
+import SignatureImage, { type SignatureState } from "../profil/signature-image";
 import { requestJson } from "../request-json";
 import type { Account, Invitation } from "@/server/ledger/people";
 
-type Details = { profile: ProfileValues | null; history: Array<{ action: string; occurredAt: string; actorName: string | null; projectName: string | null }> };
+type Details = { profile: ProfileValues | null; signature?: SignatureState; history: Array<{ action: string; occurredAt: string; actorName: string | null; projectName: string | null }> };
 
 const ACTIONS: Record<string, string> = {
   initial_owner_setup_completed: "Espace créé", project_invitation_created: "Invitation créée ou renouvelée", project_invitation_revoked: "Invitation révoquée",
   project_invitation_accepted: "Invitation acceptée", project_membership_granted: "Accès donné à un chantier", project_membership_revoked: "Accès retiré d’un chantier",
-  user_suspended: "Compte suspendu", user_reactivated: "Compte réactivé", user_profile_updated: "Profil modifié par un administrateur",
+  user_suspended: "Compte suspendu", user_reactivated: "Compte réactivé", user_profile_updated: "Profil modifié par un administrateur", user_signature_prepared: "Image de signature préparée par un administrateur", user_account_prepared: "Compte préparé avant la première visite",
   workspace_administrator_added: "Nommé administrateur", workspace_administrator_removed: "Rôle d’administrateur retiré", project_mandate_signed: "Mandat signé",
   project_created: "Chantier créé", project_updated: "Chantier modifié", project_movement_created: "Mouvement ajouté", project_movement_cancelled: "Mouvement annulé",
   invoice_payment_created: "Paiement enregistré", invoice_payment_cancelled: "Paiement annulé", supplier_invoice_corrected: "Facture corrigée",
@@ -20,6 +21,7 @@ const ACTIONS: Record<string, string> = {
 function accountState(account: Account) {
   if (!account.active) return "Suspendu";
   if (!account.role && !account.projects.length) return "Aucun accès";
+  if (account.awaitsFirstVisit) return account.hasProfile ? "Profil préparé, première visite attendue" : "Première visite attendue";
   if (!account.lastSeenAt) return "Aucune visite enregistrée";
   return account.hasProfile ? "Actif" : "Actif, profil à compléter";
 }
@@ -32,6 +34,7 @@ export default function UserSheet({ account, workspaceId, viewerRole, invitation
   const [error, setError] = useState("");
   const url = `/api/admin/users/${encodeURIComponent(account.id)}`;
   const available = projects.filter((project) => !account.projects.some((item) => item.id === project.id));
+  const prepare = account.awaitsFirstVisit;
 
   async function load() {
     try { setDetails(await requestJson<Details>(`${url}?workspaceId=${encodeURIComponent(workspaceId)}`)); setError(""); }
@@ -105,12 +108,22 @@ export default function UserSheet({ account, workspaceId, viewerRole, invitation
         }}>{account.active ? "Suspendre le compte" : "Réactiver le compte"}</button>
       </div>
       <h3>Profil</h3>
-      {details ? <form className="properties-form" key={JSON.stringify(details.profile)} onSubmit={saveProfile}>
-        <label>Nom affiché<input name="displayName" defaultValue={details.profile?.displayName ?? account.displayName} required maxLength={160} /></label>
-        <ProfileFields idPrefix={`user-${account.id}`} profile={details.profile ?? { displayName: account.displayName, addressLine1: null, addressLine2: null, postalCode: null, locality: null, countryCode: "FR", partyStatus: "individual", companyName: null, siret: null }} />
-        <p>L’adresse e-mail est l’identité de connexion. Pour en changer, invitez la nouvelle adresse puis suspendez l’ancien compte.</p>
-        <button disabled={busy}>Enregistrer ce profil</button>
-      </form> : <p role="status">Chargement du profil…</p>}
+      {details ? <>
+        <p>{prepare
+          ? "Cette personne n’est pas encore venue : préparez son profil et son image de signature. Dès sa première visite, ils lui appartiendront et vous ne pourrez plus les modifier."
+          : "Cette personne est déjà venue : son profil lui appartient. Vous le consultez sans pouvoir le modifier."}</p>
+        <form className="properties-form" key={JSON.stringify(details.profile)} onSubmit={saveProfile}>
+          <fieldset className="profile-lock" disabled={!prepare}>
+            <label>Nom affiché<input name="displayName" defaultValue={details.profile?.displayName ?? account.displayName} required maxLength={160} /></label>
+            <ProfileFields idPrefix={`user-${account.id}`} profile={details.profile ?? { displayName: account.displayName, addressLine1: null, addressLine2: null, postalCode: null, locality: null, countryCode: "FR", partyStatus: "individual", companyName: null, siret: null }} />
+          </fieldset>
+          <p>L’adresse e-mail est l’identité de connexion. Pour en changer, invitez la nouvelle adresse puis suspendez l’ancien compte.</p>
+          {prepare && <button disabled={busy}>Enregistrer ce profil</button>}
+        </form>
+        {prepare && <SignatureImage url={`${url}/signature?workspaceId=${encodeURIComponent(workspaceId)}`} subject={account.displayName} idPrefix={`user-${account.id}`}
+          state={details.signature ?? { available: false, updatedAt: null }}
+          onChange={(signature) => setDetails((current) => current && { ...current, signature })} />}
+      </> : <p role="status">Chargement du profil…</p>}
     </> : <p>{account.role === "owner" ? "Le compte du propriétaire ne se modifie pas ici. Chacun gère son propre profil dans la page Profil." : "Ce compte dépend d’un autre administrateur ou d’un autre espace. Vous ne pouvez pas le modifier."}</p>}
 
     {details && <details>

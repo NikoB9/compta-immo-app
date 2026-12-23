@@ -14,16 +14,16 @@ const session = {
   }],
 };
 const date = "2026-12-01T10:00:00.000Z";
-const guest = { id: "guest", email: "guest@example.invalid", displayName: "Invité fictif", active: true, createdAt: date, lastSeenAt: date, role: null, hasProfile: true, canAdminister: true, projects: [{ id: "kitchen", name: "Cuisine fictive" }] };
+const guest = { id: "guest", email: "guest@example.invalid", displayName: "Invité fictif", active: true, createdAt: date, lastSeenAt: date, role: null, hasProfile: true, canAdminister: true, awaitsFirstVisit: false, projects: [{ id: "kitchen", name: "Cuisine fictive" }] };
 const invitation = { id: "invitation", projectId: "bath", projectName: "Salle de bain fictive", email: "new@example.invalid", userId: null, status: "opened", createdAt: date, expiresAt: "2027-01-01T10:00:00.000Z", openedAt: date, acceptedAt: null };
 const unconfigured = { enabled: true, mode: "manual", baseUrl: null, model: null, instructions: null, hasOwnKey: false, canStoreKey: true, server: null, available: false, reason: "Aucun agent IA n’est configuré.", effective: null };
 
-async function openAdministration(page: Page, incomplete: unknown[] = []) {
+async function openAdministration(page: Page, incomplete: unknown[] = [], others: unknown[] = []) {
   const sent: unknown[] = [];
   let active = true;
   await page.route("**/api/**", (route) => route.fulfill({ status: 404, json: {} }));
   await page.route("**/api/auth/session", (route) => route.fulfill({ json: session }));
-  await page.route("**/api/admin/users?*", (route) => route.fulfill({ json: { accounts: [{ ...guest, active }], invitations: [invitation] } }));
+  await page.route("**/api/admin/users?*", (route) => route.fulfill({ json: { accounts: [{ ...guest, active }, ...others], invitations: [invitation] } }));
   await page.route("**/api/admin/users/guest*", (route) => {
     if (route.request().method() !== "PATCH") return route.fulfill({ json: { profile: null, history: [] } });
     const body = route.request().postDataJSON() as { active: boolean };
@@ -138,4 +138,70 @@ test("project creation comes before the choice of the displayed project", async 
   const creation = await page.getByRole("heading", { name: "Créer un chantier" }).boundingBox();
   const picker = await page.getByLabel("Chantier affiché").boundingBox();
   expect(creation!.y).toBeLessThan(picker!.y);
+});
+
+test("the profile of a person who never came in is prepared, then left to them once they come in", async ({ page }) => {
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.setViewportSize({ width: 320, height: 740 });
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2cAAAAASUVORK5CYII=", "base64");
+  const artisan = { ...guest, id: "artisan", email: "artisan@example.invalid", displayName: "artisan", lastSeenAt: null, hasProfile: false, awaitsFirstVisit: true };
+  const sent: Array<{ method: string; path: string; body?: unknown }> = [];
+  await openAdministration(page, [], [artisan]);
+  await page.route("**/api/projects/bath/invitations/invitation", (route) => {
+    sent.push({ method: route.request().method(), path: new URL(route.request().url()).pathname });
+    return route.fulfill({ status: 201, json: { userId: "prepared" } });
+  });
+  let signature = false;
+  await page.route("**/api/admin/users/artisan**", (route) => {
+    const request = route.request();
+    const { pathname, search } = new URL(request.url());
+    if (pathname.endsWith("/signature")) {
+      sent.push({ method: request.method(), path: `${pathname}${search.replace(/&?v=[^&]*/, "")}` });
+      if (request.method() === "PUT") { signature = true; return route.fulfill({ json: { available: true, updatedAt: "2026-12-20T10:00:00.000Z" } }); }
+      return route.fulfill({ status: 200, contentType: "image/png", body: png });
+    }
+    if (request.method() === "PUT") {
+      sent.push({ method: "PUT", path: pathname, body: request.postDataJSON() });
+      return route.fulfill({ json: request.postDataJSON() });
+    }
+    return route.fulfill({ json: { profile: null, signature: { available: signature, updatedAt: null }, history: [] } });
+  });
+
+  // A pending invitation gets its account, so that its profile can be prepared.
+  await page.getByRole("button", { name: "Préparer le profil de new@example.invalid" }).click();
+  await expect(page.getByRole("status")).toContainText("Compte créé pour new@example.invalid");
+  expect(sent).toEqual([{ method: "POST", path: "/api/projects/bath/invitations/invitation" }]);
+
+  const sheet = page.locator("details.user-sheet").filter({ hasText: "artisan@example.invalid" });
+  await sheet.getByText("artisan@example.invalid").click();
+  await expect(sheet.getByText("Cette personne n’est pas encore venue")).toBeVisible();
+  await sheet.getByLabel("Nom affiché").fill("Artisan fictif");
+  await sheet.getByLabel("Adresse", { exact: true }).fill("3 rue fictive");
+  await sheet.getByLabel("Code postal").fill("00000");
+  await sheet.getByLabel("Ville").fill("Commune fictive");
+  await sheet.getByLabel("Statut").selectOption("professional");
+  await sheet.getByLabel("Raison sociale").fill("Entreprise fictive");
+  await sheet.getByLabel("SIRET").fill("12345678901234");
+  await sheet.getByRole("button", { name: "Enregistrer ce profil" }).click();
+  await expect(page.getByRole("status").first()).toContainText("Profil de Artisan fictif enregistré.");
+  expect(sent.at(-1)).toEqual({ method: "PUT", path: "/api/admin/users/artisan/profile", body: expect.objectContaining({
+    workspaceId: "workspace-test", displayName: "Artisan fictif", partyStatus: "professional", companyName: "Entreprise fictive", siret: "12345678901234",
+  }) });
+
+  const image = sheet.getByRole("region", { name: "Image de signature de artisan" });
+  await image.getByLabel("Ajouter une image").setInputFiles({ name: "signature.png", mimeType: "image/png", buffer: png });
+  await image.getByRole("button", { name: "Enregistrer l’image" }).click();
+  await expect(image.getByRole("img", { name: "Aperçu de l’image de signature de artisan" })).toBeVisible();
+  expect(sent).toContainEqual({ method: "PUT", path: "/api/admin/users/artisan/signature?workspaceId=workspace-test" });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await sheet.screenshot({ path: test.info().outputPath("profil-prepare.png") });
+
+  // The guest came in: their profile is shown without a way to change it, and their signature is not shown.
+  const visited = page.locator("details.user-sheet").filter({ hasText: "guest@example.invalid" });
+  await visited.getByText("guest@example.invalid").click();
+  await expect(visited.getByText("Cette personne est déjà venue")).toBeVisible();
+  await expect(visited.getByLabel("Nom affiché")).toBeDisabled();
+  await expect(visited.getByRole("button", { name: "Enregistrer ce profil" })).toHaveCount(0);
+  await expect(visited.getByRole("region", { name: /Image de signature/ })).toHaveCount(0);
 });

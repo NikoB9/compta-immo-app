@@ -1,6 +1,7 @@
 import { withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { errorResponse, json, readJsonObject } from "@/server/http/json-route";
 import { readHistory, requireAdministeredUser, setUserActive, setUserAdministrator } from "@/server/ledger/people";
+import { signatureState } from "@/server/documents/profile-signature";
 import { readProfile } from "@/server/ledger/profile";
 import { isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
@@ -14,7 +15,7 @@ export async function GET(request: Request, { params }: RouteContext) {
     const requested = new URL(request.url).searchParams.get("workspaceId");
     return json(await withAuthenticatedActor(request, async (client) => {
       const workspaceId = await requireOwnedWorkspace(client, requested);
-      return { profile: await readProfile(client, userId), history: await readHistory(client, workspaceId, userId) };
+      return { profile: await readProfile(client, userId), signature: await signatureState(client, userId), history: await readHistory(client, workspaceId, userId) };
     }));
   } catch (error) {
     return errorResponse(error, "La fiche de cet utilisateur est indisponible.");

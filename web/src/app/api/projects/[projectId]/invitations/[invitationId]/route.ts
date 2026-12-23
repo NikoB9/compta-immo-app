@@ -1,10 +1,32 @@
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { errorResponse, json } from "@/server/http/json-route";
 import { logFailure } from "@/server/http/log-failure";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 
 export const runtime = "nodejs";
 type RouteContext = { params: Promise<{ projectId: string; invitationId: string }> };
+
+/** Creates the account of a pending invitation, so that its profile can be prepared before the person comes in. */
+export async function POST(request: Request, { params }: RouteContext) {
+  try {
+    const { projectId, invitationId } = await params;
+    if (!isUuid(projectId) || !isUuid(invitationId)) throw new LedgerRequestError("Invitation introuvable.", 404);
+    return json(await withAuthenticatedActor(request, async (client) => {
+      const prepared = await client.query<{ user_id: string }>(
+        "SELECT app_private.prepare_invited_account(id) AS user_id FROM app.project_invitation WHERE id = $1 AND project_id = $2",
+        [invitationId, projectId],
+      );
+      if (!prepared.rows[0]) throw new LedgerRequestError("Invitation en attente introuvable.", 404);
+      return { userId: prepared.rows[0].user_id };
+    }), 201);
+  } catch (error) {
+    return errorResponse(error, "Le compte n’a pas pu être préparé.", {
+      P0002: ["Invitation en attente introuvable. Renouvelez-la si elle a expiré.", 404],
+      "23505": ["Cette adresse a déjà un compte. S’il figure dans la liste des utilisateurs, préparez son profil depuis sa fiche.", 409],
+    });
+  }
+}
 
 export async function DELETE(request: Request, { params }: RouteContext) {
   try {
