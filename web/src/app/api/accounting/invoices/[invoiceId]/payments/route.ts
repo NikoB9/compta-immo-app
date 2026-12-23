@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { withAuthenticatedActor } from "@/server/auth/authenticated-actor";
 import { errorResponse, isIsoDate, json, readJsonObject } from "@/server/http/json-route";
+import { allocationProblem } from "../../../../../../../../packages/domain/src/allocations.js";
+import { parseAllocations, replaceEntryAllocations } from "@/server/ledger/allocations";
 import { cancelInvoicePayment, changePaymentPayer, insertInvoiceLedgerEntry, paymentEntryLabel } from "@/server/ledger/corrections";
 import { refuseMatchingExpense } from "@/server/ledger/duplicates";
 import { appendAuditEvent, isUuid, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
@@ -55,7 +57,14 @@ export async function POST(request: Request, { params }: RouteContext) {
     const paidBy = body.paidBy;
     const categoryCode = body.categoryCode as string | null | undefined;
     const idempotencyKey = body.idempotencyKey;
-    const requestHash = hashRequest({ invoiceId, paidOn, amountCents, paidBy, categoryCode: categoryCode ?? null });
+    // Optional: the payment shared between several categories at once. The same parts can be changed later from the entry.
+    const allocations = body.allocations === undefined ? [] : parseAllocations(body.allocations);
+    if (allocations.length) {
+      if (categoryCode) throw new LedgerRequestError("Choisissez une catégorie ou une répartition, pas les deux.", 422);
+      const problem = allocationProblem(amountCents, allocations);
+      if (problem) throw new LedgerRequestError(problem, 422);
+    }
+    const requestHash = hashRequest({ invoiceId, paidOn, amountCents, paidBy, categoryCode: categoryCode ?? null, ...allocations.length ? { allocations } : {} });
 
     const payment = await withAuthenticatedActor(request, async (client, _identity, actorId) => {
       const workspaceId = await requireOwnedWorkspace(client, body.workspaceId);
@@ -130,6 +139,7 @@ export async function POST(request: Request, { params }: RouteContext) {
         occurredOn: paidOn, amountCents, documentIds: [invoice.invoice_document_id],
       });
       await client.query("UPDATE app.invoice_payment SET financial_entry_id = $1 WHERE workspace_id = $2 AND id = $3", [entryId, workspaceId, paymentId]);
+      if (allocations.length) await replaceEntryAllocations(client, workspaceId, actorId, entryId, allocations);
 
       const project = await client.query<{ project_id: string }>(
         `SELECT pd.project_id FROM app.project_document pd

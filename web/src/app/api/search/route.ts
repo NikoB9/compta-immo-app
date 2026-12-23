@@ -123,7 +123,13 @@ export async function GET(request: Request) {
              JOIN app.stored_document sd ON sd.workspace_id = ed.workspace_id AND sd.id = ed.document_id
              WHERE ed.workspace_id = e.workspace_id AND ed.entry_id = e.id
            ) docs ON true
-           CROSS JOIN LATERAL (SELECT app_private.fold_text(concat_ws(' ', e.description, e.category_code_snapshot, c.label, b.label, b.address_line1,
+           LEFT JOIN LATERAL (
+             SELECT string_agg(concat_ws(' ', a.category_code_snapshot, ac.label), ' ') AS names, array_agg(a.amount_cents) AS amounts
+             FROM app.financial_entry_allocation a
+             LEFT JOIN app.category ac ON ac.workspace_id = a.workspace_id AND ac.id = a.category_id
+             WHERE a.workspace_id = e.workspace_id AND a.entry_id = e.id
+           ) parts ON true
+           CROSS JOIN LATERAL (SELECT app_private.fold_text(concat_ws(' ', e.description, e.category_code_snapshot, c.label, parts.names, b.label, b.address_line1,
              b.postal_code, b.locality, u.unit_ref, i.supplier_name, i.invoice_number, array_to_string(docs.names, ' '))) AS folded OFFSET 0) text
            WHERE e.workspace_id = $1 AND e.archived_at IS NULL
              AND ($2::uuid IS NULL
@@ -133,7 +139,7 @@ export async function GET(request: Request) {
                  AND pd.document_id = ANY (docs.ids)))
              AND e.amount_cents >= COALESCE($3::bigint, 0) AND e.amount_cents <= COALESCE($4::bigint, 9223372036854775807)
              AND ($5::date IS NULL OR e.occurred_on >= $5::date) AND ($6::date IS NULL OR e.occurred_on <= $6::date)
-             AND ${termsSql(terms, entryParams, "text.folded", (amount) => `e.amount_cents = ${amount}`)}
+             AND ${termsSql(terms, entryParams, "text.folded", (amount) => `e.amount_cents = ${amount} OR ${amount} = ANY (parts.amounts)`)}
            ORDER BY e.occurred_on DESC, e.created_at DESC LIMIT ${MAX_RESULTS}`,
           entryParams,
         );

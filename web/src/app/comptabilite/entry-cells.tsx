@@ -8,7 +8,10 @@ export const entryTitle = (entry: Entry) => entry.description || "Sans libellé"
 
 /** Cells shared by the register, its archive and the import preview. */
 export function entryCells(entry: Entry, { propertyName, categories }: Pick<Ledger, "propertyName" | "categories">) {
-  const category = entry.categoryLabel ?? categories.find((item) => item.code === entry.categoryCode && item.entryType === entry.entryType)?.label ?? entry.categoryCode;
+  const label = (code: string | null) => categories.find((item) => item.code === code && item.entryType === entry.entryType)?.label ?? code;
+  const category = entry.allocations?.length
+    ? <>Répartie{entry.allocations.map((part) => <small key={part.categoryCode}>{part.categoryLabel ?? label(part.categoryCode)} : {formatEuroCents(part.amountCents)}</small>)}</>
+    : entry.categoryLabel ?? label(entry.categoryCode);
   const internal = entry.internalOnlyCents ?? 0;
   return {
     date: frenchDate(entry.occurredOn),

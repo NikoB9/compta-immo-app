@@ -1,3 +1,4 @@
+import { allocatedRows } from "./allocations.js";
 import { frenchDate } from "./text.js";
 
 export const ANNUAL_LEDGER_CSV_VERSION = "ledger-v2";
@@ -37,7 +38,8 @@ const ENTRY_TYPES = new Set(["income", "expense"]);
  * @returns {string}
  */
 export function serializeAnnualLedgerCsv(taxYear, entries) {
-  const selected = entriesOfYear(taxYear, entries);
+  // A split entry gives one row per part, so the file still sums each category. Imported back, each part is an entry.
+  const selected = allocatedRows(entriesOfYear(taxYear, entries));
   const rows = [ANNUAL_LEDGER_CSV_COLUMNS];
 
   for (const entry of selected) {
@@ -76,7 +78,8 @@ const PAYER_LABELS = { owner: "Propriétaire", mandatary: "Mandataire", other: "
  * @returns {string}
  */
 export function serializeReadableLedgerCsv(taxYear, entries, { propertyName, documentUrl }) {
-  const counted = entriesOfYear(taxYear, entries).filter((entry) => entry.reviewStatus !== "excluded");
+  // One row per part of a split entry, so that each category sums right.
+  const counted = allocatedRows(entriesOfYear(taxYear, entries).filter((entry) => entry.reviewStatus !== "excluded"));
   return toCsv([
     ["Date", "Type", "Bien", "Appartement", "Libellé", "Catégorie", "Recette (€)", "Dépense (€)", "Part administrative (€)", "Payé par", "Statut", "Pièces", "Lien de la première pièce"],
     ...counted.map((entry) => [

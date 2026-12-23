@@ -1,20 +1,24 @@
+import { allocatedRows } from "./allocations.js";
+
 /**
  * @typedef {{ incomeCents: number, expenseCents: number, balanceCents: number }} Balance
  * @typedef {{
  *   entryType: "income" | "expense", amountCents: number, administrativeAmountCents?: number,
  *   reviewStatus: string, categoryCode?: string | null, categoryLabel?: string | null, buildingRef?: string | null,
+ *   allocations?: import("./allocations.js").Allocation[] | null,
  * }} TotalEntry
  */
 
 /**
- * Sums the entries of one year. Excluded entries never count. Nothing here says what is tax deductible.
+ * Sums the entries of one year. Excluded entries never count. A split entry counts once in the year totals and each of
+ * its parts in its own category. Nothing here says what is tax deductible.
  *
  * @param {TotalEntry[]} entries
  */
 export function summarizeYear(entries) {
   const counted = entries.filter((entry) => entry.reviewStatus !== "excluded");
   const categories = new Map();
-  for (const entry of counted) {
+  for (const entry of allocatedRows(counted)) {
     const key = `${entry.entryType}|${entry.categoryCode ?? ""}`;
     const group = categories.get(key) ?? {
       entryType: entry.entryType, code: entry.categoryCode ?? null, label: entry.categoryLabel ?? entry.categoryCode ?? null,

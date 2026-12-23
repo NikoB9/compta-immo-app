@@ -146,8 +146,9 @@ test("mobile accounting controls and disclosures meet the 44 px target", async (
     await page.goto(`/comptabilite?onglet=${tab}`);
     await expect(page.getByRole("tabpanel")).toBeVisible();
     if (tab === "factures") await page.getByRole("button", { name: /^Payer/ }).click();
+    // A checkbox is tapped through its whole label.
     const tooSmall = await page.locator("main").locator("button, select, input, summary").evaluateAll((elements) => elements
-      .filter((element) => element.checkVisibility() && element.getBoundingClientRect().height < 44)
+      .filter((element) => element.checkVisibility() && ((element.matches("[type=checkbox]") && element.closest("label")) || element).getBoundingClientRect().height < 44)
       .map((element) => element.outerHTML.slice(0, 120)));
     expect(tooSmall).toEqual([]);
     const overflowing = await page.locator("html, main *").evaluateAll((elements) => elements

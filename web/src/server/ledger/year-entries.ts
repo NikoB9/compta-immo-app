@@ -25,6 +25,7 @@ export async function listYearEntries(client: PoolClient, workspaceId: string, y
     paid_by: "owner" | "mandatary" | "other" | null;
     archived_at: string | null;
     documents: Array<{ id: string; originalFilename: string }>;
+    allocations: Array<{ categoryCode: string; categoryLabel: string | null; amountCents: number }>;
   }>(
     `SELECT e.external_reference AS id, e.tax_year, e.occurred_on::text,
             e.entry_type, e.description, e.category_code_snapshot AS category_code,
@@ -45,7 +46,13 @@ export async function listYearEntries(client: PoolClient, workspaceId: string, y
               FROM app.entry_document ed
               JOIN app.stored_document d ON d.workspace_id = ed.workspace_id AND d.id = ed.document_id
               WHERE ed.workspace_id = e.workspace_id AND ed.entry_id = e.id
-            ), '[]'::json) AS documents
+            ), '[]'::json) AS documents,
+            COALESCE((
+              SELECT json_agg(json_build_object('categoryCode', a.category_code_snapshot, 'categoryLabel', ac.label, 'amountCents', a.amount_cents) ORDER BY a.position)
+              FROM app.financial_entry_allocation a
+              LEFT JOIN app.category ac ON ac.workspace_id = a.workspace_id AND ac.id = a.category_id
+              WHERE a.workspace_id = e.workspace_id AND a.entry_id = e.id
+            ), '[]'::json) AS allocations
      FROM app.financial_entry e
      LEFT JOIN app.category c ON c.workspace_id = e.workspace_id
        AND c.code = e.category_code_snapshot AND c.entry_type = e.entry_type AND c.active
@@ -72,6 +79,7 @@ export async function listYearEntries(client: PoolClient, workspaceId: string, y
     unitRef: row.unit_ref,
     documentRef: row.document_ref,
     documents: row.documents,
+    allocations: row.allocations,
     reviewStatus: row.review_status,
     linkedInvoicePayment: row.linked_invoice_payment,
     linkedProjectMovement: row.linked_project_refund,

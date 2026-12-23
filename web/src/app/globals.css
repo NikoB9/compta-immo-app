@@ -24,7 +24,7 @@ a { color: inherit; text-decoration: none; }
 .ledger-panel h2 { margin: 0 0 .9rem; font-size: 1.25rem; }
 .ledger-bar { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; margin: .75rem 0; min-width: 0; }
 .ledger-bar > label { flex: 1 1 14rem; min-width: 0; }
-.ledger .checkbox-label { display: flex; align-items: center; gap: .5rem; }
+.ledger .checkbox-label { display: flex; align-items: center; gap: .5rem; min-height: 44px; }
 .ledger .checkbox-label input { width: auto; flex: none; }
 .ledger label { display: grid; gap: .35rem; max-width: 100%; font-weight: 600; }
 .ledger textarea { width: 100%; border: 1px solid #858f87; border-radius: .4rem; padding: .4rem .65rem; font: inherit; color: var(--ink); background: white; }
@@ -119,11 +119,11 @@ a { color: inherit; text-decoration: none; }
 .mandate-editor { margin: .75rem 0; padding: .75rem; border: 1px solid var(--line); border-radius: .5rem; }
 .mandate-party-fields { flex: 1 1 18rem; min-width: min(100%, 18rem); display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem; padding: .75rem; border: 1px solid var(--line); border-radius: .45rem; }
 .mandate-party-fields legend { padding: 0 .35rem; font-weight: 700; }
-.invoice-allocations, .invoice-payment-fields { flex: 1 1 100%; min-width: 0; display: grid; gap: .6rem; padding: .75rem; border: 1px solid var(--line); border-radius: .45rem; }
-.invoice-allocations legend, .invoice-payment-fields legend { padding: 0 .35rem; font-weight: 700; }
-.invoice-allocations ul { display: grid; gap: .6rem; margin: 0; padding: 0; list-style: none; }
+.invoice-allocations, .invoice-payment-fields, .allocation-fields { flex: 1 1 100%; min-width: 0; display: grid; gap: .6rem; padding: .75rem; border: 1px solid var(--line); border-radius: .45rem; }
+.invoice-allocations legend, .invoice-payment-fields legend, .allocation-fields legend { padding: 0 .35rem; font-weight: 700; }
+.invoice-allocations ul, .allocation-fields ol { display: grid; gap: .6rem; margin: 0; padding: 0; list-style: none; }
 .invoice-allocations li { display: grid; gap: .35rem; }
-.invoice-allocations p, .invoice-payment-fields p { margin: 0; }
+.invoice-allocations p, .invoice-payment-fields p, .allocation-fields p { margin: 0; }
 .draft { margin: 1rem 0; padding-top: .75rem; border-top: 1px solid var(--line); }
 .profile-lock { display: contents; }
 .document-list { margin: .5rem 0; padding: 0; list-style: none; }
@@ -285,3 +285,5 @@ h2 { margin: 0; font-size: 25px; line-height: 1.2; letter-spacing: -.045em; font
 .review-notes li { padding: .75rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .review-notes p { margin: .25rem 0; }
 .review-note-body { white-space: pre-line; }
+.allocation-fields li { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem .75rem; }
+.allocation-fields li > label { flex: 1 1 12rem; min-width: 0; }

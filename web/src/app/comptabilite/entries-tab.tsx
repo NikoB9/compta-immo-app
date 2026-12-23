@@ -5,6 +5,7 @@ import { serializeReadableLedgerCsv } from "../../../../packages/domain/src/annu
 import { formatEuroCents } from "../../../../packages/domain/src/money.js";
 import { frenchDate } from "../ledger-format";
 import { DOCUMENT_TYPES, requestJson, uploadDocument } from "../request-json";
+import { EntryAllocationForm } from "./allocation-fields";
 import AnnualTotals from "./annual-totals";
 import { buildingAddress } from "./building-select";
 import { downloadCsv } from "./download-csv";
@@ -19,11 +20,12 @@ const COLUMNS = [
   { key: "status", label: "Statut" }, { key: "amount", label: "Montant" }, { key: "actions", label: "Actions" },
 ] as const;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
+type Panel = "more" | "edit" | "split";
 
 export default function EntriesTab({ entries, ledger }: { entries: Entry[]; ledger: Ledger }) {
   const { year, workspaceId, buildingId, propertyName, busy, loading, run, attempt, revision } = ledger;
   const [adding, setAdding] = useState(false);
-  const [open, setOpen] = useState<{ id: string; panel: "more" | "edit" } | null>(null);
+  const [open, setOpen] = useState<{ id: string; panel: Panel } | null>(null);
   const [archive, setArchive] = useState<Entry[] | "failed" | null>(null);
   const [showArchive, setShowArchive] = useState(false);
   const addButton = useRef<HTMLButtonElement>(null);
@@ -37,7 +39,7 @@ export default function EntriesTab({ entries, ledger }: { entries: Entry[]; ledg
     return () => controller.abort();
   }, [showArchive, workspaceId, year, revision]);
 
-  const toggle = (id: string, panel: "more" | "edit") => setOpen(open?.id === id && open.panel === panel ? null : { id, panel });
+  const toggle = (id: string, panel: Panel) => setOpen(open?.id === id && open.panel === panel ? null : { id, panel });
   const closeForm = () => { setAdding(false); addButton.current?.focus(); };
 
   function review(entry: Entry, status: ReviewStatus, categoryCode = entry.categoryCode) {
@@ -83,22 +85,25 @@ export default function EntriesTab({ entries, ledger }: { entries: Entry[]; ledg
 
   function mainAction(entry: Entry) {
     if (entry.reviewStatus === "confirmed" || entry.reviewStatus === "excluded") return null;
-    if (entry.categoryCode) return <button type="button" disabled={busy} aria-label={`Confirmer : ${entryTitle(entry)}`} onClick={() => review(entry, "confirmed")}>Confirmer</button>;
+    if (entry.categoryCode || entry.allocations?.length) return <button type="button" disabled={busy} aria-label={`Confirmer : ${entryTitle(entry)}`} onClick={() => review(entry, "confirmed")}>Confirmer</button>;
     return <RowToggle primary id={entry.id} open={open?.id === entry.id} name={`Classer : ${entryTitle(entry)}`} onToggle={() => toggle(entry.id, "more")}>Classer</RowToggle>;
   }
 
   function detail(entry: Entry) {
     if (open?.id !== entry.id) return null;
-    if (open.panel === "edit") return <EntryForm entry={entry} ledger={ledger} onClose={() => { setOpen({ id: entry.id, panel: "more" }); focusRow(entry.id); }} />;
+    const back = () => { setOpen({ id: entry.id, panel: "more" }); focusRow(entry.id); };
+    if (open.panel === "edit") return <EntryForm entry={entry} ledger={ledger} onClose={back} />;
+    if (open.panel === "split") return <EntryAllocationForm entry={entry} ledger={ledger} onClose={back} />;
+    const split = Boolean(entry.allocations?.length);
     const generated = entry.linkedInvoicePayment || entry.linkedProjectMovement;
     const categories = ledger.categories.filter((category) => category.entryType === entry.entryType);
     return <>
       <div className="ledger-bar">
-        <label>Catégorie<select value={entry.categoryCode ?? ""} disabled={busy} onChange={(event) => review(entry, "needs_review", event.target.value || null)}>
+        {split ? <p>Répartie sur {entry.allocations?.length} rubriques. Modifiez la répartition pour changer les catégories.</p> : <label>Catégorie<select value={entry.categoryCode ?? ""} disabled={busy} onChange={(event) => review(entry, "needs_review", event.target.value || null)}>
           <option value="">Non classée</option>
           {entry.categoryCode && !categories.some((category) => category.code === entry.categoryCode) && <option value={entry.categoryCode}>{entry.categoryCode} (à remplacer)</option>}
           {categories.map((category) => <option key={category.code} value={category.code}>{category.label}</option>)}
-        </select></label>
+        </select></label>}
         <label>Ajouter une facture ou un justificatif<input type="file" accept={DOCUMENT_TYPES} disabled={busy} onChange={(event) => {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = "";
@@ -113,6 +118,7 @@ export default function EntriesTab({ entries, ledger }: { entries: Entry[]; ledg
       </div>)}
       <div className="button-row">
         {!generated && <button type="button" className="secondary-button" disabled={busy} onClick={() => toggle(entry.id, "edit")}>Modifier</button>}
+        {!(entry.internalOnlyCents ?? 0) && <button type="button" className="secondary-button" disabled={busy} onClick={() => toggle(entry.id, "split")}>{split ? "Modifier la répartition" : "Répartir sur plusieurs rubriques"}</button>}
         {entry.reviewStatus !== "needs_review" && <button type="button" className="secondary-button" disabled={busy} onClick={() => review(entry, "needs_review")}>Remettre à vérifier</button>}
         {entry.reviewStatus !== "excluded" && <button type="button" className="secondary-button" disabled={busy} onClick={() => review(entry, "excluded")}>Exclure des totaux</button>}
         {!generated && <button type="button" className="secondary-button" disabled={busy} onClick={() => archiveEntry(entry)}>Archiver</button>}

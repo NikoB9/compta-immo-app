@@ -57,10 +57,11 @@ export default function EntryForm({ entry, ledger, onClose }: { entry?: Entry; l
       <option value="expense">Dépense</option><option value="income">Recette</option>
     </select></label>
     <label>Libellé<input name="description" defaultValue={entry?.description} required maxLength={2000} /></label>
-    <label>Catégorie (facultatif)<select value={categoryCode} onChange={(event) => setCategoryCode(event.target.value)}>
-      <option value="">À classer</option>
-      {categories.filter((category) => category.entryType === entryType).map((category) => <option key={category.code} value={category.code}>{category.label}</option>)}
-    </select></label>
+    {entry?.allocations?.length ? <p>Répartie sur {entry.allocations.length} rubriques : gardez son montant et son type, ou retirez d’abord la répartition.</p>
+      : <label>Catégorie (facultatif)<select value={categoryCode} onChange={(event) => setCategoryCode(event.target.value)}>
+        <option value="">À classer</option>
+        {categories.filter((category) => category.entryType === entryType).map((category) => <option key={category.code} value={category.code}>{category.label}</option>)}
+      </select></label>}
     <BuildingSelect buildings={buildings} value={buildingId} onChange={(id) => { setBuildingId(id); setUnitRef(""); }} />
     <label>Appartement (facultatif)<select value={unitRef} onChange={(event) => setUnitRef(event.target.value)}>
       <option value="">Toute l’adresse</option>{units.map((unit) => <option key={unit.id} value={unit.reference}>{unit.reference}</option>)}

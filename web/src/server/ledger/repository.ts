@@ -184,6 +184,17 @@ export async function writeEntry(
     return inserted.rows[0].id;
   }
 
+  const split = await client.query<{ amount_cents: string; entry_type: string }>(
+    `SELECT e.amount_cents::text, e.entry_type FROM app.financial_entry e
+     WHERE e.workspace_id = $1 AND e.external_reference = $2 AND e.archived_at IS NULL
+       AND EXISTS (SELECT 1 FROM app.financial_entry_allocation a WHERE a.workspace_id = e.workspace_id AND a.entry_id = e.id)
+     FOR UPDATE`, [workspaceId, entry.id],
+  );
+  const parts = split.rows[0];
+  if (parts && (Number(parts.amount_cents) !== entry.amountCents || parts.entry_type !== entry.entryType || entry.internalOnlyCents > 0 || entry.categoryCode)) {
+    throw new LedgerRequestError("Cette écriture est répartie sur plusieurs rubriques. Gardez son montant et son type, ou retirez d’abord la répartition.", 409);
+  }
+
   const updated = await client.query<{ id: string }>(
     `UPDATE app.financial_entry SET
        building_id = $3, unit_id = $4,

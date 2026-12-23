@@ -1,6 +1,7 @@
 import { logFailure } from "@/server/http/log-failure";
 import { AccessConfigurationError } from "@/server/auth/cloudflare-access";
 import { RequestAuthorizationError, withAuthenticatedActor } from "@/server/auth/authenticated-actor";
+import { isAllocated } from "@/server/ledger/allocations";
 import { appendAuditEvent, LedgerRequestError, requireOwnedWorkspace } from "@/server/ledger/repository";
 import { readUtf8Body, RequestBodyError } from "@/server/http/request-body";
 
@@ -33,6 +34,9 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       );
       const entry = entryResult.rows[0];
       if (!entry) throw new LedgerRequestError("Écriture introuvable.", 404);
+      if (categoryCode !== undefined && categoryCode !== entry.category_code_snapshot && await isAllocated(client, workspaceId, entry.id)) {
+        throw new LedgerRequestError("Cette écriture est répartie sur plusieurs rubriques. Modifiez sa répartition, ou retirez-la pour lui donner une seule catégorie.", 409);
+      }
       const selectedCategory = categoryCode === undefined ? entry.category_code_snapshot : categoryCode;
       let categoryId: string | null = null;
       if (selectedCategory) {

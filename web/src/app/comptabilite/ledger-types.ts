@@ -1,12 +1,13 @@
 import type { InvoicePayment, RunAction } from "../invoice-actions";
 export type { ReviewNote } from "@/server/ledger/review-notes";
 
+type Allocation = { categoryCode: string; categoryLabel?: string | null; amountCents: number };
 type Attachment = { id: string; originalFilename: string; invoiceId?: string | null; projectId?: string | null };
 export type Entry = {
   id: string; taxYear: number; occurredOn: string; entryType: "income" | "expense"; description: string; categoryCode: string | null; categoryLabel?: string | null;
   amountCents: number; administrativeAmountCents?: number; internalOnlyCents?: number; currency: string; buildingRef: string | null; unitRef: string | null;
   documentRef: string | null; reviewStatus: string; sourceReviewStatus?: string;
-  documents?: Attachment[]; linkedInvoicePayment?: boolean; linkedProjectMovement?: boolean; paidBy?: InvoicePayment["paidBy"] | null; archivedAt?: string | null;
+  documents?: Attachment[]; allocations?: Allocation[]; linkedInvoicePayment?: boolean; linkedProjectMovement?: boolean; paidBy?: InvoicePayment["paidBy"] | null; archivedAt?: string | null;
 };
 export type ReviewStatus = "needs_review" | "confirmed" | "excluded";
 export type Category = { code: string; label: string; entryType: "income" | "expense" };
